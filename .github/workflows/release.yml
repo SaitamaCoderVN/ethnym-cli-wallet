@@ -1,0 +1,82 @@
+name: Release
+
+# Push a tag that matches package.json (e.g. v0.1.0). This builds every
+# target, runs each binary on its own OS, and opens a draft GitHub release
+# with the binaries and SHA256SUMS. Publish the draft by hand.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # macOS, so build.ts can re-sign the macOS executables.
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - name: Check the tag matches package.json
+        run: test "v$(jq -r .version package.json)" = "$GITHUB_REF_NAME"
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+      - run: bun run build:all
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, bin: ethnym-darwin-arm64 }
+          - { os: macos-15-intel, bin: ethnym-darwin-x64 }
+          - { os: ubuntu-latest, bin: ethnym-linux-x64 }
+          - { os: ubuntu-24.04-arm, bin: ethnym-linux-arm64 }
+          - { os: windows-latest, bin: ethnym-windows-x64.exe }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Check the checksum
+        shell: bash
+        run: |
+          cd dist
+          grep " ${{ matrix.bin }}\$" SHA256SUMS > expected
+          if command -v sha256sum > /dev/null; then sha256sum -c expected; else shasum -a 256 -c expected; fi
+      - name: Run the binary
+        shell: bash
+        run: |
+          # Artifacts don't keep the executable bit.
+          chmod +x "dist/${{ matrix.bin }}"
+          "dist/${{ matrix.bin }}" --version
+          "dist/${{ matrix.bin }}" --llms > /dev/null
+
+  release:
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/*
+          --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --draft

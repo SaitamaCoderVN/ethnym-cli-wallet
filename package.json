@@ -1,0 +1,30 @@
+{
+  "name": "ethnym-cli",
+  "version": "0.1.0",
+  "description": "ETHnym wallet for the terminal, built for humans and agents",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "bin": {
+    "ethnym": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "bun src/index.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "build": "bun scripts/build.ts",
+    "build:all": "bun scripts/build.ts --all"
+  },
+  "dependencies": {
+    "incur": "0.9.0",
+    "ink": "8.0.0",
+    "react": "19.3.1",
+    "viem": "2.58.4"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "@types/react": "19.3.0",
+    "ink-testing-library": "4.0.0",
+    "typescript": "7.0.2"
+  }
+}
