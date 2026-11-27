@@ -1,0 +1,30 @@
+import { Box, Text } from 'ink'
+import { Panel } from './Panel'
+
+const keys: [string, string][] = [
+  ['1-5', 'switch page'],
+  ['tab', 'next panel (shift+tab: previous)'],
+  ['↑↓  j k', 'move in a list'],
+  ['enter', 'select, or start typing in a field'],
+  ['esc', 'stop typing, or close this list'],
+  ['?', 'show or hide this list'],
+  ['q', 'quit (ctrl+c works too)'],
+]
+
+export function Help() {
+  return (
+    <Panel title="Keys" active>
+      <Box flexDirection="column">
+        {keys.map(([key, action]) => (
+          <Box key={key}>
+            <Box width={10}>
+              <Text bold>{key}</Text>
+            </Box>
+            <Text>{action}</Text>
+          </Box>
+        ))}
+      </Box>
+      <Text dimColor>While you type in a field, letters and digits go into it. Tab and esc still work.</Text>
+    </Panel>
+  )
+}

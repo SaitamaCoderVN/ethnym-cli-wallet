@@ -52,7 +52,7 @@ src/
   index.ts         entry: UI when run bare in a terminal, CLI otherwise
   cli.ts           incur commands (args, options, output schemas)
   lib/             wallet logic shared by the CLI and the UI
-  tui/             Ink app: App.tsx, screens/, components/
+  tui/             Ink app: App.tsx, pages.ts (pages and panels), panels/, components/
 scripts/build.ts   compiles the standalone executables
 test/              bun test; RPC calls go to a local mock, never the network
 ```

@@ -1,4 +1,4 @@
-import { Box, Text } from 'ink'
+import { Box, Text, useInput } from 'ink'
 import { useRef, useState } from 'react'
 import type { Balance, getBalance } from '../../lib/balance'
 import type { ChainName } from '../../lib/chains'
@@ -13,13 +13,25 @@ type State =
 type Props = {
   chain: ChainName
   lookup: typeof getBalance
+  active: boolean
+  /** The address field is taking keys. */
+  typing: boolean
+  onTypingChange: (typing: boolean) => void
 }
 
-export function BalanceScreen({ chain, lookup }: Props) {
+export function BalancesPanel({ chain, lookup, active, typing, onTypingChange }: Props) {
   const [target, setTarget] = useState('')
   const [state, setState] = useState<State>({ status: 'idle' })
   // Ignore a slow earlier lookup that finishes after a newer one.
   const latest = useRef(0)
+
+  // After esc, enter goes back into the field.
+  useInput(
+    (_input, key) => {
+      if (key.return) onTypingChange(true)
+    },
+    { isActive: active && !typing },
+  )
 
   async function submit() {
     if (!target.trim()) return
@@ -35,9 +47,16 @@ export function BalanceScreen({ chain, lookup }: Props) {
 
   return (
     <Box flexDirection="column" gap={1}>
-      <Box>
-        <Text>Address or ENS name: </Text>
-        <TextInput value={target} onChange={setTarget} onSubmit={submit} placeholder="vitalik.eth" />
+      <Box flexDirection="column">
+        <Text dimColor>Address or ENS name</Text>
+        <TextInput
+          value={target}
+          onChange={setTarget}
+          onSubmit={submit}
+          onCancel={() => onTypingChange(false)}
+          focus={typing}
+          placeholder="vitalik.eth"
+        />
       </Box>
       {state.status === 'loading' && <Text dimColor>Looking up…</Text>}
       {state.status === 'error' && <Text color="red">{state.message}</Text>}
