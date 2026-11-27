@@ -30,7 +30,8 @@ const noInkDevtools: Bun.BunPlugin = {
   name: 'no-ink-devtools',
   setup(build) {
     build.onResolve({ filter: /^\.\/devtools\.js$/ }, ({ importer }) =>
-      importer.includes('/node_modules/ink/') ? { path: 'ink-devtools', namespace: 'empty' } : undefined,
+      // Either separator: Windows paths use backslashes.
+      /[\\/]node_modules[\\/]ink[\\/]/.test(importer) ? { path: 'ink-devtools', namespace: 'empty' } : undefined,
     )
     build.onLoad({ filter: /.*/, namespace: 'empty' }, () => ({ contents: 'export {}', loader: 'js' }))
   },
