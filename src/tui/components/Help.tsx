@@ -6,7 +6,8 @@ const keys: [string, string][] = [
   ['tab', 'next panel (shift+tab: previous)'],
   ['↑↓  j k', 'move in a list'],
   ['enter', 'select, or start typing in a field'],
-  ['esc', 'stop typing, or close this list'],
+  ['esc', 'stop typing, cancel a form, or close this list'],
+  ['o', 'log out: deselect the wallet and close a session wallet'],
   ['?', 'show or hide this list'],
   ['q', 'quit (ctrl+c works too)'],
 ]

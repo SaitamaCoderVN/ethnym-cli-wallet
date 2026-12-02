@@ -1,0 +1,162 @@
+import { Box, Text, useInput } from 'ink'
+import { useEffect, useRef, useState } from 'react'
+import { usePanel } from '../state'
+import { TextInput } from './TextInput'
+
+export type Field =
+  | { key: string; label: string; kind: 'text' | 'secret'; placeholder?: string; optional?: boolean }
+  | { key: string; label: string; kind: 'choice'; options: { label: string; value: string }[] }
+
+export type FormValues = Record<string, string>
+
+const ignore = () => {}
+
+type Props = {
+  /** May change with the values, e.g. a field that only appears for one choice. */
+  fields: Field[] | ((values: FormValues) => Field[])
+  initial?: FormValues
+  onSubmit: (values: FormValues) => void
+  /** Esc. Without it, esc only stops typing (the form stays), and enter or ↑↓ goes back in. */
+  onCancel?: (() => void) | undefined
+  /** Shown while the submit runs; keys are ignored. */
+  busy?: string | undefined
+  error?: string | undefined
+  submitLabel?: string
+}
+
+/**
+ * A form for the keyboard: ↑↓ move between fields, typing fills the current
+ * one, ←→ change a choice, enter moves on (and submits on the last field), esc
+ * cancels. While it's open the panel is "typing", so q, ? and the number keys
+ * go into fields instead of acting as shortcuts.
+ */
+export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, busy, error, submitLabel = 'Continue' }: Props) {
+  const { active, setTyping } = usePanel()
+  const [values, setValues] = useState<FormValues>(() => {
+    const start = { ...initial }
+    const list = typeof fieldsOrFn === 'function' ? fieldsOrFn(start) : fieldsOrFn
+    for (const f of list) if (f.kind === 'choice' && start[f.key] === undefined) start[f.key] = f.options[0]?.value ?? ''
+    return start
+  })
+  const fields = typeof fieldsOrFn === 'function' ? fieldsOrFn(values) : fieldsOrFn
+  const [index, setIndex] = useState(0)
+  const [missing, setMissing] = useState<string | undefined>()
+  const [blurred, setBlurred] = useState(false)
+  const cancel = () => (onCancel ? onCancel() : setBlurred(true))
+  // Keys can arrive several at once, before a re-render: read the latest here.
+  const latest = useRef({ values, index })
+  latest.current = { values, index }
+
+  useEffect(() => {
+    setTyping(!blurred)
+    return () => setTyping(false)
+  }, [setTyping, blurred])
+
+  // A blurred form: enter or ↑↓ goes back into it.
+  useInput(
+    (_input, key) => {
+      if (key.return || key.upArrow || key.downArrow) setBlurred(false)
+    },
+    { isActive: active && blurred && !busy },
+  )
+
+  const current = fields[Math.min(index, fields.length - 1)]
+
+  const set = (key: string, update: (v: string) => string) =>
+    setValues((v) => {
+      const next = { ...v, [key]: update(v[key] ?? '') }
+      latest.current.values = next
+      return next
+    })
+
+  const move = (by: number) => {
+    const next = Math.max(0, Math.min(fields.length - 1, latest.current.index + by))
+    latest.current.index = next
+    setIndex(next)
+  }
+
+  const submit = () => {
+    const vals = latest.current.values
+    const list = typeof fieldsOrFn === 'function' ? fieldsOrFn(vals) : fieldsOrFn
+    const empty = list.find((f) => f.kind !== 'choice' && !f.optional && !(vals[f.key] ?? '').trim())
+    if (empty) {
+      setMissing(`${empty.label} is required`)
+      const at = list.indexOf(empty)
+      latest.current.index = at
+      setIndex(at)
+      return
+    }
+    setMissing(undefined)
+    // Only the fields shown count: a hidden field's old value isn't sent.
+    onSubmit(Object.fromEntries(list.map((f) => [f.key, vals[f.key] ?? ''])))
+  }
+
+  const next = () => (latest.current.index >= fields.length - 1 ? submit() : move(1))
+
+  useInput(
+    (_input, key) => {
+      if (key.upArrow) return move(-1)
+      if (key.downArrow) return move(1)
+      // Enter and esc are handled here for every field, and only here: a text
+      // field handling them too would act on the same key twice.
+      if (key.escape) return cancel()
+      if (key.return) return next()
+      const field = fields[latest.current.index]
+      if (field?.kind === 'choice' && (key.leftArrow || key.rightArrow)) {
+        const { options } = field
+        const at = options.findIndex((o) => o.value === latest.current.values[field.key])
+        const to = options[(at + (key.rightArrow ? 1 : -1) + options.length) % options.length]
+        if (to) set(field.key, () => to.value)
+      }
+    },
+    { isActive: active && !busy && !blurred },
+  )
+
+  return (
+    <Box flexDirection="column">
+      {fields.map((field, i) => {
+        const focused = active && !busy && !blurred && i === index
+        return (
+          <Box key={field.key} flexDirection="column">
+            <Text color={focused ? 'cyan' : undefined} dimColor={!focused}>
+              {focused ? '❯ ' : '  '}
+              {field.label}
+              {field.kind !== 'choice' && field.optional ? ' (optional)' : ''}
+            </Text>
+            <Box paddingLeft={2}>
+              {field.kind === 'choice' ? (
+                <Text>
+                  {field.options.map((o) => (o.value === values[field.key] ? `[${o.label}]` : ` ${o.label} `)).join(' ')}
+                </Text>
+              ) : (
+                <TextInput
+                  value={values[field.key] ?? ''}
+                  onChange={(update) =>
+                    set(field.key, typeof update === 'function' ? update : () => update)
+                  }
+                  onSubmit={ignore}
+                  focus={focused}
+                  mask={field.kind === 'secret'}
+                  placeholder={field.placeholder}
+                />
+              )}
+            </Box>
+          </Box>
+        )
+      })}
+      <Box marginTop={1}>
+        {busy ? (
+          <Text color="yellow">{busy}</Text>
+        ) : missing || error ? (
+          <Text color="red">{missing ?? error}</Text>
+        ) : blurred ? (
+          <Text dimColor>enter to edit</Text>
+        ) : (
+          <Text dimColor>
+            enter: {index >= fields.length - 1 ? submitLabel.toLowerCase() : 'next'} · ↑↓ fields{current?.kind === 'choice' ? ' · ←→ choose' : ''} · esc {onCancel ? 'cancel' : 'stop typing'}
+          </Text>
+        )}
+      </Box>
+    </Box>
+  )
+}

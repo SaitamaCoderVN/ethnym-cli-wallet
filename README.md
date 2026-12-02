@@ -19,6 +19,20 @@ ethnym balance vitalik.eth --rpc https://…  # your own RPC (checked against th
 
 Chains: `ethereum`, `arbitrum`, `base`, `sepolia`, `arbitrum-sepolia`, `base-sepolia`.
 
+### Interactive UI
+
+`ethnym` alone opens the same five pages as the web wallet, all by keyboard: `1`–`5` switch pages, `Tab` moves between panels, `?` lists the keys, `o` logs out, `q` quits.
+
+| Page | Panels |
+|---|---|
+| Home | **Wallets** (select, create with dice/vanity/Shamir, import, accounts, hidden wallets, Shamir shares, receive QR, export, reveal, delete) · **Send** (ETH, tokens, NFTs, raw JSON, with a review from the transaction itself) · **Balances** (ETH, tokens, NFTs; look up any address) |
+| Address book | Contacts: search, add (ENS resolved), delete |
+| Activity | Outgoing, with explorer links · Incoming (coming soon, as on the web) |
+| Backup | Keystore tool · Local device backup and restore · Cloud sync (coming soon, as on the web) |
+| Settings | Network and offline mode · RPCs per chain · Unlocking for agents (ethnym agent, SSH links) |
+
+Hidden and Shamir wallets open for the session only: nothing about them is saved, and closing the UI forgets them.
+
 ### Wallets
 
 Wallet records use the format the ETHnym web wallet and mobile apps share (`docs/wallet-format.md` in the web wallet), so exports move between them.
@@ -130,7 +144,7 @@ src/
   commands/        incur commands (args, options, output schemas)
   lib/             wallet logic shared by the CLI and the UI
   types/           wallet record types, shared with the web wallet
-  tui/             Ink app: App.tsx, pages.ts (pages and panels), panels/, components/
+  tui/             Ink app: App.tsx (shell and keys), state.tsx, pages.ts, panels/, components/ (Form, ScrollList…)
 scripts/build.ts   compiles the standalone executables
 test/              bun test; RPC calls go to a local mock, never the network
 ```

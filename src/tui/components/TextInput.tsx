@@ -9,11 +9,13 @@ type Props = {
   onCancel?: () => void
   /** Only a focused input takes keys and pastes, and shows the cursor. */
   focus?: boolean
-  placeholder?: string
+  /** Show dots instead of what is typed: passwords and secrets. */
+  mask?: boolean
+  placeholder?: string | undefined
 }
 
 /** Single-line text input. Typed keys and pasted text both append. */
-export function TextInput({ value, onChange, onSubmit, onCancel, focus = true, placeholder }: Props) {
+export function TextInput({ value, onChange, onSubmit, onCancel, focus = true, mask = false, placeholder }: Props) {
   useInput(
     (input, key) => {
       if (key.return) return onSubmit()
@@ -31,7 +33,7 @@ export function TextInput({ value, onChange, onSubmit, onCancel, focus = true, p
 
   return (
     <Text>
-      {value || <Text dimColor>{placeholder}</Text>}
+      {value ? (mask ? '•'.repeat([...value].length) : value) : <Text dimColor>{placeholder}</Text>}
       {focus && <Text inverse> </Text>}
     </Text>
   )

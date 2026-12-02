@@ -6,9 +6,12 @@ import type { Wallet } from '@/types/wallet'
 import { agentRequest, unwrap } from './agent/client'
 import { WalletError } from './errors'
 import { type PasswordSource, readPassword } from './password'
+import { passwordFromSshAgent } from './ssh-link'
 import { withWalletErrors } from './wallets'
 
 export type SignerOptions = PasswordSource & {
+  /** The password itself, from the interactive UI's own field. */
+  password?: string | undefined
   /** A hidden wallet's passphrase. */
   passphrase?: string | undefined
   /** For the agent's confirmation dialog: the token being sent. */
@@ -32,7 +35,7 @@ export async function walletSigner(wallet: Wallet, options: SignerOptions = {}):
   if (isPasskeyWallet(wallet)) {
     throw new WalletError('PASSKEY_UNSUPPORTED', `${walletLabel(wallet)} is a passkey wallet, which only the web wallet can unlock`)
   }
-  const password = needsPassword(wallet) ? await readPassword(options, walletLabel(wallet), wallet) : ''
+  const password = !needsPassword(wallet) ? '' : (options.password ?? (await readPassword(options, walletLabel(wallet), wallet)))
   const account = await withWalletErrors(() => unlockWallet(wallet, password, options.passphrase ?? ''))
   return Object.assign(account as LocalAccount, { via: 'password' as const })
 }
@@ -54,4 +57,18 @@ function agentAccount(address: Address, hint: SignerOptions['hint']): LocalAccou
       return unwrap(response).signed as `0x${string}`
     },
   })
+}
+
+/**
+ * Whether a wallet can sign without anyone typing its password: it's held by
+ * the ethnym agent, ETHNYM_PASSWORD is set, its SSH key is loaded, or it's a
+ * session wallet whose secret is in memory. The UI asks for a password only
+ * when this is false.
+ */
+export async function signsWithoutPassword(wallet: Wallet): Promise<boolean> {
+  if (!needsPassword(wallet)) return !isPasskeyWallet(wallet)
+  const status = await agentRequest({ type: 'status' }).catch(() => undefined)
+  if (status?.ok && status.keys?.some((k) => k.address.toLowerCase() === wallet.address.toLowerCase())) return true
+  if (process.env.ETHNYM_PASSWORD) return true
+  return (await passwordFromSshAgent(wallet).catch(() => undefined)) !== undefined
 }

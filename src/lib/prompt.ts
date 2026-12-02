@@ -6,7 +6,17 @@ import { WalletError } from './errors'
  * terminal: they fail with a coded error and a hint instead.
  */
 export function canPrompt(): boolean {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY)
+  return !promptsDisabled && Boolean(process.stdin.isTTY && process.stdout.isTTY)
+}
+
+let promptsDisabled = false
+
+/**
+ * For the interactive UI: Ink owns the terminal, so lib code must never read
+ * it directly. The UI asks for passwords in its own fields instead.
+ */
+export function disablePrompts(): void {
+  promptsDisabled = true
 }
 
 /** Reads a line without echoing it, for passwords and secrets. Prompts go to stderr. */

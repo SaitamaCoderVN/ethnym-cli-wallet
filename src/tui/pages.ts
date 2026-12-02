@@ -15,18 +15,13 @@ export type PanelId =
   | 'cloud-sync'
   | 'network'
   | 'rpc'
+  | 'unlock'
 
 export type PanelDef = {
   id: PanelId
   title: string
-  /** What the panel is for. Shown while it's a placeholder. */
+  /** What a placeholder panel will be for. */
   about?: string
-  /** The panel opens on a text field, so entering it starts typing. */
-  field?: boolean
-  /** Panel-specific keys for the hint line, when not typing. */
-  hint?: string
-  /** Panel-specific keys for the hint line, while typing. */
-  typingHint?: string
 }
 
 export type PageDef = { label: string; panels: [PanelDef, ...PanelDef[]] }
@@ -35,38 +30,38 @@ export const pages: [PageDef, ...PageDef[]] = [
   {
     label: 'Home',
     panels: [
-      { id: 'wallets', title: 'Wallets', about: 'Create, import and switch between wallets.' },
-      { id: 'send', title: 'Send', about: 'Send ETH, tokens, NFTs or a raw transaction.' },
-      { id: 'balances', title: 'Balances', field: true, hint: 'enter type', typingHint: 'enter look up' },
+      { id: 'wallets', title: 'Wallets' },
+      { id: 'send', title: 'Send' },
+      { id: 'balances', title: 'Balances' },
     ],
   },
-  {
-    label: 'Address book',
-    panels: [{ id: 'address-book', title: 'Address book', about: 'Saved addresses to send to.' }],
-  },
+  { label: 'Address book', panels: [{ id: 'address-book', title: 'Address book' }] },
   {
     label: 'Activity',
     panels: [
-      { id: 'outgoing', title: 'Outgoing', about: 'Transactions sent from this wallet.' },
-      { id: 'incoming', title: 'Incoming', about: 'Transfers received by this wallet.' },
+      { id: 'outgoing', title: 'Outgoing' },
+      { id: 'incoming', title: 'Incoming', about: 'Transfers received by this wallet. Coming soon, as in the web wallet.' },
     ],
   },
   {
     label: 'Backup',
     panels: [
-      { id: 'keystore', title: 'Keystore', about: 'Convert a secret phrase or private key to a keystore file.' },
-      { id: 'device-backup', title: 'Local device backup', about: 'Back up all wallets on this device.' },
-      { id: 'cloud-sync', title: 'Cloud sync', about: 'Sync wallets across devices.' },
+      { id: 'keystore', title: 'Keystore' },
+      { id: 'device-backup', title: 'Local device backup' },
+      { id: 'cloud-sync', title: 'Cloud sync', about: 'Sync wallets across devices. Coming soon, as in the web wallet.' },
     ],
   },
   {
     label: 'Settings',
     panels: [
-      { id: 'network', title: 'Network', hint: '↑↓ move · enter select' },
+      { id: 'network', title: 'Network' },
       { id: 'rpc', title: 'RPC' },
+      { id: 'unlock', title: 'Unlocking for agents' },
     ],
   },
 ]
+
+export const PANEL_IDS = pages.flatMap((p) => p.panels.map((panel) => panel.id))
 
 /** Border, padding and a full 42-character address. Addresses are never truncated. */
 export const PANEL_MIN_WIDTH = 46
