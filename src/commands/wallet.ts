@@ -1,0 +1,271 @@
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { Cli, z } from 'incur'
+import { type Die, normalizeRolls, rollWarnings, rollsError } from '@/lib/dice-wallet'
+import type { NewWalletKind } from '@/lib/ethnym-wallet'
+import { normalizeVanityPart, type VanityPattern, vanityError } from '@/lib/vanity-address'
+import { findVanityKey } from '@/lib/vanity-search'
+import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
+import { WalletError } from '../lib/errors'
+import { readInput } from '../lib/input'
+import { readNewPassword, readPassword } from '../lib/password'
+import { canPrompt } from '../lib/prompt'
+import {
+  addAccount,
+  createPasswordWallet,
+  deleteWallet,
+  deselectWallet,
+  EXPORT_ALL_FILE_NAME,
+  exportFileName,
+  importKeystores,
+  importSecretWallet,
+  listWallets,
+  loadState,
+  loadWallets,
+  migrateWallets,
+  resolveWallet,
+  revealSecret,
+  selectedWallet,
+  selectWallet,
+  summarize,
+  walletAccounts,
+} from '../lib/wallets'
+import { confirmOrYes, passwordFileOption, walletArg, walletSummarySchema } from './shared'
+
+export const wallet = Cli.create('wallet', {
+  description: 'Create, import, pick and back up wallets. Records are shared with the ETHnym web and mobile apps.',
+})
+
+const readOnly = { annotations: { readOnlyHint: true } } as const
+
+wallet.command('list', {
+  description: 'List saved wallets, with full addresses',
+  mcp: readOnly,
+  output: z.object({ wallets: z.array(walletSummarySchema) }),
+  run: async () => ({ wallets: await listWallets() }),
+})
+
+wallet.command('use', {
+  description: 'Select the wallet that commands use by default',
+  args: z.object({ wallet: z.string().describe('Wallet name ("Main · Account 2"), address or id') }),
+  output: walletSummarySchema,
+  run: ({ args }) => selectWallet(args.wallet),
+})
+
+wallet.command('deselect', {
+  description: "Clear the selected wallet, like the web wallet's log out. Wallets stay saved.",
+  output: z.object({ selected: z.null() }),
+  run: async () => {
+    await deselectWallet()
+    return { selected: null }
+  },
+})
+
+wallet.command('create', {
+  description: 'Create a password wallet: a new secret phrase or private key, encrypted on this device',
+  options: z.object({
+    name: z.string().describe('Wallet name'),
+    kind: z.enum(['12-words', '24-words', 'private-key']).optional().describe('What to create (default: 12-words)'),
+    dice: z
+      .enum(['d6', 'd16'])
+      .optional()
+      .describe("Use dice rolls instead of the system's randomness: six-sided or 16-sided (hex). Rolls are typed at a prompt, or piped with --stdin"),
+    stdin: z.boolean().optional().describe('Read the dice rolls from stdin instead of a prompt'),
+    vanityPrefix: z.string().optional().describe('Hex characters the address should start with (private keys only)'),
+    vanitySuffix: z.string().optional().describe('Hex characters the address should end with (private keys only)'),
+    passwordFile: passwordFileOption,
+  }),
+  output: walletSummarySchema.extend({
+    warnings: z.array(z.string()).describe('Signs the dice rolls were not random'),
+  }),
+  examples: [
+    { options: { name: 'Main' }, description: 'A 12-word secret phrase' },
+    { options: { name: 'Cold', kind: '24-words', dice: 'd6' }, description: '24 words from 99+ six-sided rolls' },
+    { options: { name: 'Vanity', vanityPrefix: 'cafe' }, description: 'A private key whose address starts with 0xcafe' },
+  ],
+  run: async ({ options }) => {
+    const vanity: VanityPattern = {
+      prefix: normalizeVanityPart(options.vanityPrefix ?? '', 'prefix'),
+      suffix: normalizeVanityPart(options.vanitySuffix ?? '', 'suffix'),
+    }
+    const wantsVanity = Boolean(vanity.prefix || vanity.suffix)
+    if (wantsVanity && options.kind && options.kind !== 'private-key') {
+      throw new WalletError('INVALID_INPUT', 'Vanity addresses are private-key wallets', { hint: 'Drop --kind, or use --kind private-key.' })
+    }
+    if (wantsVanity && options.dice) throw new WalletError('INVALID_INPUT', 'Pick dice or a vanity address, not both')
+    const kind: NewWalletKind = options.kind ?? (wantsVanity ? 'private-key' : '12-words')
+    if (wantsVanity) {
+      const error = vanityError(vanity)
+      if (error) throw new WalletError('INVALID_INPUT', error)
+    }
+
+    let dice: { die: Die; rolls: string } | undefined
+    let warnings: string[] = []
+    if (options.dice) {
+      const die = options.dice
+      const rolls = normalizeRolls(
+        await readInput({
+          stdin: options.stdin,
+          label: die === 'd6' ? 'Six-sided rolls (1-6): ' : 'Hex rolls (0-9, a-f): ',
+          mask: false,
+          hint: 'Pass --stdin and pipe the rolls, or run in a terminal to type them.',
+        }),
+        die,
+      )
+      const error = rollsError(rolls, die, kind)
+      if (error) throw new WalletError('INVALID_INPUT', `Dice rolls: ${error}`)
+      warnings = rollWarnings(rolls, die)
+      dice = { die, rolls }
+    }
+
+    const password = await readNewPassword({ passwordFile: options.passwordFile }, options.name)
+    const vanityKey = wantsVanity ? await searchVanity(vanity) : undefined
+    const created = await createPasswordWallet({ kind, name: options.name, password, dice, vanityKey })
+    return { ...created, warnings }
+  },
+})
+
+/** Runs a vanity search, with progress on stderr at a terminal. */
+async function searchVanity(pattern: VanityPattern) {
+  const show = process.stderr.isTTY
+  const key = await findVanityKey(pattern, {
+    onProgress: show
+      ? ({ tried, rate }) => process.stderr.write(`\rTried ${tried.toLocaleString()} keys, ${Math.round(rate).toLocaleString()} a second`)
+      : undefined,
+  })
+  if (show) process.stderr.write('\n')
+  return key
+}
+
+const importOutput = z.object({
+  imported: z.array(walletSummarySchema),
+  skipped: z.array(z.object({ address: z.string(), reason: z.string() })).describe('Wallets already saved here'),
+})
+
+wallet.command('import', {
+  description:
+    'Import a secret phrase or private key (typed at a prompt, or piped with --stdin), or keystore files: wallet exports and v3 keystores from other wallets',
+  options: z.object({
+    name: z.string().optional().describe('Wallet name. Needed for a phrase, a key, or a keystore from another wallet'),
+    keystore: z.string().optional().describe('Path to a keystore or wallet export (.json)'),
+    stdin: z.boolean().optional().describe('Read the secret phrase or private key from stdin instead of a prompt'),
+    passwordFile: passwordFileOption,
+  }),
+  output: importOutput,
+  examples: [
+    { options: { name: 'Main' }, description: 'Type or paste a secret phrase at the prompt' },
+    { options: { keystore: 'Main-DO_NOT_DELETE.json' }, description: 'A file from the web wallet' },
+  ],
+  run: async ({ options }) => {
+    const source = { passwordFile: options.passwordFile }
+    if (options.keystore) {
+      let json: unknown
+      try {
+        json = JSON.parse(await readFile(options.keystore, 'utf8'))
+      } catch {
+        throw new WalletError('INVALID_INPUT', `${options.keystore} isn't a readable JSON file`)
+      }
+      return importKeystores(json, { name: options.name, password: () => readPassword(source, 'the keystore') })
+    }
+    if (!options.name) throw new WalletError('INVALID_INPUT', 'A new wallet needs a name: pass --name')
+    const secret = await readInput({
+      stdin: options.stdin,
+      label: 'Secret phrase or private key: ',
+      hint: 'Pipe it with --stdin, e.g. `ethnym wallet import --name Main --stdin < phrase.txt`, or run in a terminal.',
+    })
+    const password = await readNewPassword(source, options.name)
+    return { imported: [await importSecretWallet({ secret, name: options.name, password })], skipped: [] }
+  },
+})
+
+wallet.command('accounts', {
+  description: "List a phrase wallet's saved accounts",
+  args: z.object({ wallet: walletArg }),
+  mcp: readOnly,
+  output: z.object({ accounts: z.array(walletSummarySchema) }),
+  run: async ({ args }) => {
+    const { wallet: target, wallets } = await resolveWallet(args.wallet)
+    const selected = selectedWallet(wallets, await loadState())
+    return { accounts: walletAccounts(target, wallets).map((w) => summarize(w, selected)) }
+  },
+})
+
+wallet.command('add-account', {
+  description: 'Save the next account of a secret phrase (m/44\'/60\'/0\'/0/n) and select it',
+  args: z.object({ wallet: walletArg }),
+  options: z.object({ passwordFile: passwordFileOption }),
+  output: walletSummarySchema,
+  run: async ({ args, options }) => {
+    const { wallet: target } = await resolveWallet(args.wallet)
+    const password = isPasskeyWallet(target) ? '' : await readPassword(options, walletLabel(target))
+    return addAccount(target, password)
+  },
+})
+
+wallet.command('export', {
+  description:
+    'Export a wallet record (its encrypted keystore) or all of them, as the web wallet\'s "-DO_NOT_DELETE.json" files',
+  args: z.object({ wallet: walletArg }),
+  options: z.object({
+    all: z.boolean().optional().describe('Every saved wallet, in one file'),
+    out: z.string().optional().describe('File or folder to write. Without it, the record is the output (use --json)'),
+  }),
+  run: async ({ args, options }) => {
+    const wallets = options.all ? await loadWallets() : [(await resolveWallet(args.wallet)).wallet]
+    const content = options.all ? wallets : wallets[0]
+    if (!options.out) return content
+    const isDir = await stat(options.out).then((s) => s.isDirectory(), () => false)
+    const file = isDir ? join(options.out, options.all ? EXPORT_ALL_FILE_NAME : exportFileName(wallets[0]!)) : options.out
+    await writeFile(file, `${JSON.stringify(content, null, 2)}\n`, { mode: 0o600 })
+    return { file, wallets: wallets.length }
+  },
+})
+
+wallet.command('reveal', {
+  description: "Show a wallet's secret phrase or private key. Only at a terminal, never to agents",
+  args: z.object({ wallet: walletArg }),
+  options: z.object({ passwordFile: passwordFileOption }),
+  // A secret must never reach an MCP client, approved or not.
+  mcp: false,
+  output: z.object({ label: z.string(), address: z.string(), secret: z.string() }),
+  run: async ({ args, options }) => {
+    if (!canPrompt()) {
+      throw new WalletError('TTY_REQUIRED', 'Secrets are only shown at a terminal', {
+        hint: 'Run `ethnym wallet reveal` yourself, in a terminal.',
+      })
+    }
+    const { wallet: target } = await resolveWallet(args.wallet)
+    const password = isPasskeyWallet(target) ? '' : await readPassword(options, walletLabel(target))
+    return { label: walletLabel(target), address: target.address, secret: await revealSecret(target, password) }
+  },
+})
+
+wallet.command('delete', {
+  description: "Delete a saved wallet record after checking its password. Other accounts of the same phrase stay",
+  args: z.object({ wallet: walletArg }),
+  options: z.object({
+    yes: z.boolean().optional().describe('Skip the confirmation prompt'),
+    passwordFile: passwordFileOption,
+  }),
+  destructive: true,
+  output: z.object({ deleted: walletSummarySchema }),
+  run: async ({ args, options }) => {
+    const { wallet: target } = await resolveWallet(args.wallet)
+    const label = walletLabel(target)
+    await confirmOrYes(`Delete ${label} (${target.address})? Without a backup, it can't be restored.`, options.yes)
+    // A passkey record is only a cache of the passkey, which can't be checked here.
+    const password = isPasskeyWallet(target) ? '' : await readPassword(options, label)
+    const summary = summarize(target)
+    await deleteWallet(target, password)
+    return { deleted: { ...summary, selected: false } }
+  },
+})
+
+wallet.command('migrate', {
+  description: 'Upgrade wallet records saved by older ETHnym apps to the current format. No keys change',
+  output: z.object({
+    upgraded: z.number(),
+    newer: z.number().describe('Records from a newer app, left as they are'),
+  }),
+  run: () => migrateWallets(),
+})

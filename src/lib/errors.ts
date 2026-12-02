@@ -1,6 +1,24 @@
 import { Errors } from 'incur'
 
-export type WalletErrorCode = 'INVALID_TARGET' | 'ENS_NOT_FOUND' | 'CHAIN_MISMATCH' | 'RPC_ERROR'
+export type WalletErrorCode =
+  | 'INVALID_TARGET'
+  | 'ENS_NOT_FOUND'
+  | 'CHAIN_MISMATCH'
+  | 'RPC_ERROR'
+  // Wallets
+  | 'NO_WALLETS'
+  | 'NO_WALLET_SELECTED'
+  | 'WALLET_NOT_FOUND'
+  | 'AMBIGUOUS_WALLET'
+  | 'UNSUPPORTED_WALLET'
+  | 'PASSKEY_UNSUPPORTED'
+  | 'INVALID_SECRET'
+  | 'INVALID_INPUT'
+  | 'DUPLICATE'
+  // Unlocking
+  | 'PASSWORD_REQUIRED'
+  | 'WRONG_PASSWORD'
+  | 'TTY_REQUIRED'
 
 /**
  * An expected failure with a stable code that agents can branch on.

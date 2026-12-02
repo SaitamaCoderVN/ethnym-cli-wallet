@@ -19,6 +19,29 @@ ethnym balance vitalik.eth --rpc https://…  # your own RPC (checked against th
 
 Chains: `ethereum`, `arbitrum`, `base`, `sepolia`, `arbitrum-sepolia`, `base-sepolia`.
 
+### Wallets
+
+Wallet records use the format the ETHnym web wallet and mobile apps share (`docs/wallet-format.md` in the web wallet), so exports move between them.
+
+```sh
+ethnym wallet create --name Main                    # 12 words (or --kind 24-words / private-key)
+ethnym wallet create --name Cold --dice d6          # from dice rolls
+ethnym wallet create --name Cafe --vanity-prefix cafe
+ethnym wallet import --name Main                    # type or paste a phrase or key
+ethnym wallet import --keystore Main-DO_NOT_DELETE.json
+ethnym wallet list                                  # full addresses, which one is selected
+ethnym wallet use "Main · Account 2"                # by label, address or id
+ethnym wallet add-account                           # next account of the phrase
+ethnym wallet export --out ~/backups                # the web wallet's -DO_NOT_DELETE.json files
+ethnym wallet reveal                                # the phrase or key: terminal only
+ethnym wallet delete Main
+ethnym keystore encrypt --name Main --out main.json # keystore tool; saves nothing
+ethnym shamir create --shares 2of3 --out-dir shares # SLIP-39 shares; saves nothing
+ethnym shamir open shares/main-share-1.txt shares/main-share-3.txt
+```
+
+Files live in `~/.ethnym` (or `$ETHNYM_HOME`), readable only by you. Secrets are never command-line arguments: they're typed at a masked prompt, or piped with `--stdin`. Without a terminal, a password comes from `ETHNYM_PASSWORD` or `--password-file`, and commands that would show a secret refuse to run. Passkey wallets are listed and their addresses work, but only the web wallet can unlock them.
+
 ### For agents
 
 These come built in from [incur](https://github.com/wevm/incur):
@@ -50,8 +73,10 @@ bun run build:all                    # every release target + dist/SHA256SUMS
 ```
 src/
   index.ts         entry: UI when run bare in a terminal, CLI otherwise
-  cli.ts           incur commands (args, options, output schemas)
+  cli.ts           the incur CLI; mounts the command groups in commands/
+  commands/        incur commands (args, options, output schemas)
   lib/             wallet logic shared by the CLI and the UI
+  types/           wallet record types, shared with the web wallet
   tui/             Ink app: App.tsx, pages.ts (pages and panels), panels/, components/
 scripts/build.ts   compiles the standalone executables
 test/              bun test; RPC calls go to a local mock, never the network

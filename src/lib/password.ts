@@ -1,0 +1,61 @@
+import { readFile } from 'node:fs/promises'
+import { WalletError } from './errors'
+import { canPrompt, promptSecret } from './prompt'
+
+/** Where a password can come from besides the terminal. */
+export type PasswordSource = {
+  /** A file holding the password. Never a --password flag: it would land in shell history and `ps`. */
+  passwordFile?: string | undefined
+}
+
+/** The password in a file: its contents without the final line break. */
+async function passwordFromFile(path: string): Promise<string> {
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch {
+    throw new WalletError('INVALID_INPUT', `Can't read the password file ${path}`)
+  }
+  return text.replace(/\r?\n$/, '')
+}
+
+const NOT_INTERACTIVE_HINT =
+  'Run `ethnym unlock` in a terminal first, or set ETHNYM_PASSWORD or --password-file for headless use.'
+
+/**
+ * The password for unlocking a wallet: --password-file, then ETHNYM_PASSWORD,
+ * then a prompt when a person is at the terminal. Fails with PASSWORD_REQUIRED
+ * otherwise, so agents never hang waiting for input.
+ */
+export async function readPassword(source: PasswordSource, label: string): Promise<string> {
+  if (source.passwordFile) return passwordFromFile(source.passwordFile)
+  if (process.env.ETHNYM_PASSWORD) return process.env.ETHNYM_PASSWORD
+  if (!canPrompt()) throw new WalletError('PASSWORD_REQUIRED', `${label} needs its password`, { hint: NOT_INTERACTIVE_HINT })
+  const password = await promptSecret(`Password for ${label}: `)
+  if (!password) throw new WalletError('PASSWORD_REQUIRED', 'No password entered')
+  return password
+}
+
+/**
+ * A password for a new keystore. At a terminal it's typed twice, since a typo
+ * here locks the wallet for good. The web wallet asks once; it has a show button.
+ */
+export async function readNewPassword(source: PasswordSource, label = 'the new wallet'): Promise<string> {
+  if (source.passwordFile) return requireNonEmpty(await passwordFromFile(source.passwordFile))
+  if (process.env.ETHNYM_PASSWORD) return process.env.ETHNYM_PASSWORD
+  if (!canPrompt()) {
+    throw new WalletError('PASSWORD_REQUIRED', `${label} needs a password`, {
+      hint: 'Set ETHNYM_PASSWORD or pass --password-file.',
+    })
+  }
+  const password = requireNonEmpty(await promptSecret(`New password for ${label}: `))
+  if ((await promptSecret('Type it again: ')) !== password) {
+    throw new WalletError('INVALID_INPUT', "The passwords don't match")
+  }
+  return password
+}
+
+function requireNonEmpty(password: string): string {
+  if (!password) throw new WalletError('PASSWORD_REQUIRED', 'The password is empty')
+  return password
+}

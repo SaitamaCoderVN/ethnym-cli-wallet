@@ -1,6 +1,8 @@
 import { Cli, z } from 'incur'
 import pkg from '../package.json' with { type: 'json' }
 import { getBalance } from './lib/balance'
+import { keystore, shamir } from './commands/backup-tools'
+import { wallet } from './commands/wallet'
 import { chainNames } from './lib/chains'
 
 const cli = Cli.create('ethnym', {
@@ -43,5 +45,7 @@ cli.command('balance', {
   ],
   run: ({ args, options }) => getBalance({ target: args.target, chain: options.chain, rpcUrl: options.rpc }),
 })
+
+cli.command(wallet).command(keystore).command(shamir)
 
 export default cli

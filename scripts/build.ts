@@ -46,7 +46,8 @@ for (const target of all ? RELEASE_TARGETS : [undefined]) {
   const outfile = `dist/${name}${target?.includes('windows') ? '.exe' : ''}`
 
   const result = await Bun.build({
-    entrypoints: ['src/index.ts'],
+    // Workers are separate entrypoints in a compiled binary (see Bun's executables docs).
+    entrypoints: ['src/index.ts', 'src/lib/vanity-worker.ts'],
     compile: {
       ...(target && { target }),
       outfile,

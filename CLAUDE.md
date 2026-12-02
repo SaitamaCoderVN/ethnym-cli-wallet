@@ -17,7 +17,9 @@ Use Bun only. Never run Node, npm or npx.
 
 ## Rules
 
-- **Wallet logic lives in `src/lib/`.** `src/cli.ts` and `src/tui/` are thin layers over it, and neither talks to the RPC directly. A new feature is a `lib/` function, then an incur command, then a UI screen.
+- **Wallet logic lives in `src/lib/`.** `src/commands/` (incur) and `src/tui/` are thin layers over it, and neither talks to the RPC directly. A new feature is a `lib/` function, then an incur command, then a UI screen.
+- **Some files are shared with the web wallet** (`../ethnym-web-wallet`): every `src/lib` or `src/types` file whose header says "Keep this file identical across the ETHnym apps", and their tests. Change them there and copy them over; don't fork them. CLI behavior goes in `wallets.ts` and friends, and `withWalletErrors` turns their plain errors into coded ones. `passkey-wallet.ts` is a CLI stub: WebAuthn for ethnym.com can't run in a terminal.
+- **Secrets never come in as arguments,** where shell history and `ps` would see them. They're typed at a masked prompt or piped with `--stdin`. Commands that output a secret are `mcp: false` and refuse without a terminal.
 - **Expected failures throw `WalletError`** (`src/lib/errors.ts`) with a code from `WalletErrorCode`. It extends incur's `IncurError`, so commands just throw it. Add new codes to the union; agents rely on them staying stable.
 - **Amounts are strings** (decimal and wei) in every output. Never JSON numbers.
 - **Always show full addresses** in the UI. Truncated addresses invite address poisoning.
