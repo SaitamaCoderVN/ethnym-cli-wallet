@@ -2,11 +2,22 @@ import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { Box, Text, useInput } from 'ink'
 import { useEffect, useState } from 'react'
-import { type Die, normalizeRolls, rollWarnings } from '@/lib/dice-wallet'
+import { type Die, diceHash, diceToWalletSecret, formatRolls, normalizeRolls, rollWarnings } from '@/lib/dice-wallet'
+import { secretToString } from '@/lib/ethnym-wallet'
+import { shamirWalletAccount } from '@/lib/shamir-wallet'
 import { canAddAccounts, canOpenHiddenWallet, type NewWalletKind, openHiddenWallet } from '@/lib/ethnym-wallet'
 import { normalizeVanityPart, vanityError } from '@/lib/vanity-address'
 import { findVanityKey } from '@/lib/vanity-search'
-import { hasPassphrase, isPasskeyWallet, isShamirWallet, needsPassword, sessionWalletKind, walletLabel } from '@/lib/wallet-meta'
+import {
+  hasPassphrase,
+  isPasskeyWallet,
+  isShamirWallet,
+  needsPassword,
+  sessionWalletKind,
+  walletAccountIndex,
+  walletLabel,
+  walletRecordStatus,
+} from '@/lib/wallet-meta'
 import type { Wallet } from '@/types/wallet'
 import { WalletError } from '../../lib/errors'
 import { qrRows } from '../../lib/qr-text'
@@ -19,6 +30,8 @@ import {
   importSecretWallet,
   revealSecret,
   walletAccounts,
+  EXPORT_ALL_FILE_NAME,
+  migrateWallets,
   withWalletErrors,
 } from '../../lib/wallets'
 import { Form, type FormValues } from '../components/Form'
@@ -39,7 +52,7 @@ type Mode =
   | 'delete'
   | 'receive'
 
-const LIST_HINT = 'enter select · n new · i import · a account · h hidden · s shares · v receive · e export · r reveal · x delete'
+const LIST_HINT = 'enter select · n new · i import · a account · h hidden · s shares · v receive · e export (E all) · r reveal · x delete'
 
 export function WalletsPanel() {
   const app = useAppState()
@@ -49,7 +62,8 @@ export function WalletsPanel() {
   const [status, setStatus] = useState<Status>()
 
   useEffect(() => {
-    setHint(mode === 'list' ? `${LIST_HINT}${app.session ? ' · c close' : ''}` : undefined)
+    const shamir = app.session && isShamirWallet(app.session) ? ' · [ ] account' : ''
+    setHint(mode === 'list' ? `${LIST_HINT}${app.session ? ` · c close${shamir}` : ''}` : undefined)
   }, [mode, app.session, setHint])
 
   const done = (message?: string) => {
@@ -59,6 +73,8 @@ export function WalletsPanel() {
   }
 
   const target = app.active
+  const outdated = app.wallets.filter((w) => walletRecordStatus(w) === 'outdated').length
+  const newer = app.wallets.filter((w) => walletRecordStatus(w) === 'newer').length
   const needsWallet = (next: Mode, check?: (w: Wallet) => string | undefined) => {
     if (!target) return setStatus({ tone: 'error', text: 'Select a wallet first' })
     const problem = check?.(target)
@@ -108,6 +124,26 @@ export function WalletsPanel() {
           const file = resolve(exportFileName(app.stored))
           await writeFile(file, `${JSON.stringify(app.stored, null, 2)}\n`, { mode: 0o600 })
           return setStatus({ tone: 'ok', text: `Wrote ${file}` })
+        }
+        case 'E': {
+          if (!app.wallets.length) return setStatus({ tone: 'error', text: 'No wallets to export' })
+          const file = resolve(EXPORT_ALL_FILE_NAME)
+          await writeFile(file, `${JSON.stringify(app.wallets, null, 2)}\n`, { mode: 0o600 })
+          return setStatus({ tone: 'ok', text: `Wrote ${app.wallets.length} wallets to ${file}` })
+        }
+        case 'm': {
+          const { upgraded } = await migrateWallets()
+          app.refresh()
+          return setStatus({ tone: 'ok', text: upgraded ? `Upgraded ${upgraded} wallets. No keys changed.` : 'Nothing to upgrade' })
+        }
+        case '[':
+        case ']': {
+          // A Shamir wallet's accounts can be switched for the session; they aren't saved.
+          const session = app.session
+          if (!session || !isShamirWallet(session)) return
+          const index = (walletAccountIndex(session) ?? 0) + (input === ']' ? 1 : -1)
+          if (index < 0) return
+          return app.openSession(shamirWalletAccount(session, index))
         }
         case 'c':
           if (app.session) {
@@ -207,6 +243,12 @@ export function WalletsPanel() {
 
   return (
     <Box flexDirection="column" gap={1}>
+      {outdated > 0 && (
+        <Text color="yellow">
+          {outdated} {outdated === 1 ? 'wallet was' : 'wallets were'} saved by an older app. m upgrades them; no keys change.
+        </Text>
+      )}
+      {newer > 0 && <Text color="yellow">{newer} {newer === 1 ? 'wallet is' : 'wallets are'} from a newer app: update ethnym to use them.</Text>}
       {app.session && (
         <Box flexDirection="column">
           <Text color="magenta">
@@ -301,23 +343,41 @@ const KIND_OPTIONS = [
 function CreateWallet({ onDone, onCancel, onShamir }: { onDone: (m: string) => void; onCancel: () => void; onShamir: () => void }) {
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
-  const [result, setResult] = useState<{ text: string; warnings: string[] }>()
+  const [result, setResult] = useState<{ text: string; warnings: string[]; steps?: string[] }>()
+  const [showSteps, setShowSteps] = useState(false)
   const controller = useState(() => new AbortController())[0]
   const { active } = usePanel()
 
   useEffect(() => () => controller.abort(), [controller])
-  useInput(() => result && onDone(result.text), { isActive: active && result !== undefined })
+  useInput(
+    (input) => {
+      if (!result) return
+      if (input === 's' && result.steps) return setShowSteps((v) => !v)
+      onDone(result.text)
+    },
+    { isActive: active && result !== undefined },
+  )
 
   if (result) {
     return (
       <Box flexDirection="column" gap={1}>
         <Text color="green">{result.text}</Text>
+        {result.steps && showSteps && (
+          <Box flexDirection="column">
+            <Text dimColor>Check it with a tool ethnym didn't write: Coldcard or SeedSigner for six-sided rolls, `printf %s ROLLS | shasum -a 256`, or Ian Coleman's BIP39 tool in Hex mode.</Text>
+            {result.steps.map((step) => (
+              <Text key={step}>{step}</Text>
+            ))}
+          </Box>
+        )}
         {result.warnings.map((w) => (
           <Text key={w} color="yellow">
             {w}
           </Text>
         ))}
-        <Text dimColor>Back it up: r reveals the secret, e exports the encrypted file. Any key to go on.</Text>
+        <Text dimColor>
+          Back it up: r reveals the secret, e exports the encrypted file.{result.steps ? ` s ${showSteps ? 'hides' : 'shows'} the steps (they include the secret).` : ''} Any other key to go on.
+        </Text>
       </Box>
     )
   }
@@ -371,7 +431,15 @@ function CreateWallet({ onDone, onCancel, onShamir }: { onDone: (m: string) => v
       }
       setBusy('Encrypting…')
       const created = await createPasswordWallet({ kind, name: v.name ?? '', password: v.password ?? '', dice, vanityKey })
-      setResult({ text: `Created ${created.label}: ${created.address}`, warnings: dice ? rollWarnings(dice.rolls, dice.die) : [] })
+      const steps = dice
+        ? [
+            `Rolls: ${formatRolls(dice.rolls)}`,
+            ...(dice.die === 'd6' ? [`SHA-256: ${kind === '12-words' ? diceHash(dice.rolls).slice(0, 34) : diceHash(dice.rolls)}${kind === '12-words' ? ' (first 16 bytes)' : ''}`] : []),
+            `Secret: ${secretToString(diceToWalletSecret(dice.rolls, dice.die, kind))}`,
+            `Address: ${created.address}`,
+          ]
+        : undefined
+      setResult({ text: `Created ${created.label}: ${created.address}`, warnings: dice ? rollWarnings(dice.rolls, dice.die) : [], steps })
     } catch (e) {
       setError(errorText(e))
       setBusy(undefined)

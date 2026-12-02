@@ -1,17 +1,26 @@
 import { Box, Text, useInput } from 'ink'
 import { useEffect, useRef, useState } from 'react'
 import { walletLabel } from '@/lib/wallet-meta'
-import { getNftHoldings, getTokenBalances, type NftHolding, type TokenBalance } from '../../lib/assets'
+import {
+  addCustomNft,
+  addCustomToken,
+  getNftHoldings,
+  getTokenBalances,
+  type NftHolding,
+  removeCustomNft,
+  removeCustomToken,
+  type TokenBalance,
+} from '../../lib/assets'
 import { type Balance, getBalance } from '../../lib/balance'
 import { Form } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
-import { errorText } from '../util'
+import { errorText, type Status, toneColor } from '../util'
 
 type Data = { native: Balance; tokens: TokenBalance[]; nfts: NftHolding[] }
 type State = { status: 'idle' } | { status: 'loading' } | { status: 'done'; data: Data } | { status: 'error'; message: string }
 
-const HINT = '←→ tokens/NFTs · ↑↓ scroll · r refresh · l look up an address'
+const HINT = '←→ tokens/NFTs · ↑↓ scroll · r refresh · l look up an address · a add · x remove an added one'
 
 /**
  * Balances of the active wallet, or of any address, ENS name or wallet looked
@@ -22,6 +31,9 @@ export function BalancesPanel() {
   const { active, setHint, setTyping } = usePanel()
   const [other, setOther] = useState<string>()
   const [looking, setLooking] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [status, setStatus] = useState<Status>()
+  const [busy, setBusy] = useState<string>()
   const [tab, setTab] = useState<'tokens' | 'nfts'>('tokens')
   const [cursor, setCursor] = useState(0)
   const [state, setState] = useState<State>({ status: 'idle' })
@@ -30,8 +42,8 @@ export function BalancesPanel() {
   const latest = useRef(0)
   const target = other ?? app.active?.address
 
-  useEffect(() => setHint(looking ? undefined : other ? `${HINT} · b back to the wallet` : HINT), [looking, other, setHint])
-  useEffect(() => setTyping(looking), [looking, setTyping])
+  useEffect(() => setHint(looking || adding ? undefined : other ? `${HINT} · b back to the wallet` : HINT), [looking, adding, other, setHint])
+  useEffect(() => setTyping(looking || adding), [looking, adding, setTyping])
 
   useEffect(() => {
     if (!target) return setState({ status: 'idle' })
@@ -61,8 +73,25 @@ export function BalancesPanel() {
       if (input === 'r') return setTick((n) => n + 1)
       if (input === 'l') return setLooking(true)
       if (input === 'b') return setOther(undefined)
+      if (input === 'a') {
+        setStatus(undefined)
+        return setAdding(true)
+      }
+      if (input === 'x' && state.status === 'done') {
+        const item = tab === 'tokens' ? state.data.tokens[cursor] : state.data.nfts[cursor]
+        if (!item?.custom) return setStatus({ tone: 'error', text: 'Only tokens and collections you added can be removed' })
+        const remove = tab === 'tokens' ? removeCustomToken : removeCustomNft
+        remove(app.chain, item.address).then(
+          () => {
+            setStatus({ tone: 'ok', text: `Removed ${item.name}` })
+            setCursor(0)
+            app.refresh()
+          },
+          (e) => setStatus({ tone: 'error', text: errorText(e) }),
+        )
+      }
     },
-    { isActive: active && !looking },
+    { isActive: active && !looking && !adding },
   )
 
   if (looking) {
@@ -76,6 +105,35 @@ export function BalancesPanel() {
         onCancel={() => setLooking(false)}
         submitLabel="Look up"
       />
+    )
+  }
+
+  if (adding) {
+    const what = tab === 'tokens' ? 'token' : 'NFT collection (ERC-721)'
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Text bold>Add a {what} on {app.chain}</Text>
+        <Form
+          fields={[{ key: 'address', label: 'Contract address', kind: 'text' }]}
+          onSubmit={async (v) => {
+            setBusy('Reading it from the chain…')
+            try {
+              const added = tab === 'tokens' ? await addCustomToken(app.chain, v.address ?? '') : await addCustomNft(app.chain, v.address ?? '')
+              setStatus({ tone: 'ok', text: `Added ${added.name} (${added.symbol})` })
+              setAdding(false)
+              app.refresh()
+            } catch (e) {
+              setStatus({ tone: 'error', text: errorText(e) })
+            } finally {
+              setBusy(undefined)
+            }
+          }}
+          onCancel={() => setAdding(false)}
+          busy={busy}
+          error={status?.tone === 'error' ? status.text : undefined}
+          submitLabel="Add"
+        />
+      </Box>
     )
   }
 
@@ -104,7 +162,7 @@ export function BalancesPanel() {
               index={cursor}
               active={active}
               height={6}
-              empty={<Text dimColor>No listed tokens held. Add others in the CLI: ethnym token add 0x…</Text>}
+              empty={<Text dimColor>No listed tokens held. a adds another token.</Text>}
               items={state.data.tokens.map((t) => ({
                 key: t.address,
                 node: (
@@ -124,7 +182,7 @@ export function BalancesPanel() {
               index={cursor}
               active={active}
               height={6}
-              empty={<Text dimColor>No NFTs found.</Text>}
+              empty={<Text dimColor>No NFTs found. a adds a collection.</Text>}
               items={state.data.nfts.map((n) => ({
                 key: n.address,
                 node: (
@@ -137,6 +195,7 @@ export function BalancesPanel() {
           )}
         </>
       )}
+      {status && <Text color={toneColor[status.tone]}>{status.text}</Text>}
     </Box>
   )
 }

@@ -2,7 +2,11 @@ import { describe, expect, test } from 'bun:test'
 import { stripVTControlCharacters } from 'node:util'
 import { render } from 'ink-testing-library'
 import { parseEther } from 'viem'
+import { encryptSecretPhrase } from '@/lib/ethnym-wallet'
+import { forgetSessionSecrets } from '@/lib/session-secrets'
+import { createShamirBackup, openShamirWallet, shamirWalletAccount } from '@/lib/shamir-wallet'
 import { addRpc, useRpc } from '../src/lib/settings-store'
+import { writeStore } from '../src/lib/store'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
 import { App } from '../src/tui/App'
 import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
@@ -17,12 +21,16 @@ const ESC = '\u001B'
 const TAB = '\t'
 const SHIFT_TAB = '\u001B[Z'
 const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
+const MINE = '0x1111111111111111111111111111111111111111'
 
 /** Renders the app at a fixed terminal size, with a mock chain as mainnet's RPC. */
 async function renderApp(columns = 100) {
   const chain = mockChain({
     balances: { [ANVIL[0]]: parseEther('1') },
-    tokens: { [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: { [ANVIL[0]]: 2_500_000n } } },
+    tokens: {
+      [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: { [ANVIL[0]]: 2_500_000n } },
+      [MINE]: { name: 'Mine', symbol: 'MINE', decimals: 18, balances: {} },
+    },
   })
   await useRpc((await addRpc({ url: chain.url, chain: 'ethereum' })).id)
   const instance = render(<App />)
@@ -230,4 +238,60 @@ describe('the interactive UI', () => {
       app.done()
     }
   })
+
+  test('adds a custom token from Balances', async () => {
+    await withAnvil()
+    const app = await renderApp()
+    try {
+      await app.press(SHIFT_TAB)
+      await app.waitFor('2.5 USDC')
+      await app.press('a')
+      await app.waitFor('Add a token on ethereum')
+      await app.press(MINE, ENTER)
+      await app.waitFor('Added Mine (MINE)')
+      await app.waitFor('0 MINE')
+    } finally {
+      app.done()
+    }
+  })
+
+  test('offers to upgrade wallets saved by an older app', async () => {
+    const legacy = { ...encryptSecretPhrase(ANVIL_PHRASE, 'pw', 'Old'), meta: { type: 'password-keystore-seedphrase', umVersion: '0.0.1', note: '' } }
+    await writeStore('wallets.json', [legacy])
+    const app = await renderApp()
+    try {
+      await app.waitFor('saved by an older app')
+      await app.press('m')
+      await app.waitFor('Upgraded 1 wallets')
+      expect((await loadWallets())[0]?.meta).toMatchObject({ walletVersion: 1, type: 'secret-phrase' })
+    } finally {
+      app.done()
+    }
+  })
+
+  test('opens Shamir shares for the session and switches its accounts', async () => {
+    const backup = await createShamirBackup(128, { groupThreshold: 1, groups: [{ threshold: 2, count: 3 }] })
+    const [one, , three] = backup.groups[0]!
+    const check = await openShamirWallet([one!, three!], '', 'x')
+    const second = shamirWalletAccount(check, 1).address
+    forgetSessionSecrets(check.id)
+    const app = await renderApp()
+    try {
+      await app.press('s')
+      await app.waitFor('Open with Shamir shares')
+      await app.press(one!, ENTER)
+      await app.waitFor('Share 2')
+      await app.press(three!, ENTER)
+      await app.waitFor('Groups: 1 of 1 needed')
+      await app.press(ENTER, ENTER)
+      // SLIP-39 runs PBKDF2 four times per combine.
+      await app.waitFor(backup.address, 15_000)
+      expect(app.frame()).toContain('Shamir wallet open for this session')
+      await app.press(']')
+      await app.waitFor(second)
+      expect(await loadWallets()).toEqual([])
+    } finally {
+      app.done()
+    }
+  }, 30_000)
 })
