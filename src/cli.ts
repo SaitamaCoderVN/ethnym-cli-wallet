@@ -1,6 +1,7 @@
 import { Cli } from 'incur'
 import pkg from '../package.json' with { type: 'json' }
 import { registerAssetCommands } from './commands/assets'
+import { backup } from './commands/backup'
 import { keystore, shamir } from './commands/backup-tools'
 import { registerSendCommands } from './commands/send'
 import { registerSettingsCommands } from './commands/settings'
@@ -15,7 +16,7 @@ const cli = Cli.create('ethnym', {
   update: false,
 })
 
-cli.command(wallet).command(keystore).command(shamir)
+cli.command(wallet).command(keystore).command(shamir).command(backup)
 registerAssetCommands(cli)
 registerSendCommands(cli)
 registerSettingsCommands(cli)

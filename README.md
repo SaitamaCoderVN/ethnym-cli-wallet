@@ -68,6 +68,14 @@ ethnym send 0.1 0x… --nonce 4 --gas 21000 --max-fee 30 --priority-fee 1 --yes
 ethnym broadcast 0x02f8…                         # later, from an online machine
 ```
 
+### Backups and receiving
+
+```sh
+ethnym backup export --out ~/backups             # everything on this device, encrypted (web wallet format)
+ethnym backup restore ethnym-cli-backup-….json   # merges; reads web wallet backups too
+ethnym address                                   # full address, with a QR code at a terminal
+```
+
 ### Unlocking for agents
 
 An agent can't type a password. Three ways to let it sign, from safest:

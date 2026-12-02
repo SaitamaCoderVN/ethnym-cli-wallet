@@ -11,6 +11,8 @@ import {
 } from '../lib/assets'
 import { getBalance } from '../lib/balance'
 import { chainNames, chains } from '../lib/chains'
+import { canPrompt } from '../lib/prompt'
+import { qrForTerminal } from '../lib/qr-text'
 import { chainFrom, chainOption, ownerAddress, rpcOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
@@ -63,6 +65,19 @@ export function registerAssetCommands(cli: Cli.Cli<any, any, any>) {
       const chain = await chainFrom(options.chain)
       const target = args.target ?? (await ownerAddress(undefined, chain)).address
       return getBalance({ target, chain, rpcUrl: options.rpc })
+    },
+  })
+
+  cli.command('address', {
+    description: "Show a wallet's full address to receive funds, with a QR code at a terminal",
+    args: z.object({ wallet: z.string().optional().describe('Wallet label or address (default: the selected wallet)') }),
+    options: z.object({ qr: z.boolean().default(true).describe('Show a QR code at a terminal (--no-qr to skip)') }),
+    mcp: readOnly,
+    output: z.object({ address: z.string(), label: z.string().nullable() }),
+    run: async ({ args, options }) => {
+      const owner = await ownerAddress(args.wallet, 'ethereum')
+      if (options.qr && canPrompt()) process.stdout.write(`${qrForTerminal(owner.address)}\n\n`)
+      return { address: owner.address, label: owner.walletLabel }
     },
   })
 

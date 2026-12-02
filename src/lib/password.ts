@@ -8,6 +8,8 @@ import { passwordFromSshAgent } from './ssh-link'
 export type PasswordSource = {
   /** A file holding the password. Never a --password flag: it would land in shell history and `ps`. */
   passwordFile?: string | undefined
+  /** The environment variable to read it from: ETHNYM_PASSWORD, or ETHNYM_BACKUP_PASSWORD for backups. */
+  envVar?: string
 }
 
 /** The password in a file: its contents without the final line break. */
@@ -32,7 +34,8 @@ const NOT_INTERACTIVE_HINT =
  */
 export async function readPassword(source: PasswordSource, label: string, wallet?: Wallet): Promise<string> {
   if (source.passwordFile) return passwordFromFile(source.passwordFile)
-  if (process.env.ETHNYM_PASSWORD) return process.env.ETHNYM_PASSWORD
+  const fromEnv = process.env[source.envVar ?? 'ETHNYM_PASSWORD']
+  if (fromEnv) return fromEnv
   if (wallet) {
     const fromSsh = await passwordFromSshAgent(wallet)
     if (fromSsh !== undefined) return fromSsh
@@ -49,10 +52,11 @@ export async function readPassword(source: PasswordSource, label: string, wallet
  */
 export async function readNewPassword(source: PasswordSource, label = 'the new wallet'): Promise<string> {
   if (source.passwordFile) return requireNonEmpty(await passwordFromFile(source.passwordFile))
-  if (process.env.ETHNYM_PASSWORD) return process.env.ETHNYM_PASSWORD
+  const fromEnv = process.env[source.envVar ?? 'ETHNYM_PASSWORD']
+  if (fromEnv) return fromEnv
   if (!canPrompt()) {
     throw new WalletError('PASSWORD_REQUIRED', `${label} needs a password`, {
-      hint: 'Set ETHNYM_PASSWORD or pass --password-file.',
+      hint: `Set ${source.envVar ?? 'ETHNYM_PASSWORD'} or pass --password-file.`,
     })
   }
   const password = requireNonEmpty(await promptSecret(`New password for ${label}: `))
