@@ -5,6 +5,13 @@ export type WalletErrorCode =
   | 'ENS_NOT_FOUND'
   | 'CHAIN_MISMATCH'
   | 'RPC_ERROR'
+  | 'OFFLINE'
+  | 'NOT_FOUND'
+  // Sending
+  | 'INSUFFICIENT_FUNDS'
+  | 'NOT_OWNER'
+  | 'TX_REVERTED'
+  | 'TX_TIMEOUT'
   // Wallets
   | 'NO_WALLETS'
   | 'NO_WALLET_SELECTED'

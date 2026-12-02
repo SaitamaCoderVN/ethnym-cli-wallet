@@ -1,7 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 import { base } from 'viem/chains'
 import cli from '../src/cli'
-import { mockRpc, VITALIK } from './helpers'
+import { mockRpc, VITALIK, useTempHome } from './helpers'
+
+useTempHome()
 
 async function run(argv: string[]) {
   let stdout = ''

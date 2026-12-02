@@ -1,0 +1,411 @@
+import {
+  type Address,
+  BaseError,
+  encodeFunctionData,
+  erc20Abi,
+  erc721Abi,
+  formatUnits,
+  getAddress,
+  type Hex,
+  keccak256,
+  parseTransaction,
+  parseUnits,
+  recoverTransactionAddress,
+  type TransactionReceipt,
+  type TransactionSerializableEIP1559,
+} from 'viem'
+import { hasPassphrase, isShamirWallet } from '@/lib/wallet-meta'
+import type { ActivityRecord } from '@/types/activity'
+import type { Wallet } from '@/types/wallet'
+import { recordActivity } from './activity'
+import { describeTransaction } from './agent/describe'
+import type { TokenListToken } from './assets'
+import { type ChainName, chainList, chains } from './chains'
+import { contactAddress } from './contacts'
+import { WalletError } from './errors'
+import { connect, type Network, resolveTarget, rpc, type Target } from './network'
+import { loadSettings } from './settings-store'
+import { type SignerOptions, walletSigner } from './signer'
+import { findWalletByLabel, loadWallets } from './wallets'
+
+// Sending: native currency, ERC-20 tokens and ERC-721 NFTs, or a raw
+// transaction from JSON. Every send is EIP-1559 with fees from the network
+// (scaled by speed), a gas estimate, balance checks, and a description worked
+// out from the transaction itself. In offline mode nothing touches the network:
+// the caller gives the nonce and fees, and gets back a signed transaction for
+// `ethnym broadcast` on an online machine.
+
+export type Speed = 'slow' | 'normal' | 'fast'
+/** The web wallet's gas presets: 0.9×, 1× and 1.1× the network's fee. */
+const SPEED_PERCENT: Record<Speed, bigint> = { slow: 90n, normal: 100n, fast: 110n }
+
+export type Asset =
+  | { kind: 'native' }
+  | { kind: 'erc20'; token: TokenListToken }
+  | { kind: 'erc721'; contract: Address; tokenId: bigint }
+
+/** What an offline machine can't ask the network for. */
+export type OfflineFees = { nonce: number; gas: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }
+
+export type SendInput = {
+  wallet: Wallet
+  chain: ChainName
+  rpcUrl?: string | undefined
+  /** 0x address, ENS name, wallet label or contact name. */
+  to: string
+  asset: Asset
+  /** Decimal amount, or "max". Not used for NFTs. */
+  amount?: string | undefined
+  speed?: Speed
+  /** Required in offline mode; ignored otherwise. */
+  offline?: OfflineFees | undefined
+}
+
+export type PreparedSend = {
+  wallet: Wallet
+  chain: ChainName
+  recipient: Target
+  asset: Asset
+  /** The amount as sent, in its smallest unit (wei or token units). 1 for an NFT. */
+  value: bigint
+  transaction: TransactionSerializableEIP1559 & { chainId: number; nonce: number; gas: bigint }
+  /** The transaction in words, as the ethnym agent's dialog shows it. */
+  description: string[]
+  /** Null in offline mode. */
+  network: Network | null
+}
+
+/** Wallet labels, then contact names, where an address goes. */
+async function findNamed(label: string) {
+  return (await findWalletByLabel(label)) ?? (await contactAddress(label))
+}
+
+function parseAmount(amount: string | undefined, decimals: number): bigint {
+  const text = amount?.trim() ?? ''
+  if (!/^\d+(\.\d+)?$/.test(text)) {
+    throw new WalletError('INVALID_INPUT', `"${amount ?? ''}" isn't an amount: write it like 0.5, or max`)
+  }
+  try {
+    return parseUnits(text, decimals)
+  } catch {
+    throw new WalletError('INVALID_INPUT', `${text} has more than ${decimals} decimals`)
+  }
+}
+
+/** Gas estimates fail when the transaction would revert: say so, with the reason. */
+async function estimate<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (error) {
+    if (error instanceof BaseError && /revert|execution/i.test(error.shortMessage + (error.details ?? ''))) {
+      throw new WalletError('TX_REVERTED', `This transaction would fail: ${error.shortMessage}`)
+    }
+    return rpc(() => Promise.reject(error))
+  }
+}
+
+/** Builds and checks a send, without signing it. */
+export async function prepareSend(input: SendInput): Promise<PreparedSend> {
+  const settings = await loadSettings()
+  const offline = settings.offlineMode
+  const chainId = chains[input.chain].id
+  const from = getAddress(input.wallet.address)
+  const recipient = await resolveTarget(input.to, { findWallet: findNamed })
+  const { asset } = input
+  const max = input.amount?.trim().toLowerCase() === 'max'
+
+  let value = 0n
+  let call: { to: Address; value: bigint; data?: Hex }
+  if (asset.kind === 'native') {
+    value = max ? 0n : parseAmount(input.amount, chains[input.chain].nativeCurrency.decimals)
+    call = { to: recipient.address, value }
+  } else if (asset.kind === 'erc20') {
+    value = max ? 0n : parseAmount(input.amount, asset.token.decimals)
+    if (!max && value === 0n) throw new WalletError('INVALID_INPUT', 'Amount must be greater than 0')
+    call = { to: getAddress(asset.token.address), value: 0n, data: transferData(recipient.address, value) }
+  } else {
+    value = 1n
+    call = {
+      to: getAddress(asset.contract),
+      value: 0n,
+      data: encodeFunctionData({ abi: erc721Abi, functionName: 'safeTransferFrom', args: [from, recipient.address, asset.tokenId] }),
+    }
+  }
+
+  if (offline) {
+    if (!input.offline) {
+      throw new WalletError('INVALID_INPUT', 'Offline mode needs the nonce, gas limit and fees', {
+        hint: 'Pass --nonce, --gas, --max-fee and --priority-fee (gwei), or turn offline mode off.',
+      })
+    }
+    if (max) throw new WalletError('INVALID_INPUT', "\"max\" needs the balance, which offline mode can't read")
+    const transaction = { chainId, type: 'eip1559' as const, ...call, ...input.offline }
+    return { wallet: input.wallet, chain: input.chain, recipient, asset, value, transaction, description: describe(transaction, asset), network: null }
+  }
+
+  const network = await connect(input.chain, input.rpcUrl)
+  const { client } = network
+  const speed = SPEED_PERCENT[input.speed ?? 'normal']
+
+  if (asset.kind === 'erc20') {
+    const held = await rpc(() => client.readContract({ address: call.to, abi: erc20Abi, functionName: 'balanceOf', args: [from] }))
+    if (max) {
+      if (held === 0n) throw new WalletError('INSUFFICIENT_FUNDS', `No ${asset.token.symbol} to send`)
+      value = held
+      call = { ...call, data: transferData(recipient.address, value) }
+    } else if (value > held) {
+      throw new WalletError('INSUFFICIENT_FUNDS', `Only ${formatUnits(held, asset.token.decimals)} ${asset.token.symbol} available`)
+    }
+  }
+  if (asset.kind === 'erc721') {
+    const owner = await estimate(() => client.readContract({ address: call.to, abi: erc721Abi, functionName: 'ownerOf', args: [asset.tokenId] }))
+    if (getAddress(owner) !== from) throw new WalletError('NOT_OWNER', `Token #${asset.tokenId} is owned by ${getAddress(owner)}, not this wallet`)
+  }
+
+  const [fees, nonce, balance] = await rpc(() =>
+    Promise.all([
+      client.estimateFeesPerGas(),
+      client.getTransactionCount({ address: from, blockTag: 'pending' }),
+      client.getBalance({ address: from }),
+    ]),
+  )
+  const maxFeePerGas = (fees.maxFeePerGas * speed) / 100n
+  const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas * speed) / 100n
+  // A "max" send is estimated with nothing attached, then sends what's left after the fee.
+  const gas = await estimate(() => client.estimateGas({ account: from, ...call }))
+  const fee = gas * maxFeePerGas
+  const symbol = chains[input.chain].nativeCurrency.symbol
+
+  if (asset.kind === 'native' && max) {
+    if (balance <= fee) throw new WalletError('INSUFFICIENT_FUNDS', `${formatUnits(balance, 18)} ${symbol} doesn't cover the network fee`)
+    value = balance - fee
+    call = { ...call, value }
+  } else if (call.value + fee > balance) {
+    throw new WalletError('INSUFFICIENT_FUNDS', `This needs up to ${formatUnits(call.value + fee, 18)} ${symbol} with the fee, and the wallet has ${formatUnits(balance, 18)}`)
+  }
+
+  const transaction = { chainId, type: 'eip1559' as const, ...call, nonce, gas, maxFeePerGas, maxPriorityFeePerGas }
+  return { wallet: input.wallet, chain: input.chain, recipient, asset, value, transaction, description: describe(transaction, asset), network }
+}
+
+function transferData(to: Address, amount: bigint): Hex {
+  return encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amount] })
+}
+
+function describe(transaction: TransactionSerializableEIP1559, asset: Asset) {
+  return describeTransaction(transaction, asset.kind === 'erc20' ? { symbol: asset.token.symbol, decimals: asset.token.decimals } : undefined)
+}
+
+export type SendResult = {
+  hash: Hex
+  /** The signed transaction, for `ethnym broadcast`. */
+  signedTransaction: Hex
+  broadcast: boolean
+  /** "success" or "reverted" once mined; null when not waited for or not broadcast. */
+  status: 'success' | 'reverted' | null
+  explorerUrl: string | null
+  /** How it was signed: by the ethnym agent, or with the password here. */
+  signedWith: 'agent' | 'password'
+}
+
+/**
+ * Signs a prepared send and, unless offline, broadcasts it and (with `wait`)
+ * waits for it to be mined. Records successful sends in the activity list,
+ * except a hidden or Shamir wallet's: those leave no trace on the device.
+ */
+export async function executeSend(
+  prepared: PreparedSend,
+  signerOptions: SignerOptions = {},
+  { wait = true, record = true }: { wait?: boolean; record?: boolean } = {},
+): Promise<SendResult> {
+  const { asset } = prepared
+  const signer = await walletSigner(prepared.wallet, {
+    ...signerOptions,
+    hint: asset.kind === 'erc20' ? { symbol: asset.token.symbol, decimals: asset.token.decimals } : undefined,
+  })
+  if (signer.address.toLowerCase() !== prepared.wallet.address.toLowerCase()) {
+    throw new WalletError('INVALID_SECRET', "The unlocked key isn't this wallet's")
+  }
+  const signedTransaction = await signer.signTransaction(prepared.transaction)
+  const hash = keccak256(signedTransaction)
+  const base = { hash, signedTransaction, signedWith: signer.via, explorerUrl: explorerUrl(prepared.transaction.chainId, hash) }
+  if (!prepared.network) return { ...base, broadcast: false, status: null, explorerUrl: null }
+
+  await broadcastRaw(prepared.network, signedTransaction)
+  const receipt = wait ? await waitForReceipt(prepared.network, hash) : null
+  if (record && receipt?.status !== 'reverted' && !isSessionWallet(prepared.wallet)) {
+    await recordActivity(activityRecord(prepared, hash, receipt))
+  }
+  if (receipt?.status === 'reverted') {
+    throw new WalletError('TX_REVERTED', `The transaction was mined but reverted: ${hash}`, { hint: base.explorerUrl ?? undefined })
+  }
+  return { ...base, broadcast: true, status: receipt ? receipt.status : null }
+}
+
+function isSessionWallet(wallet: Wallet) {
+  return hasPassphrase(wallet) || isShamirWallet(wallet)
+}
+
+function activityRecord(prepared: PreparedSend, hash: Hex, receipt: TransactionReceipt | null): Omit<ActivityRecord, 'id' | 'timestamp'> {
+  const { asset, recipient, transaction } = prepared
+  const common = {
+    txHash: hash,
+    from: getAddress(prepared.wallet.address),
+    to: recipient.address,
+    chainId: transaction.chainId,
+    gasPrice: (receipt?.effectiveGasPrice ?? transaction.maxFeePerGas ?? 0n).toString(),
+    ...(recipient.ensName ? { ensName: recipient.ensName } : {}),
+  }
+  if (asset.kind === 'native') return { ...common, type: 'native', nativeValue: prepared.value.toString() }
+  if (asset.kind === 'erc20') {
+    return {
+      ...common,
+      type: 'erc20',
+      tokenValue: prepared.value.toString(),
+      tokenAddress: asset.token.address,
+      tokenSymbol: asset.token.symbol,
+      tokenDecimals: asset.token.decimals,
+    }
+  }
+  return { ...common, type: 'erc721', tokenAddress: getAddress(asset.contract), nftId: asset.tokenId.toString() }
+}
+
+export function explorerUrl(chainId: number, hash: string): string | null {
+  const explorer = chainList.find((c) => c.id === chainId)?.blockExplorers?.default.url
+  return explorer ? `${explorer}/tx/${hash}` : null
+}
+
+async function broadcastRaw(network: Network, serializedTransaction: Hex): Promise<void> {
+  await rpc(() => network.client.sendRawTransaction({ serializedTransaction }))
+}
+
+async function waitForReceipt(network: Network, hash: Hex): Promise<TransactionReceipt> {
+  try {
+    return await network.client.waitForTransactionReceipt({ hash, timeout: 180_000 })
+  } catch (error) {
+    if (error instanceof BaseError && /timed out|timeout/i.test(error.shortMessage)) {
+      throw new WalletError('TX_TIMEOUT', `Sent, but not mined within 3 minutes: ${hash}`, {
+        retryable: false,
+        hint: 'It may still be mined. Check it on the explorer before sending again.',
+      })
+    }
+    return rpc(() => Promise.reject(error))
+  }
+}
+
+// ── Raw transactions ─────────────────────────────────────────────────────────
+
+/** The web wallet's "Sign" form: unsigned transaction fields as JSON. */
+export type RawTransactionInput = {
+  to: string
+  chainId: number
+  value?: string
+  data?: string
+  gas?: string
+  maxFeePerGas?: string
+  maxPriorityFeePerGas?: string
+  nonce?: number
+}
+
+/** The web wallet's check, with numbers as hex or decimal strings. */
+export function parseRawTransaction(json: string): RawTransactionInput {
+  let value: unknown
+  try {
+    value = JSON.parse(json)
+  } catch {
+    throw new WalletError('INVALID_INPUT', 'Invalid JSON format')
+  }
+  const tx = value as Record<string, unknown>
+  if (!tx || typeof tx !== 'object' || typeof tx.to !== 'string') throw new WalletError('INVALID_INPUT', "Missing 'to' address")
+  if (typeof tx.chainId !== 'number') throw new WalletError('INVALID_INPUT', "Missing or invalid 'chainId' (must be a number)")
+  return tx as RawTransactionInput
+}
+
+function bigintField(tx: RawTransactionInput, field: 'value' | 'gas' | 'maxFeePerGas' | 'maxPriorityFeePerGas'): bigint | undefined {
+  const text = tx[field]
+  if (text === undefined) return undefined
+  try {
+    return BigInt(text)
+  } catch {
+    throw new WalletError('INVALID_INPUT', `'${field}' must be a hex or decimal integer`)
+  }
+}
+
+/** Prepares a raw transaction for a wallet, filling in what the network knows (unless offline). */
+export async function prepareRawSend(wallet: Wallet, raw: RawTransactionInput, rpcUrl?: string): Promise<PreparedSend> {
+  const chain = (Object.keys(chains) as ChainName[]).find((name) => chains[name].id === raw.chainId)
+  if (!chain) throw new WalletError('INVALID_INPUT', `Chain ${raw.chainId} isn't supported`, { hint: `Supported: ${chainList.map((c) => c.id).join(', ')}` })
+  const recipient = await resolveTarget(raw.to, { findWallet: findNamed })
+  const from = getAddress(wallet.address)
+  const call = { to: recipient.address, value: bigintField(raw, 'value') ?? 0n, ...(raw.data ? { data: raw.data as Hex } : {}) }
+  const given = {
+    nonce: raw.nonce,
+    gas: bigintField(raw, 'gas'),
+    maxFeePerGas: bigintField(raw, 'maxFeePerGas'),
+    maxPriorityFeePerGas: bigintField(raw, 'maxPriorityFeePerGas'),
+  }
+  const asset: Asset = { kind: 'native' }
+  if ((await loadSettings()).offlineMode) {
+    if (given.nonce === undefined || given.gas === undefined || given.maxFeePerGas === undefined || given.maxPriorityFeePerGas === undefined) {
+      throw new WalletError('INVALID_INPUT', 'Offline, the JSON needs nonce, gas, maxFeePerGas and maxPriorityFeePerGas')
+    }
+    const transaction = { chainId: raw.chainId, type: 'eip1559' as const, ...call, ...(given as OfflineFees) }
+    return { wallet, chain, recipient, asset, value: call.value, transaction, description: describeTransaction(transaction), network: null }
+  }
+  const network = await connect(chain, rpcUrl)
+  const { client } = network
+  const fees = given.maxFeePerGas === undefined || given.maxPriorityFeePerGas === undefined ? await rpc(() => client.estimateFeesPerGas()) : undefined
+  const transaction = {
+    chainId: raw.chainId,
+    type: 'eip1559' as const,
+    ...call,
+    nonce: given.nonce ?? (await rpc(() => client.getTransactionCount({ address: from, blockTag: 'pending' }))),
+    gas: given.gas ?? (await estimate(() => client.estimateGas({ account: from, ...call }))),
+    maxFeePerGas: given.maxFeePerGas ?? fees!.maxFeePerGas,
+    maxPriorityFeePerGas: given.maxPriorityFeePerGas ?? fees!.maxPriorityFeePerGas,
+  }
+  return { wallet, chain, recipient, asset, value: call.value, transaction, description: describeTransaction(transaction), network }
+}
+
+// ── Broadcasting ─────────────────────────────────────────────────────────────
+
+export type BroadcastResult = { hash: Hex; from: Address; chainId: number; status: 'success' | 'reverted' | null; explorerUrl: string | null }
+
+/**
+ * Broadcasts a transaction signed elsewhere (in offline mode, say). When it's
+ * from a saved wallet, a successful native, token or NFT send is recorded.
+ */
+export async function broadcast(signedTransaction: Hex, { rpcUrl, wait = true }: { rpcUrl?: string | undefined; wait?: boolean } = {}): Promise<BroadcastResult> {
+  let parsed: ReturnType<typeof parseTransaction>
+  let from: Address
+  try {
+    parsed = parseTransaction(signedTransaction)
+    from = await recoverTransactionAddress({ serializedTransaction: signedTransaction as never })
+  } catch {
+    throw new WalletError('INVALID_INPUT', "That isn't a signed transaction")
+  }
+  const chain = (Object.keys(chains) as ChainName[]).find((name) => chains[name].id === parsed.chainId)
+  if (!chain) throw new WalletError('INVALID_INPUT', `Chain ${parsed.chainId} isn't supported`)
+  const network = await connect(chain, rpcUrl)
+  const hash = keccak256(signedTransaction)
+  await broadcastRaw(network, signedTransaction)
+  const receipt = wait ? await waitForReceipt(network, hash) : null
+
+  const wallet = (await loadWallets()).find((w) => w.address.toLowerCase() === from.toLowerCase())
+  // Native sends are recorded; for others the token's details aren't in the transaction.
+  if (wallet && receipt?.status === 'success' && parsed.to) {
+    if (!parsed.data || parsed.data === '0x') {
+      await recordActivity({
+        txHash: hash,
+        from,
+        to: getAddress(parsed.to),
+        chainId: parsed.chainId!,
+        type: 'native',
+        nativeValue: (parsed.value ?? 0n).toString(),
+        gasPrice: receipt.effectiveGasPrice.toString(),
+      })
+    }
+  }
+  return { hash, from, chainId: parsed.chainId!, status: receipt?.status ?? null, explorerUrl: explorerUrl(parsed.chainId!, hash) }
+}
+

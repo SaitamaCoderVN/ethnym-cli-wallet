@@ -2,7 +2,9 @@ import { expect, test } from 'bun:test'
 import { render } from 'ink-testing-library'
 import type { Balance, BalanceRequest } from '../src/lib/balance'
 import { App } from '../src/tui/App'
-import { VITALIK } from './helpers'
+import { VITALIK, useTempHome } from './helpers'
+
+useTempHome()
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 50))
 const ENTER = '\r'

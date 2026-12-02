@@ -41,7 +41,10 @@ let loaded = [
 let server: Server
 let dir: string
 const socket = () => join(dir, 'agent')
+const unix = process.platform !== 'win32'
 beforeAll(async () => {
+  // Unix sockets under /tmp; these tests are skipped on Windows.
+  if (!unix) return
   dir = mkdtempSync('/tmp/ethnym-ssh-')
   server = createServer((conn) => {
     conn.on('data', (chunk: Buffer) => {
@@ -67,6 +70,7 @@ beforeAll(async () => {
   process.env.SSH_AUTH_SOCK = socket()
 })
 afterAll(() => {
+  if (!unix) return
   server.close()
   rmSync(dir, { recursive: true, force: true })
   delete process.env.SSH_AUTH_SOCK

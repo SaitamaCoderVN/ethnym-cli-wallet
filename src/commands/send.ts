@@ -1,0 +1,280 @@
+import { readFile } from 'node:fs/promises'
+import { Cli, z } from 'incur'
+import { formatUnits, type Hex, parseGwei } from 'viem'
+import { walletLabel } from '@/lib/wallet-meta'
+import { outgoingActivity } from '../lib/activity'
+import { findToken } from '../lib/assets'
+import { chainList, chains } from '../lib/chains'
+import { addContact, removeContact, searchContacts } from '../lib/contacts'
+import { WalletError } from '../lib/errors'
+import { readInput } from '../lib/input'
+import { canPrompt, confirm } from '../lib/prompt'
+import {
+  type Asset,
+  broadcast,
+  executeSend,
+  explorerUrl,
+  type OfflineFees,
+  type PreparedSend,
+  parseRawTransaction,
+  prepareRawSend,
+  prepareSend,
+} from '../lib/send'
+import { resolveWallet } from '../lib/wallets'
+import { chainFrom, chainOption, ownerAddress, passwordFileOption, rpcOption } from './shared'
+
+const readOnly = { annotations: { readOnlyHint: true } } as const
+
+const sendOptions = {
+  wallet: z.string().optional().describe('Wallet to send from: label, address or id (default: the selected wallet)'),
+  chain: chainOption,
+  rpc: rpcOption,
+  speed: z.enum(['slow', 'normal', 'fast']).default('normal').describe("Fee: 0.9×, 1× or 1.1× the network's"),
+  yes: z.boolean().optional().describe("Don't ask before sending. Required without a terminal"),
+  wait: z.boolean().default(true).describe('Wait until it is mined (--no-wait to return right after sending)'),
+  passwordFile: passwordFileOption,
+  nonce: z.number().optional().describe('Offline mode: the account nonce'),
+  gas: z.string().optional().describe('Offline mode: gas limit'),
+  maxFee: z.string().optional().describe('Offline mode: max fee per gas, in gwei'),
+  priorityFee: z.string().optional().describe('Offline mode: max priority fee per gas, in gwei'),
+}
+
+const sendOutput = z.object({
+  hash: z.string(),
+  status: z.enum(['success', 'reverted']).nullable().describe('null when not waited for, or not broadcast'),
+  broadcast: z.boolean().describe('false in offline mode: broadcast signedTransaction with `ethnym broadcast`'),
+  signedTransaction: z.string(),
+  explorerUrl: z.string().nullable(),
+  signedWith: z.enum(['agent', 'password']),
+  from: z.string(),
+  to: z.string().describe('Recipient address (full)'),
+  ensName: z.string().nullable(),
+  chain: z.string(),
+  amount: z.string().describe('Decimal amount sent, or the token id for an NFT'),
+  symbol: z.string(),
+})
+
+const sendOptionsSchema = z.object(sendOptions)
+type SendOptions = z.infer<typeof sendOptionsSchema>
+
+function offlineFees(options: SendOptions): OfflineFees | undefined {
+  const { nonce, gas, maxFee, priorityFee } = options
+  if (nonce === undefined && gas === undefined && maxFee === undefined && priorityFee === undefined) return undefined
+  if (nonce === undefined || gas === undefined || maxFee === undefined || priorityFee === undefined) {
+    throw new WalletError('INVALID_INPUT', 'Offline signing needs all of --nonce, --gas, --max-fee and --priority-fee')
+  }
+  try {
+    return { nonce, gas: BigInt(gas), maxFeePerGas: parseGwei(maxFee), maxPriorityFeePerGas: parseGwei(priorityFee) }
+  } catch {
+    throw new WalletError('INVALID_INPUT', '--gas is an integer; --max-fee and --priority-fee are gwei amounts')
+  }
+}
+
+/**
+ * Shows what's about to be signed and asks, at a terminal. Without one, --yes
+ * is required: an agent's approval is the MCP client's, or the agent dialog's.
+ */
+async function confirmSend(prepared: PreparedSend, yes: boolean | undefined): Promise<void> {
+  if (yes) return
+  if (!canPrompt()) {
+    throw new WalletError('TTY_REQUIRED', 'Sending needs confirmation', { hint: 'Pass --yes to send without a prompt.' })
+  }
+  const from = `From: ${walletLabel(prepared.wallet)}  ${prepared.wallet.address}`
+  const to = prepared.recipient.ensName ?? prepared.recipient.walletLabel
+  process.stderr.write(`\n${[from, ...prepared.description, ...(to ? [`(${to} is ${prepared.recipient.address})`] : [])].join('\n')}\n\n`)
+  if (!(await confirm(prepared.network ? 'Sign and send?' : 'Sign (offline, not sent)?'))) {
+    throw new WalletError('INVALID_INPUT', 'Cancelled')
+  }
+}
+
+async function send(asset: Asset, to: string, amount: string | undefined, options: SendOptions) {
+  const { wallet } = await resolveWallet(options.wallet)
+  const chain = await chainFrom(options.chain)
+  const prepared = await prepareSend({ wallet, chain, rpcUrl: options.rpc, to, asset, amount, speed: options.speed, offline: offlineFees(options) })
+  await confirmSend(prepared, options.yes)
+  const result = await executeSend(prepared, { passwordFile: options.passwordFile }, { wait: options.wait })
+  const shown =
+    asset.kind === 'native'
+      ? { amount: formatUnits(prepared.value, 18), symbol: chains[chain].nativeCurrency.symbol }
+      : asset.kind === 'erc20'
+        ? { amount: formatUnits(prepared.value, asset.token.decimals), symbol: asset.token.symbol }
+        : { amount: asset.tokenId.toString(), symbol: 'NFT' }
+  return {
+    ...result,
+    from: wallet.address,
+    to: prepared.recipient.address,
+    ensName: prepared.recipient.ensName,
+    chain,
+    ...shown,
+  }
+}
+
+export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
+  cli.command('send', {
+    description:
+      'Send the native currency or a token. The recipient can be an address, an ENS name, a wallet label or a contact name',
+    args: z.object({
+      amount: z.string().describe('Decimal amount, e.g. 0.05, or max (for ETH, leaves the network fee)'),
+      to: z.string().describe('Recipient: 0x address, ENS name, wallet label or contact name'),
+    }),
+    options: z.object({ token: z.string().optional().describe('Token symbol or contract address (default: the native currency)'), ...sendOptions }),
+    alias: { chain: 'c', yes: 'y' },
+    output: sendOutput,
+    examples: [
+      { args: { amount: '0.01', to: 'vitalik.eth' }, description: 'Send ETH on your default chain' },
+      { args: { amount: '25', to: 'alice' }, options: { token: 'USDC', chain: 'base' }, description: 'Send USDC to a contact on Base' },
+    ],
+    run: async ({ args, options }) => {
+      const chain = await chainFrom(options.chain)
+      const asset: Asset = options.token ? { kind: 'erc20', token: await findToken(chain, options.token) } : { kind: 'native' }
+      return send(asset, args.to, args.amount, options)
+    },
+  })
+
+  cli.command('send-nft', {
+    description: 'Send an ERC-721 NFT (safeTransferFrom), after checking this wallet owns it',
+    args: z.object({
+      collection: z.string().describe('Collection contract address'),
+      tokenId: z.string().describe('Token id'),
+      to: z.string().describe('Recipient: 0x address, ENS name, wallet label or contact name'),
+    }),
+    options: sendOptionsSchema,
+    alias: { chain: 'c', yes: 'y' },
+    output: sendOutput,
+    run: async ({ args, options }) => {
+      if (!/^0x[0-9a-fA-F]{40}$/.test(args.collection.trim())) throw new WalletError('INVALID_INPUT', 'The collection must be a 0x address')
+      if (!/^\d+$/.test(args.tokenId.trim())) throw new WalletError('INVALID_INPUT', 'The token id must be a whole number')
+      const asset: Asset = { kind: 'erc721', contract: args.collection.trim() as `0x${string}`, tokenId: BigInt(args.tokenId.trim()) }
+      return send(asset, args.to, undefined, options)
+    },
+  })
+
+  cli.command('sign-tx', {
+    description:
+      "Sign and send a raw transaction given as JSON (the web wallet's Sign form): to, chainId, and optionally value, data, gas, maxFeePerGas, maxPriorityFeePerGas, nonce",
+    args: z.object({ file: z.string().optional().describe('JSON file (or pipe it with --stdin)') }),
+    options: z.object({
+      wallet: sendOptions.wallet,
+      rpc: rpcOption,
+      stdin: z.boolean().optional().describe('Read the JSON from stdin'),
+      yes: sendOptions.yes,
+      wait: sendOptions.wait,
+      passwordFile: passwordFileOption,
+    }),
+    alias: { yes: 'y' },
+    output: sendOutput.omit({ amount: true, symbol: true }),
+    run: async ({ args, options }) => {
+      const json = args.file
+        ? await readFile(args.file, 'utf8').catch(() => {
+            throw new WalletError('INVALID_INPUT', `Can't read ${args.file}`)
+          })
+        : await readInput({ stdin: options.stdin, label: 'Transaction JSON: ', mask: false, hint: 'Pass a file, or pipe the JSON with --stdin.' })
+      const { wallet } = await resolveWallet(options.wallet)
+      const prepared = await prepareRawSend(wallet, parseRawTransaction(json), options.rpc)
+      await confirmSend(prepared, options.yes)
+      // Like the web wallet, raw transactions aren't recorded as activity.
+      const result = await executeSend(prepared, { passwordFile: options.passwordFile }, { wait: options.wait, record: false })
+      return { ...result, from: wallet.address, to: prepared.recipient.address, ensName: prepared.recipient.ensName, chain: prepared.chain }
+    },
+  })
+
+  cli.command('broadcast', {
+    description: 'Broadcast a signed transaction, such as one signed in offline mode, and wait for it to be mined',
+    args: z.object({ signedTransaction: z.string().describe('0x-prefixed signed transaction') }),
+    options: z.object({ rpc: rpcOption, wait: sendOptions.wait }),
+    output: z.object({
+      hash: z.string(),
+      from: z.string(),
+      chainId: z.number(),
+      status: z.enum(['success', 'reverted']).nullable(),
+      explorerUrl: z.string().nullable(),
+    }),
+    run: async ({ args, options }) => broadcast(args.signedTransaction.trim() as Hex, { rpcUrl: options.rpc, wait: options.wait }),
+  })
+
+  cli.command('activity', {
+    description: 'List transactions sent from a wallet with ethnym, newest first',
+    args: z.object({ target: z.string().optional().describe('Wallet label or address (default: the selected wallet)') }),
+    options: z.object({ chain: chainOption.describe('Only this chain (default: every chain)') }),
+    mcp: readOnly,
+    output: z.object({
+      address: z.string(),
+      transactions: z.array(
+        z.object({
+          hash: z.string(),
+          chain: z.string(),
+          to: z.string(),
+          ensName: z.string().nullable(),
+          type: z.enum(['native', 'erc20', 'erc721', 'raw']),
+          amount: z.string().describe('"0.5 ETH", "25 USDC" or "Token ID: 7"'),
+          time: z.string().describe('ISO time it was confirmed'),
+          explorerUrl: z.string().nullable(),
+        }),
+      ),
+    }),
+    run: async ({ args, options }) => {
+      const owner = await ownerAddress(args.target, 'ethereum')
+      const records = await outgoingActivity(owner.address, options.chain ? chains[options.chain].id : undefined)
+      return {
+        address: owner.address,
+        transactions: records.map((r) => {
+          const chain = chainList.find((c) => c.id === r.chainId)
+          return {
+            hash: r.txHash,
+            chain: chain?.name ?? `chain ${r.chainId}`,
+            to: r.to,
+            ensName: r.ensName ?? null,
+            type: r.type,
+            amount:
+              r.type === 'erc721'
+                ? `Token ID: ${r.nftId}`
+                : r.type === 'erc20'
+                  ? `${formatUnits(BigInt(r.tokenValue ?? '0'), r.tokenDecimals ?? 18)} ${r.tokenSymbol ?? ''}`.trim()
+                  : `${formatUnits(BigInt(r.nativeValue ?? '0'), 18)} ${chain?.nativeCurrency.symbol ?? 'ETH'}`,
+            time: new Date(r.timestamp).toISOString(),
+            explorerUrl: explorerUrl(r.chainId, r.txHash),
+          }
+        }),
+      }
+    },
+  })
+
+  const contacts = Cli.create('contacts', { description: 'The address book. Contact names work wherever a recipient goes' })
+  const contactSchema = z.object({
+    id: z.string(),
+    name: z.string(),
+    address: z.string(),
+    chain: z.number().nullable().describe('Chain id, or null for any chain'),
+    metadata: z.object({ tags: z.array(z.string()), version: z.string(), note: z.string() }),
+  })
+
+  contacts.command('list', {
+    description: 'List contacts, optionally matching a search of names, addresses, tags and notes',
+    args: z.object({ search: z.string().optional() }),
+    mcp: readOnly,
+    output: z.object({ contacts: z.array(contactSchema) }),
+    run: async ({ args }) => ({ contacts: await searchContacts(args.search) }),
+  })
+
+  contacts.command('add', {
+    description: 'Add a contact. An ENS name is resolved now, so the contact keeps its address',
+    args: z.object({ name: z.string(), address: z.string().describe('0x address or ENS name') }),
+    options: z.object({
+      chain: z.number().optional().describe('Chain id the address is for (default: any chain)'),
+      tags: z.string().optional().describe('Comma-separated tags'),
+      note: z.string().optional(),
+    }),
+    output: contactSchema,
+    run: ({ args, options }) =>
+      addContact({ name: args.name, address: args.address, chain: options.chain ?? null, tags: options.tags?.split(','), note: options.note }),
+  })
+
+  contacts.command('remove', {
+    description: 'Remove a contact',
+    args: z.object({ contact: z.string().describe('Name, address or id') }),
+    output: contactSchema,
+    run: ({ args }) => removeContact(args.contact),
+  })
+
+  cli.command(contacts)
+}

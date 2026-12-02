@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import { base } from 'viem/chains'
 import { getBalance } from '../src/lib/balance'
 import { WalletError } from '../src/lib/errors'
-import { mockRpc, VITALIK } from './helpers'
+import { mockRpc, VITALIK, useTempHome } from './helpers'
+
+useTempHome()
 
 describe('getBalance', () => {
   test('returns the balance as decimal and wei strings', async () => {

@@ -111,6 +111,13 @@ export async function resolveWallet(query?: string): Promise<{ wallet: Wallet; w
   })
 }
 
+/** A saved wallet by its exact label, for using labels where an address goes. Undefined when none or several match. */
+export async function findWalletByLabel(label: string): Promise<{ address: string; label: string } | undefined> {
+  const q = label.trim().toLowerCase()
+  const matches = (await loadWallets()).filter((w) => walletLabel(w).toLowerCase() === q)
+  return matches.length === 1 ? { address: matches[0]!.address, label: walletLabel(matches[0]!) } : undefined
+}
+
 /** What commands and the UI show about a wallet. Always the full address. */
 export type WalletSummary = {
   id: string

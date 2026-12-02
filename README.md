@@ -42,6 +42,32 @@ ethnym shamir open shares/main-share-1.txt shares/main-share-3.txt
 
 Files live in `~/.ethnym` (or `$ETHNYM_HOME`), readable only by you. Secrets are never command-line arguments: they're typed at a masked prompt, or piped with `--stdin`. Without a terminal, a password comes from `ETHNYM_PASSWORD` or `--password-file`, and commands that would show a secret refuse to run. Passkey wallets are listed and their addresses work, but only the web wallet can unlock them.
 
+### Balances, sending and the address book
+
+```sh
+ethnym balance                                   # the selected wallet, on your default chain
+ethnym tokens --chain base                       # ERC-20 balances (bundled list + tokens you add)
+ethnym nfts                                      # ERC-721s in the bundled and added collections
+ethnym token add 0x…                             # name, symbol and decimals come from the chain
+ethnym send 0.05 vitalik.eth                     # recipient: address, ENS, wallet label or contact name
+ethnym send max alice                            # max leaves exactly the network fee
+ethnym send 25 alice --token USDC --chain base --speed fast
+ethnym send-nft 0xCollection… 7 alice
+ethnym sign-tx tx.json                           # the web wallet's raw JSON form
+ethnym activity                                  # what this wallet sent, with explorer links
+ethnym contacts add alice alice.eth              # ENS is resolved when added
+```
+
+Every send is EIP-1559, estimated and checked against the balance (or NFT ownership) before signing, and shown for confirmation at a terminal. Without a terminal it needs `--yes`.
+
+```sh
+ethnym settings chain base                       # default chain
+ethnym rpc add https://… --chain base --use      # custom RPC, checked against the chain
+ethnym settings offline on                       # no network at all: sends are signed, not sent
+ethnym send 0.1 0x… --nonce 4 --gas 21000 --max-fee 30 --priority-fee 1 --yes
+ethnym broadcast 0x02f8…                         # later, from an online machine
+```
+
 ### Unlocking for agents
 
 An agent can't type a password. Three ways to let it sign, from safest:
