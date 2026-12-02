@@ -42,6 +42,25 @@ ethnym shamir open shares/main-share-1.txt shares/main-share-3.txt
 
 Files live in `~/.ethnym` (or `$ETHNYM_HOME`), readable only by you. Secrets are never command-line arguments: they're typed at a masked prompt, or piped with `--stdin`. Without a terminal, a password comes from `ETHNYM_PASSWORD` or `--password-file`, and commands that would show a secret refuse to run. Passkey wallets are listed and their addresses work, but only the web wallet can unlock them.
 
+### Unlocking for agents
+
+An agent can't type a password. Three ways to let it sign, from safest:
+
+```sh
+ethnym unlock --for 8h --confirm    # like ssh-add -t -c: the ethnym agent holds the key in memory,
+                                    # and each signature needs a click in a desktop dialog
+ethnym agent status                 # what's unlocked, until when
+ethnym lock --all                   # forget everything; the agent then exits
+
+ethnym ssh link                     # unlock with a key in your ssh-agent (Ed25519 or RSA)
+ethnym ssh keys                     # which keys can
+
+ETHNYM_PASSWORD=… ethnym …          # or --password-file: for headless use
+```
+
+- **The ethnym agent** holds only the unlocked account's key, behind a socket in a folder only you can open. The confirm dialog describes the transaction from its own bytes (recipient, amount, network, fee), so a caller can't show one thing and have another signed. Not available on Windows yet.
+- **An ssh-agent link** stores the password encrypted with a key derived from your SSH key's signature over a random salt kept on this device. A server you `ssh -A` into can ask your agent to sign, but without the salt it can't open the password. ECDSA and security-key (sk-) keys can't be used: their signatures change every time.
+
 ### For agents
 
 These come built in from [incur](https://github.com/wevm/incur):

@@ -1,0 +1,158 @@
+import { describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { type Hex, parseEther, recoverTransactionAddress, serializeTransaction, type TransactionSerializable } from 'viem'
+import { agentRequest, unwrap } from '../src/lib/agent/client'
+import { describeTransaction } from '../src/lib/agent/describe'
+import { parseDuration } from '../src/lib/agent/protocol'
+import { serveAgent } from '../src/lib/agent/server'
+import { walletSigner } from '../src/lib/signer'
+import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
+import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+
+useTempHome()
+
+const TX: TransactionSerializable = {
+  chainId: 1,
+  type: 'eip1559',
+  to: VITALIK,
+  value: parseEther('0.5'),
+  nonce: 0,
+  gas: 21000n,
+  maxFeePerGas: 30_000_000_000n,
+  maxPriorityFeePerGas: 1_000_000_000n,
+}
+
+/** A private folder with a short path: socket paths are limited to about 100 bytes. */
+function socketDir() {
+  const dir = mkdtempSync('/tmp/ethnym-t-')
+  return { path: join(dir, 'agent.sock'), done: () => rmSync(dir, { recursive: true, force: true }) }
+}
+
+describe.skipIf(process.platform === 'win32')('ethnym agent', () => {
+  test('holds a key, signs with it, and stops when the last key is locked', async () => {
+    const dir = socketDir()
+    let stopped = false
+    await serveAgent({ socketPath: dir.path, onIdle: () => (stopped = true) })
+    const ask = (request: Parameters<typeof agentRequest>[0]) => agentRequest(request, { socketPath: dir.path })
+    try {
+      expect(unwrap(await ask({ type: 'status' })).keys).toEqual([])
+      unwrap(await ask({ type: 'add', address: ANVIL[1], label: 'Key', privateKey: ANVIL_KEY_1, lifetimeSeconds: null, confirm: false }))
+      expect(unwrap(await ask({ type: 'status' })).keys).toEqual([{ address: ANVIL[1], label: 'Key', expiresAt: null, confirm: false }])
+
+      const { signed } = unwrap(await ask({ type: 'sign-transaction', address: ANVIL[1], transaction: serializeTransaction(TX) }))
+      expect(await recoverTransactionAddress({ serializedTransaction: signed as Hex & { __brand?: never } as never })).toBe(ANVIL[1])
+
+      // Unknown accounts are refused, and the key is never reported.
+      expect(await ask({ type: 'sign-transaction', address: ANVIL[0], transaction: serializeTransaction(TX) })).toMatchObject({
+        ok: false,
+        code: 'PASSWORD_REQUIRED',
+      })
+      expect(JSON.stringify(await ask({ type: 'status' }))).not.toContain(ANVIL_KEY_1.slice(2))
+
+      unwrap(await ask({ type: 'remove', address: ANVIL[1] }))
+      await Bun.sleep(50)
+      expect(stopped).toBe(true)
+      expect(await ask({ type: 'status' })).toBeUndefined()
+    } finally {
+      dir.done()
+    }
+  })
+
+  test('refuses a key that does not match its address', async () => {
+    const dir = socketDir()
+    await serveAgent({ socketPath: dir.path, firstKeyTimeoutMs: 200 })
+    try {
+      const reply = await agentRequest(
+        { type: 'add', address: ANVIL[0], label: 'x', privateKey: ANVIL_KEY_1, lifetimeSeconds: null, confirm: false },
+        { socketPath: dir.path },
+      )
+      expect(reply).toMatchObject({ ok: false, code: 'INVALID_SECRET' })
+    } finally {
+      dir.done()
+    }
+  })
+
+  test('with confirm, asks before signing and describes the transaction itself', async () => {
+    const dir = socketDir()
+    const asked: string[][] = []
+    let answer = false
+    await serveAgent({
+      socketPath: dir.path,
+      confirm: async (_title, lines) => {
+        asked.push(lines)
+        return answer
+      },
+    })
+    const ask = (request: Parameters<typeof agentRequest>[0]) => agentRequest(request, { socketPath: dir.path })
+    try {
+      unwrap(await ask({ type: 'add', address: ANVIL[1], label: 'Key', privateKey: ANVIL_KEY_1, lifetimeSeconds: null, confirm: true }))
+      const sign = { type: 'sign-transaction', address: ANVIL[1], transaction: serializeTransaction(TX) } as const
+      expect(await ask(sign)).toMatchObject({ ok: false, code: 'CONFIRM_DENIED' })
+      answer = true
+      expect(unwrap(await ask(sign)).signed).toStartWith('0x02')
+      expect(asked[0]).toContain('Send 0.5 ETH')
+      expect(asked[0]).toContain(`To: ${VITALIK}`)
+      unwrap(await ask({ type: 'remove-all' }))
+    } finally {
+      dir.done()
+    }
+  })
+
+  test('forgets a key when its time is up', async () => {
+    const dir = socketDir()
+    await serveAgent({ socketPath: dir.path })
+    try {
+      unwrap(
+        await agentRequest(
+          { type: 'add', address: ANVIL[1], label: 'Key', privateKey: ANVIL_KEY_1, lifetimeSeconds: 1, confirm: false },
+          { socketPath: dir.path },
+        ),
+      )
+      await Bun.sleep(1200)
+      expect(await agentRequest({ type: 'status' }, { socketPath: dir.path })).toBeUndefined()
+    } finally {
+      dir.done()
+    }
+  })
+
+  test('signers use the agent when it holds the wallet, without a password', async () => {
+    await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+    const { wallet } = await resolveWallet()
+    await serveAgent()
+    const { accountPrivateKey } = await import('../src/lib/account-key')
+    unwrap(
+      await agentRequest({
+        type: 'add',
+        address: ANVIL[0],
+        label: 'Anvil',
+        privateKey: await accountPrivateKey(wallet, 'pw'),
+        lifetimeSeconds: null,
+        confirm: false,
+      }),
+    )
+    try {
+      const signer = await walletSigner(wallet)
+      expect(signer.via).toBe('agent')
+      const signed = await signer.signTransaction(TX)
+      expect(await recoverTransactionAddress({ serializedTransaction: signed as never })).toBe(ANVIL[0])
+    } finally {
+      await agentRequest({ type: 'remove-all' })
+    }
+  })
+})
+
+test('describes token and NFT transfers from their calldata', () => {
+  const transfer = '0xa9059cbb000000000000000000000000d8da6bf26964af9d7eed9e03e53415d37aa960450000000000000000000000000000000000000000000000000000000005f5e100'
+  const lines = describeTransaction({ ...TX, value: 0n, to: ANVIL[2], data: transfer }, { symbol: 'USDC', decimals: 6 })
+  expect(lines).toContain('Token transfer: 100 USDC (decimals as reported by the caller)')
+  expect(lines).toContain(`To: ${VITALIK}`)
+  expect(lines).toContain(`Token contract: ${ANVIL[2]}`)
+})
+
+test('parses durations', () => {
+  expect(parseDuration('1h30m')).toBe(5400)
+  expect(parseDuration('45s')).toBe(45)
+  expect(parseDuration('0')).toBeNull()
+  expect(() => parseDuration('soon')).toThrow(/duration/)
+})

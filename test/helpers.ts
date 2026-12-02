@@ -33,14 +33,24 @@ export const ANVIL_KEY_1 = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412
 
 /**
  * Points ethnym at a fresh, empty home folder for each test, so tests never
- * read or write the real ~/.ethnym. Call at the top of a test file.
+ * read or write the real ~/.ethnym, with no terminal attached. Call at the top of a test file.
  */
 export function useTempHome() {
-  const { beforeEach, afterEach } = require('bun:test') as typeof import('bun:test')
+  const { beforeAll, afterAll, beforeEach, afterEach } = require('bun:test') as typeof import('bun:test')
   const { mkdtempSync, rmSync } = require('node:fs') as typeof import('node:fs')
   const { tmpdir } = require('node:os') as typeof import('node:os')
   const { join } = require('node:path') as typeof import('node:path')
   let home = ''
+  // No terminal on either end, as for an agent: nothing may prompt, even when `bun test` runs in one.
+  const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY }
+  beforeAll(() => {
+    process.stdin.isTTY = false
+    process.stdout.isTTY = false
+  })
+  afterAll(() => {
+    process.stdin.isTTY = tty.stdin
+    process.stdout.isTTY = tty.stdout
+  })
   beforeEach(() => {
     home = mkdtempSync(join(tmpdir(), 'ethnym-test-'))
     process.env.ETHNYM_HOME = join(home, 'home')

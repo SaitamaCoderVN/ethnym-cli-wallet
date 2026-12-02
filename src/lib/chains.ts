@@ -20,3 +20,6 @@ export const DEFAULT_RPC_BASE = 'https://rpc.zxstim.com/rpc'
 export function defaultRpcUrl(chain: ChainName): string {
   return `${DEFAULT_RPC_BASE}/${chain}`
 }
+
+/** Every supported chain, for lookups by chain id. */
+export const chainList: Chain[] = Object.values(chains)

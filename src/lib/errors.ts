@@ -19,6 +19,13 @@ export type WalletErrorCode =
   | 'PASSWORD_REQUIRED'
   | 'WRONG_PASSWORD'
   | 'TTY_REQUIRED'
+  // ethnym agent and ssh-agent
+  | 'AGENT_UNAVAILABLE'
+  | 'CONFIRM_DENIED'
+  | 'CONFIRM_UNAVAILABLE'
+  | 'SSH_AGENT_UNAVAILABLE'
+  | 'SSH_KEY_NOT_FOUND'
+  | 'SSH_KEY_UNSUPPORTED'
 
 /**
  * An expected failure with a stable code that agents can branch on.

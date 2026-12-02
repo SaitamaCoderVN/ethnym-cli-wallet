@@ -1,0 +1,168 @@
+import { Cli, z } from 'incur'
+import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
+import { accountPrivateKey } from '../lib/account-key'
+import { agentRequest, ensureAgent, unwrap } from '../lib/agent/client'
+import { parseDuration } from '../lib/agent/protocol'
+import { serveAgent } from '../lib/agent/server'
+import { WalletError } from '../lib/errors'
+import { readPassword } from '../lib/password'
+import { listSshLinks, linkSshKey, pickSshKey, unlinkSshKey } from '../lib/ssh-link'
+import { listSshIdentities } from '../lib/ssh-agent'
+import { resolveWallet } from '../lib/wallets'
+import { passwordFileOption, walletArg } from './shared'
+
+const agentKeySchema = z.object({
+  address: z.string(),
+  label: z.string(),
+  expiresAt: z.string().nullable().describe('When the agent forgets the key (ISO time), or null until `ethnym lock`'),
+  confirm: z.boolean().describe('Each signature needs a click in a desktop dialog'),
+})
+
+const readOnly = { annotations: { readOnlyHint: true } } as const
+
+function keyOut(key: { address: string; label: string; expiresAt: number | null; confirm: boolean }) {
+  return { ...key, expiresAt: key.expiresAt === null ? null : new Date(key.expiresAt).toISOString() }
+}
+
+/** Registers unlock and lock on the root CLI, and the agent and ssh groups. */
+export function registerUnlockCommands(cli: Cli.Cli<any, any, any>) {
+  cli.command('unlock', {
+    description:
+      'Unlock a wallet in the ethnym agent, like ssh-add: agents can then sign with it, without its password, until it expires or is locked',
+    args: z.object({ wallet: walletArg }),
+    options: z.object({
+      for: z.string().default('1h').describe('How long to keep it unlocked: 30m, 1h, 8h, 1d. 0 means until `ethnym lock`'),
+      confirm: z.boolean().optional().describe('Ask in a desktop dialog before every signature, like `ssh-add -c`'),
+      passwordFile: passwordFileOption,
+    }),
+    output: agentKeySchema,
+    examples: [
+      { options: { for: '8h' }, description: 'Unlock the selected wallet for a working day' },
+      { args: { wallet: 'Main' }, options: { confirm: true }, description: 'Every signature needs a click' },
+    ],
+    run: async ({ args, options }) => {
+      const lifetimeSeconds = parseDuration(options.for)
+      const { wallet } = await resolveWallet(args.wallet)
+      if (isPasskeyWallet(wallet)) {
+        throw new WalletError('PASSKEY_UNSUPPORTED', 'Passkey wallets only unlock in the web wallet')
+      }
+      const label = walletLabel(wallet)
+      const password = await readPassword(options, label, wallet)
+      const privateKey = await accountPrivateKey(wallet, password)
+      await ensureAgent()
+      unwrap(
+        await agentRequest({
+          type: 'add',
+          address: wallet.address as `0x${string}`,
+          label,
+          privateKey,
+          lifetimeSeconds,
+          confirm: options.confirm ?? false,
+        }),
+      )
+      const status = unwrap(await agentRequest({ type: 'status' }))
+      const key = status.keys?.find((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
+      if (!key) throw new WalletError('AGENT_UNAVAILABLE', 'The agent dropped the key')
+      return keyOut(key)
+    },
+  })
+
+  cli.command('lock', {
+    description: 'Make the ethnym agent forget a wallet, or every wallet. The agent stops when it holds none',
+    args: z.object({ wallet: walletArg }),
+    options: z.object({ all: z.boolean().optional().describe('Forget every unlocked wallet') }),
+    output: z.object({ locked: z.number() }),
+    run: async ({ args, options }) => {
+      const status = await agentRequest({ type: 'status' })
+      if (!status?.ok) return { locked: 0 }
+      const held = status.keys ?? []
+      if (options.all) {
+        unwrap(await agentRequest({ type: 'remove-all' }))
+        return { locked: held.length }
+      }
+      const { wallet } = await resolveWallet(args.wallet)
+      const isHeld = held.some((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
+      if (isHeld) unwrap(await agentRequest({ type: 'remove', address: wallet.address as `0x${string}` }))
+      return { locked: isHeld ? 1 : 0 }
+    },
+  })
+
+  const agent = Cli.create('agent', { description: 'The ethnym agent, which holds unlocked wallets for signing (see `ethnym unlock`)' })
+
+  agent.command('status', {
+    description: 'Whether the agent is running, and which wallets it holds and until when',
+    mcp: readOnly,
+    output: z.object({ running: z.boolean(), keys: z.array(agentKeySchema) }),
+    run: async () => {
+      const status = await agentRequest({ type: 'status' }).catch(() => undefined)
+      return { running: Boolean(status?.ok), keys: status?.ok ? (status.keys ?? []).map(keyOut) : [] }
+    },
+  })
+
+  agent.command('serve', {
+    description: 'Run the agent in the foreground. `ethnym unlock` starts it in the background, so this is rarely needed',
+    mcp: false,
+    run: async () => {
+      await new Promise<void>((resolve, reject) => {
+        serveAgent({ onIdle: resolve }).catch(reject)
+      })
+      return { stopped: true }
+    },
+  })
+
+  const ssh = Cli.create('ssh', {
+    description:
+      "Unlock wallets with a key in your ssh-agent: link once with the password, then signing works whenever that key is loaded",
+  })
+
+  ssh.command('keys', {
+    description: "List the ssh-agent's keys, and which can unlock a wallet (Ed25519 and RSA)",
+    mcp: readOnly,
+    output: z.object({
+      keys: z.array(z.object({ fingerprint: z.string(), type: z.string(), comment: z.string(), usable: z.boolean() })),
+    }),
+    run: async () => ({
+      keys: (await listSshIdentities()).map((k) => ({ fingerprint: k.fingerprint, type: k.type, comment: k.comment, usable: k.deterministic })),
+    }),
+  })
+
+  const linkSchema = z.object({
+    label: z.string(),
+    address: z.string(),
+    createdAt: z.string(),
+    key: z.object({ fingerprint: z.string(), type: z.string(), comment: z.string() }),
+  })
+
+  ssh.command('link', {
+    description: "Link a wallet to an ssh-agent key. Applies to all of the wallet's accounts. Stays on this device",
+    args: z.object({ wallet: walletArg }),
+    options: z.object({
+      key: z.string().optional().describe('Fingerprint (SHA256:…) or comment of the key. Needed when the agent has several'),
+      passwordFile: passwordFileOption,
+    }),
+    output: linkSchema,
+    run: async ({ args, options }) => {
+      const { wallet } = await resolveWallet(args.wallet)
+      const key = await pickSshKey(options.key)
+      // Ask for the password itself, not through an existing link.
+      const password = await readPassword(options, walletLabel(wallet))
+      return linkSshKey(wallet, password, key)
+    },
+  })
+
+  ssh.command('unlink', {
+    description: "Remove a wallet's ssh-agent link. Its password still works",
+    args: z.object({ wallet: walletArg }),
+    output: z.object({ unlinked: z.boolean() }),
+    run: async ({ args }) => ({ unlinked: await unlinkSshKey((await resolveWallet(args.wallet)).wallet) }),
+  })
+
+  ssh.command('links', {
+    description: 'List wallets linked to ssh-agent keys',
+    mcp: readOnly,
+    output: z.object({ links: z.array(linkSchema) }),
+    run: async () => ({ links: await listSshLinks() }),
+  })
+
+  cli.command(agent).command(ssh)
+}

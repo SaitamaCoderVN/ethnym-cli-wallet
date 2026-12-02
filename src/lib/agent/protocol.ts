@@ -1,0 +1,84 @@
+import { createHash } from 'node:crypto'
+import { lstat, mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { Address, Hex } from 'viem'
+import type { WalletErrorCode } from '../errors'
+import { WalletError } from '../errors'
+import { ethnymHome } from '../store'
+
+// The ethnym agent, modeled on ssh-agent: a background process that holds
+// unlocked account keys in memory and signs with them. Clients talk to it over
+// a Unix socket in a folder only this user can open, one JSON line per message.
+
+/** An unlocked account, as the agent reports it. Never the key itself. */
+export type AgentKey = {
+  address: Address
+  label: string
+  /** When the agent forgets it (ms since the epoch), or null for "until locked". */
+  expiresAt: number | null
+  /** Each signature needs a click in a desktop dialog. */
+  confirm: boolean
+}
+
+export type AgentRequest =
+  | { type: 'status' }
+  | { type: 'add'; address: Address; label: string; privateKey: Hex; lifetimeSeconds: number | null; confirm: boolean }
+  | { type: 'remove'; address: Address }
+  | { type: 'remove-all' }
+  | {
+      type: 'sign-transaction'
+      address: Address
+      /** The unsigned serialized transaction. The agent parses and describes it itself. */
+      transaction: Hex
+      /** The token's symbol and decimals, for the dialog only. Labeled as the caller's. */
+      hint?: { symbol?: string | undefined; decimals?: number | undefined }
+    }
+
+export type AgentResponse =
+  | { ok: true; pid?: number; keys?: AgentKey[]; signed?: Hex }
+  | { ok: false; code: WalletErrorCode; message: string }
+
+/**
+ * The socket's path. A short folder under $XDG_RUNTIME_DIR or /tmp, because
+ * socket paths are limited to about 100 bytes, named per user and per ethnym
+ * home so separate homes (and tests) get separate agents.
+ */
+export function agentSocketPath(): string {
+  if (process.platform === 'win32') {
+    throw new WalletError('AGENT_UNAVAILABLE', "The ethnym agent isn't available on Windows yet", {
+      hint: 'Use ETHNYM_PASSWORD or --password-file instead.',
+    })
+  }
+  const home = createHash('sha256').update(ethnymHome()).digest('hex').slice(0, 10)
+  const base = process.env.XDG_RUNTIME_DIR || '/tmp'
+  return join(base, `ethnym-${process.getuid?.() ?? 0}-${home}`, 'agent.sock')
+}
+
+/**
+ * Creates the socket's folder, or checks an existing one: a real folder (not a
+ * link), owned by this user, that no one else can open. Otherwise another user
+ * could have put a socket there to collect keys.
+ */
+export async function secureSocketDir(socketPath: string): Promise<void> {
+  const dir = join(socketPath, '..')
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  const info = await lstat(dir)
+  const mine = info.uid === process.getuid?.()
+  if (!info.isDirectory() || info.isSymbolicLink() || !mine || (info.mode & 0o077) !== 0) {
+    throw new WalletError('AGENT_UNAVAILABLE', `${dir} isn't a private folder owned by you, so the agent won't use it`, {
+      hint: 'Remove it, or set XDG_RUNTIME_DIR to a private folder.',
+    })
+  }
+}
+
+/** Parses "30s", "15m", "1h", "1h30m", "2d". "0" means until `ethnym lock`. */
+export function parseDuration(input: string): number | null {
+  const text = input.trim().toLowerCase()
+  if (text === '0' || text === 'forever') return null
+  const parts = [...text.matchAll(/(\d+)\s*([smhd])/g)]
+  if (!parts.length || parts.map((p) => p[0]).join('') !== text.replace(/\s/g, '')) {
+    throw new WalletError('INVALID_INPUT', `"${input}" isn't a duration: write it like 30m, 1h or 1h30m`)
+  }
+  const unit = { s: 1, m: 60, h: 3600, d: 86400 } as const
+  return parts.reduce((sum, [, n, u]) => sum + Number(n) * unit[u as keyof typeof unit], 0)
+}

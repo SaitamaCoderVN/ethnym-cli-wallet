@@ -2,6 +2,7 @@ import { Cli, z } from 'incur'
 import pkg from '../package.json' with { type: 'json' }
 import { getBalance } from './lib/balance'
 import { keystore, shamir } from './commands/backup-tools'
+import { registerUnlockCommands } from './commands/unlock'
 import { wallet } from './commands/wallet'
 import { chainNames } from './lib/chains'
 
@@ -47,5 +48,6 @@ cli.command('balance', {
 })
 
 cli.command(wallet).command(keystore).command(shamir)
+registerUnlockCommands(cli)
 
 export default cli

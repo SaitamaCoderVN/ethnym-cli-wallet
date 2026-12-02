@@ -1,20 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import cli from '../src/cli'
 import { join } from 'node:path'
 import { useTempHome } from './helpers'
 
 useTempHome()
 
-// Run as an agent would: no terminal on either end, so nothing may prompt.
-const tty = { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY }
-beforeAll(() => {
-  process.stdin.isTTY = false
-  process.stdout.isTTY = false
-})
-afterAll(() => {
-  process.stdin.isTTY = tty.stdin
-  process.stdout.isTTY = tty.stdout
-})
 
 async function run(argv: string[]) {
   let stdout = ''
