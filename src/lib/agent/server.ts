@@ -4,7 +4,7 @@ import { type Address, bytesToHex, getAddress, hexToBytes, parseTransaction } fr
 import { privateKeyToAccount } from 'viem/accounts'
 import { WalletError } from '../errors'
 import { agentRequest } from './client'
-import { confirmOnDesktop } from './confirm'
+import { type ConfirmAnswer, CONFIRM_TIMEOUT_SECONDS, confirmOnDesktop } from './confirm'
 import { describeTransaction } from './describe'
 import { type AgentKey, type AgentRequest, type AgentResponse, agentSocketPath, secureSocketDir } from './protocol'
 
@@ -13,7 +13,7 @@ type HeldKey = AgentKey & { key: Uint8Array; timer?: ReturnType<typeof setTimeou
 export type AgentOptions = {
   socketPath?: string
   /** Shows a confirmation; tests replace the desktop dialog. */
-  confirm?: (title: string, lines: string[]) => Promise<boolean>
+  confirm?: (title: string, lines: string[]) => Promise<ConfirmAnswer>
   /** Called when the last key is gone and the agent stops. */
   onIdle?: () => void
   /** How long a fresh agent waits for its first key before stopping. */
@@ -85,14 +85,17 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
           const lines = [`From: ${held.label}`, `       ${held.address}`, ...describeTransaction(transaction, request.hint)]
           const approved = confirmQueue.then(() => confirm('ethnym: sign this transaction?', lines))
           confirmQueue = approved.catch(() => undefined)
-          let ok: boolean
+          let answer: ConfirmAnswer
           try {
-            ok = await approved
+            answer = await approved
           } catch (error) {
             const e = error as WalletError
             return { ok: false, code: e.code ?? 'CONFIRM_UNAVAILABLE', message: e.message }
           }
-          if (!ok) return { ok: false, code: 'CONFIRM_DENIED', message: 'The signature was denied at the desktop' }
+          if (answer === 'deny') return { ok: false, code: 'CONFIRM_DENIED', message: 'Deny was clicked in the desktop dialog' }
+          if (answer === 'timeout') {
+            return { ok: false, code: 'CONFIRM_TIMEOUT', message: `Nobody answered the desktop dialog within ${CONFIRM_TIMEOUT_SECONDS / 60} minutes` }
+          }
           // The key may have been locked while the dialog was open.
           if (!keys.has(request.address.toLowerCase())) return { ok: false, code: 'PASSWORD_REQUIRED', message: 'The wallet was locked' }
         }

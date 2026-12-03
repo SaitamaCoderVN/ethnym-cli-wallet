@@ -5,12 +5,15 @@ import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { accountPrivateKey } from '../lib/account-key'
 import { agentRequest, ensureAgent, unwrap } from '../lib/agent/client'
 import { backupFileName, createBackup, openBackup, restoreBackup } from '../lib/backup'
+import { ANSWER_TEXT, previewConfirmDialog } from '../lib/agent/preview'
 import { chainNames, chains, defaultRpcUrl } from '../lib/chains'
 import { WalletError } from '../lib/errors'
 import { report, reportBeforeBlocking } from '../lib/progress'
 import {
   activeRpcFor,
   addRpc,
+  DEFAULT_CONFIRM,
+  setConfirmPrefs,
   loadSettings,
   removeRpc,
   resetRpc,
@@ -93,6 +96,11 @@ export async function settingsMenu(state: MenuState) {
     { value: 'rpc', label: 'RPCs…', hint: activeRpcFor(settings, chains[state.chain].id)?.url ?? defaultRpcUrl(state.chain) },
     { value: 'offline', label: `Offline mode: ${settings.offlineMode ? 'on' : 'off'}`, hint: 'no network; sends are signed, not sent' },
     { value: 'unlock', label: 'Unlocking for agents…', hint: 'ethnym agent, SSH keys' },
+    {
+      value: 'confirm',
+      label: 'Confirmation dialog…',
+      hint: `enter = ${(settings.confirm?.defaultButton ?? 'deny') === 'sign' ? 'Sign' : 'Deny'}, ${settings.confirm?.style ?? 'dialog'} style`,
+    },
     { value: 'mode', label: 'What `ethnym` opens', hint: settings.ui === 'menu' ? 'these menus' : 'the full-screen app' },
   ])
   if (action === 'chain') {
@@ -111,6 +119,23 @@ export async function settingsMenu(state: MenuState) {
     ], settings.ui ?? 'app')
     await setInteractiveMode(ui)
     return p.log.success(`\`ethnym\` now opens ${ui === 'app' ? 'the full-screen app' : 'the menus'}. \`ethnym app\` and \`ethnym menu\` open either one.`)
+  }
+  if (action === 'confirm') {
+    const current = { ...DEFAULT_CONFIRM, ...settings.confirm }
+    const defaultButton = await choose<'deny' | 'sign'>('When you press enter in the dialog', [
+      { value: 'deny', label: 'Deny', hint: 'safest: a stray keypress never approves a payment' },
+      { value: 'sign', label: 'Sign', hint: 'enter approves; esc still denies' },
+    ], current.defaultButton)
+    const style = await choose<'dialog' | 'alert'>('Style', [
+      { value: 'dialog', label: 'Dialog', hint: 'compact, caution icon' },
+      { value: 'alert', label: 'Alert', hint: 'bigger, red critical badge' },
+    ], current.style)
+    await setConfirmPrefs({ defaultButton, style })
+    p.log.success(`Saved: enter = ${defaultButton === 'sign' ? 'Sign' : 'Deny'}, ${style} style.`)
+    if (await yes('Show a preview? Nothing is signed.', true)) {
+      p.log.info(ANSWER_TEXT[await run('Showing the dialog on your desktop…', () => previewConfirmDialog(), () => 'Dialog closed')])
+    }
+    return
   }
   if (action === 'rpc') return rpcMenu(state)
   return unlockMenu(state)

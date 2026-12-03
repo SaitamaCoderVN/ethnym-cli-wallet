@@ -1,8 +1,11 @@
 import { Cli, z } from 'incur'
+import { ANSWER_TEXT, previewConfirmDialog } from '../lib/agent/preview'
 import { chainList, chainNames, chains, defaultRpcUrl } from '../lib/chains'
 import {
   activeRpcFor,
   addRpc,
+  confirmPrefs,
+  setConfirmPrefs,
   defaultChain,
   loadSettings,
   removeRpc,
@@ -61,6 +64,25 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
     run: async ({ args }) => {
       await setInteractiveMode(args.mode)
       return { ui: args.mode }
+    },
+  })
+
+  settings.command('confirm', {
+    description:
+      'How the ethnym agent asks before signing (unlock --confirm): which button enter presses, and the dialog style. --preview shows it without signing anything',
+    options: z.object({
+      default: z.enum(['deny', 'sign']).optional().describe('The button enter presses. deny (the default) means a stray keypress never approves a payment'),
+      style: z.enum(['dialog', 'alert']).optional().describe('macOS: dialog (compact) or alert (bigger, red critical badge)'),
+      preview: z.boolean().optional().describe('Show the dialog now with a made-up transaction'),
+    }),
+    output: z.object({ default: z.enum(['deny', 'sign']), style: z.enum(['dialog', 'alert']), preview: z.string().nullable() }),
+    run: async ({ options }) => {
+      const prefs =
+        options.default || options.style
+          ? await setConfirmPrefs({ ...(options.default && { defaultButton: options.default }), ...(options.style && { style: options.style }) })
+          : await confirmPrefs()
+      const preview = options.preview ? ANSWER_TEXT[await previewConfirmDialog()] : null
+      return { default: prefs.defaultButton, style: prefs.style, preview }
     },
   })
 

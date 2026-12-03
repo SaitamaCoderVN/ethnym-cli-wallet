@@ -18,9 +18,34 @@ export type Settings = WalletSettings & {
   chain?: ChainName
   /** What `ethnym` with no arguments opens: the full-screen app, or the menus. */
   ui?: InteractiveMode
+  /** How the ethnym agent's confirmation dialog (unlock --confirm) looks and behaves. */
+  confirm?: Partial<ConfirmPrefs>
 }
 
 export type InteractiveMode = 'app' | 'menu'
+
+export type ConfirmPrefs = {
+  /**
+   * The button enter presses. Deny by default, so a stray keypress can't approve
+   * a payment; Sign makes enter approve.
+   */
+  defaultButton: 'deny' | 'sign'
+  /** macOS: a dialog (compact, with a caution icon) or an alert (bigger, red critical badge). */
+  style: 'dialog' | 'alert'
+}
+
+export const DEFAULT_CONFIRM: ConfirmPrefs = { defaultButton: 'deny', style: 'dialog' }
+
+export async function confirmPrefs(): Promise<ConfirmPrefs> {
+  return { ...DEFAULT_CONFIRM, ...(await loadSettings()).confirm }
+}
+
+export async function setConfirmPrefs(update: Partial<ConfirmPrefs>): Promise<ConfirmPrefs> {
+  const settings = await loadSettings()
+  const confirm = { ...DEFAULT_CONFIRM, ...settings.confirm, ...update }
+  await saveSettings({ ...settings, confirm })
+  return confirm
+}
 
 const DEFAULTS: Settings = { rpcList: [], activeRpc: null, offlineMode: false }
 

@@ -29,6 +29,7 @@ export type WalletErrorCode =
   // ethnym agent and ssh-agent
   | 'AGENT_UNAVAILABLE'
   | 'CONFIRM_DENIED'
+  | 'CONFIRM_TIMEOUT'
   | 'CONFIRM_UNAVAILABLE'
   | 'SSH_AGENT_UNAVAILABLE'
   | 'SSH_KEY_NOT_FOUND'

@@ -12,6 +12,8 @@ import { Form, type FormValues } from '../components/Form'
 import { Menu } from '../components/Menu'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
+import { ANSWER_TEXT, previewConfirmDialog } from '../../lib/agent/preview'
+import { type ConfirmPrefs, confirmPrefs, setConfirmPrefs } from '../../lib/settings-store'
 import { errorText, knownPassword, type Status, toneColor, track } from '../util'
 
 /** The default chain, and offline mode. */
@@ -162,7 +164,14 @@ export function UnlockPanel() {
   const [tick, setTick] = useState(0)
   const wallet = app.stored
 
-  useEffect(() => setHint(mode === 'view' ? 'u unlock the selected wallet · l lock all · k link an SSH key · K unlink' : undefined), [mode, setHint])
+  const [prefs, setPrefs] = useState<ConfirmPrefs>()
+  useEffect(() => {
+    confirmPrefs().then(setPrefs)
+  }, [tick])
+  useEffect(
+    () => setHint(mode === 'view' ? 'u unlock the selected wallet · l lock all · k link an SSH key · K unlink · d enter-key default · s dialog style · p preview' : undefined),
+    [mode, setHint],
+  )
   useEffect(() => {
     if (process.platform === 'win32') return setKeys([])
     agentRequest({ type: 'status' })
@@ -186,6 +195,9 @@ export function UnlockPanel() {
 
   useInput(
     (input) => {
+      if (input === 'd' && prefs) return act('Saving…', async () => (await setConfirmPrefs({ defaultButton: prefs.defaultButton === 'deny' ? 'sign' : 'deny' }), 'Saved'))
+      if (input === 's' && prefs) return act('Saving…', async () => (await setConfirmPrefs({ style: prefs.style === 'dialog' ? 'alert' : 'dialog' }), 'Saved'))
+      if (input === 'p') return act('Showing the dialog on your desktop…', async () => ANSWER_TEXT[await previewConfirmDialog()])
       if (input === 'l') return act('Locking everything…', async () => (await agentRequest({ type: 'remove-all' }), 'Locked everything'))
       if (!wallet) return input === 'u' || input === 'k' ? setStatus({ tone: 'error', text: 'Select a saved wallet first' }) : undefined
       if (isPasskeyWallet(wallet) && (input === 'u' || input === 'k')) return setStatus({ tone: 'error', text: 'Passkey wallets only unlock in the web wallet' })
@@ -261,6 +273,15 @@ export function UnlockPanel() {
           ))
         )}
       </Box>
+      {prefs && (
+        <Box flexDirection="column">
+          <Text bold>Confirmation dialog</Text>
+          <Text>
+            Enter presses <Text color={prefs.defaultButton === 'sign' ? 'yellow' : 'green'}>{prefs.defaultButton === 'sign' ? 'Sign' : 'Deny'}</Text>
+            <Text dimColor> (d)</Text> · {prefs.style} style<Text dimColor> (s) · p preview</Text>
+          </Text>
+        </Box>
+      )}
       <Box flexDirection="column">
         <Text bold>ssh-agent links</Text>
         {links.length === 0 ? (

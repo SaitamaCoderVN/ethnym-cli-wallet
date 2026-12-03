@@ -76,7 +76,7 @@ describe.skipIf(process.platform === 'win32')('ethnym agent', () => {
   test('with confirm, asks before signing and describes the transaction itself', async () => {
     const dir = socketDir()
     const asked: string[][] = []
-    let answer = false
+    let answer: 'sign' | 'deny' | 'timeout' = 'deny'
     await serveAgent({
       socketPath: dir.path,
       confirm: async (_title, lines) => {
@@ -89,7 +89,9 @@ describe.skipIf(process.platform === 'win32')('ethnym agent', () => {
       unwrap(await ask({ type: 'add', address: ANVIL[1], label: 'Key', privateKey: ANVIL_KEY_1, lifetimeSeconds: null, confirm: true }))
       const sign = { type: 'sign-transaction', address: ANVIL[1], transaction: serializeTransaction(TX) } as const
       expect(await ask(sign)).toMatchObject({ ok: false, code: 'CONFIRM_DENIED' })
-      answer = true
+      answer = 'timeout'
+      expect(await ask(sign)).toMatchObject({ ok: false, code: 'CONFIRM_TIMEOUT' })
+      answer = 'sign'
       expect(unwrap(await ask(sign)).signed).toStartWith('0x02')
       expect(asked[0]).toContain('Send 0.5 ETH')
       expect(asked[0]).toContain(`To: ${VITALIK}`)
@@ -155,4 +157,15 @@ test('parses durations', () => {
   expect(parseDuration('45s')).toBe(45)
   expect(parseDuration('0')).toBeNull()
   expect(() => parseDuration('soon')).toThrow(/duration/)
+})
+
+test('the confirmation dialog: deny or sign by default, as a dialog or an alert', async () => {
+  const { macScript } = await import('../src/lib/agent/confirm')
+  const safe = macScript('ethnym: sign this transaction?', 'Send 0.5 ETH', { defaultButton: 'deny', style: 'dialog' })
+  expect(safe).toStartWith('display dialog "Send 0.5 ETH" with title "ethnym: sign this transaction?"')
+  expect(safe).toContain('default button "Deny" cancel button "Deny"')
+  const quick = macScript('t', 'Say "hi"', { defaultButton: 'sign', style: 'alert' })
+  expect(quick).toStartWith('display alert "t" message "Say \\"hi\\"" as critical')
+  // Esc still denies; only enter changes.
+  expect(quick).toContain('default button "Sign" cancel button "Deny"')
 })
