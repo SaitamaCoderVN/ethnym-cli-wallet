@@ -20,7 +20,7 @@ import { signsWithoutPassword } from '../../lib/signer'
 import { Form, type FormValues } from '../components/Form'
 import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
-import { errorText, track } from '../util'
+import { errorText, isTouchIdFailure, track } from '../util'
 
 type Step =
   | { kind: 'form'; values: FormValues }
@@ -80,7 +80,11 @@ export function SendPanel() {
         setStep({ kind: 'done', result, prepared })
         app.refresh()
       } catch (e) {
-        setError(errorText(e))
+        if (!asks && isTouchIdFailure(e)) {
+          // Touch ID was cancelled or couldn't ask: the password works too.
+          setStep({ ...step, asks: true })
+          setError(`${errorText(e)}. Type the password instead.`)
+        } else setError(errorText(e))
       } finally {
         setBusy(undefined)
       }

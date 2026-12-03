@@ -3,6 +3,7 @@ import type { Wallet } from '@/types/wallet'
 import { WalletError } from './errors'
 import { canPrompt, promptSecret } from './prompt'
 import { passwordFromSshAgent } from './ssh-link'
+import { passwordFromTouchId } from './touchid-link'
 
 /** Where a password can come from besides the terminal. */
 export type PasswordSource = {
@@ -24,24 +25,33 @@ async function passwordFromFile(path: string): Promise<string> {
 }
 
 const NOT_INTERACTIVE_HINT =
-  'Run `ethnym unlock` in a terminal first, link an SSH key with `ethnym ssh link`, or set ETHNYM_PASSWORD or --password-file.'
+  'Run `ethnym unlock` in a terminal first, link an SSH key with `ethnym ssh link` or Touch ID with `ethnym touchid link`, or set ETHNYM_PASSWORD or --password-file.'
 
 /**
  * The password for unlocking a wallet: --password-file, then ETHNYM_PASSWORD,
- * then the wallet's linked ssh-agent key (`ethnym ssh link`), then a prompt
- * when a person is at the terminal. Fails with PASSWORD_REQUIRED otherwise, so
- * agents never hang waiting for input.
+ * then the wallet's linked ssh-agent key (`ethnym ssh link`), then its Touch ID
+ * link (`ethnym touchid link`), then a prompt when a person is at the terminal.
+ * Fails with PASSWORD_REQUIRED otherwise, so agents never hang waiting for input.
  */
 export async function readPassword(source: PasswordSource, label: string, wallet?: Wallet): Promise<string> {
   if (source.passwordFile) return passwordFromFile(source.passwordFile)
   const fromEnv = process.env[source.envVar ?? 'ETHNYM_PASSWORD']
   if (fromEnv) return fromEnv
+  let why = ''
   if (wallet) {
     const fromSsh = await passwordFromSshAgent(wallet)
     if (fromSsh !== undefined) return fromSsh
+    try {
+      const fromTouchId = await passwordFromTouchId(wallet)
+      if (fromTouchId !== undefined) return fromTouchId
+    } catch (error) {
+      // Cancelled, timed out or unavailable: someone at the terminal can type the password instead.
+      if (!canPrompt()) throw error
+      why = `${(error as Error).message}. `
+    }
   }
   if (!canPrompt()) throw new WalletError('PASSWORD_REQUIRED', `${label} needs its password`, { hint: NOT_INTERACTIVE_HINT })
-  const password = await promptSecret(`Password for ${label}: `)
+  const password = await promptSecret(`${why}Password for ${label}: `)
   if (!password) throw new WalletError('PASSWORD_REQUIRED', 'No password entered')
   return password
 }

@@ -30,9 +30,16 @@ export type ConfirmPrefs = {
    * a payment; Sign makes enter approve.
    */
   defaultButton: 'deny' | 'sign'
-  /** macOS: a dialog (compact, with a caution icon) or an alert (bigger, red critical badge). */
-  style: 'dialog' | 'alert'
+  /**
+   * macOS: a dialog (compact, with a caution icon), an alert (bigger, red
+   * critical badge), or Touch ID (a finger, an Apple Watch or the Mac's
+   * password approves; no button for enter to press).
+   */
+  style: ConfirmStyle
 }
+
+export type ConfirmStyle = 'dialog' | 'alert' | 'touchid'
+export const CONFIRM_STYLES: readonly ConfirmStyle[] = ['dialog', 'alert', 'touchid']
 
 export const DEFAULT_CONFIRM: ConfirmPrefs = { defaultButton: 'deny', style: 'dialog' }
 
@@ -41,6 +48,9 @@ export async function confirmPrefs(): Promise<ConfirmPrefs> {
 }
 
 export async function setConfirmPrefs(update: Partial<ConfirmPrefs>): Promise<ConfirmPrefs> {
+  if (update.style === 'touchid' && process.platform !== 'darwin') {
+    throw new WalletError('TOUCHID_UNAVAILABLE', 'Touch ID confirmations are macOS only')
+  }
   const settings = await loadSettings()
   const confirm = { ...DEFAULT_CONFIRM, ...settings.confirm, ...update }
   await saveSettings({ ...settings, confirm })

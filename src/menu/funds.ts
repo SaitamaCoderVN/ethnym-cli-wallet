@@ -19,7 +19,7 @@ import {
 } from '../lib/send'
 import { signsWithoutPassword } from '../lib/signer'
 import type { MenuState } from '.'
-import { ask, askSecret, choose, p, run, showQr, yes } from './kit'
+import { ask, askSecret, choose, p, run, showQr, touchIdFailed, yes } from './kit'
 
 function needWallet(state: MenuState) {
   if (!state.active) throw new WalletError('NO_WALLET_SELECTED', 'Select or create a wallet first, in Wallets')
@@ -155,10 +155,17 @@ export async function sendMenu(state: MenuState) {
     'Review',
   )
   if (!(await yes(prepared.network ? 'Sign and send it?' : 'Sign it (offline, not sent)?', false))) return
-  const password = (await signsWithoutPassword(wallet)) ? undefined : await askSecret(`Password for ${walletLabel(wallet)}`)
-  const result = await run('Signing…', () => executeSend(prepared, { password }), (r) =>
-    r.broadcast ? (r.status === 'success' ? 'Confirmed' : 'Sent') : 'Signed, not sent',
-  )
+  const send = (password: string | undefined) =>
+    run('Signing…', () => executeSend(prepared, { password }), (r) => (r.broadcast ? (r.status === 'success' ? 'Confirmed' : 'Sent') : 'Signed, not sent'))
+  const askPassword = () => askSecret(`Password for ${walletLabel(wallet)}`)
+  let result: Awaited<ReturnType<typeof send>>
+  try {
+    result = await send((await signsWithoutPassword(wallet)) ? undefined : await askPassword())
+  } catch (error) {
+    // Touch ID was cancelled or couldn't ask: the password works too.
+    if (!touchIdFailed(error)) throw error
+    result = await send(await askPassword())
+  }
   if (result.broadcast) p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
   else p.note(`ethnym broadcast ${result.signedTransaction}`, 'Broadcast it from an online machine')
 }

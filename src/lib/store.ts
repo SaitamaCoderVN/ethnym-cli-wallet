@@ -28,6 +28,7 @@ export type StoreFile =
   | 'settings.json'
   | 'activity.json'
   | 'ssh-links.json'
+  | 'touchid-links.json'
 
 /** Creates the folder if needed. Only the user can read it: it holds encrypted keys. */
 export async function ensureHome(): Promise<string> {

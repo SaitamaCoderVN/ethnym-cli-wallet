@@ -9,7 +9,8 @@
  */
 import { $ } from 'bun'
 import { rm } from 'node:fs/promises'
-import { basename } from 'node:path'
+import { basename, resolve } from 'node:path'
+import { buildTouchIdLibrary } from './build-native'
 
 // x64 builds use Bun's "baseline" runtime, which runs on CPUs without AVX2.
 // A wallet isn't CPU-bound, and the regular build crashes on older machines.
@@ -37,13 +38,36 @@ const noInkDevtools: Bun.BunPlugin = {
   },
 }
 
+/**
+ * The Touch ID library (scripts/build-native.ts) goes into macOS binaries:
+ * src/lib/touchid-library.ts becomes a module that embeds it, or one that
+ * exports nothing for other platforms. bun:ffi loads it from the embedded copy.
+ */
+function touchIdLibrary(dylib: string | undefined): Bun.BunPlugin {
+  return {
+    name: 'touchid-library',
+    setup(build) {
+      build.onResolve({ filter: /^\.\/touchid-library$/ }, () => ({ path: 'touchid-library', namespace: 'touchid' }))
+      build.onLoad({ filter: /.*/, namespace: 'touchid' }, () => ({
+        contents: dylib ? `import path from ${JSON.stringify(resolve(dylib))} with { type: 'file' }\nexport default path` : 'export default undefined',
+        loader: 'js',
+      }))
+    },
+  }
+}
+
 const all = process.argv.includes('--all')
+let touchIdDylib: string | undefined
 await rm('dist', { recursive: true, force: true })
 
 const outfiles: string[] = []
 for (const target of all ? RELEASE_TARGETS : [undefined]) {
   const name = target ? `ethnym-${target.replace(/^bun-|-baseline$/g, '')}` : 'ethnym'
   const outfile = `dist/${name}${target?.includes('windows') ? '.exe' : ''}`
+  const darwin = target ? target.includes('darwin') : process.platform === 'darwin'
+  // swiftc only runs on macOS.
+  const dylib = darwin && process.platform === 'darwin' ? (touchIdDylib ??= await buildTouchIdLibrary()) : undefined
+  if (darwin && !dylib) console.warn(`warning: ${outfile} has no Touch ID; build on macOS to include it`)
 
   const result = await Bun.build({
     // Workers are separate entrypoints in a compiled binary (see Bun's executables docs).
@@ -58,13 +82,13 @@ for (const target of all ? RELEASE_TARGETS : [undefined]) {
     minify: true,
     // Embedded in the executable for readable stack traces (about 2 MB).
     sourcemap: 'inline',
-    plugins: [noInkDevtools],
+    plugins: [noInkDevtools, touchIdLibrary(dylib)],
   })
   if (!result.success) {
     for (const log of result.logs) console.error(log)
     process.exit(1)
   }
-  if (target ? target.includes('darwin') : process.platform === 'darwin') {
+  if (darwin) {
     if (process.platform === 'darwin') {
       // Ad-hoc for now. Developer ID signing and notarization replace this later.
       await $`codesign --force --sign - ${outfile}`.quiet()

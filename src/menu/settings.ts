@@ -12,6 +12,7 @@ import { report, reportBeforeBlocking } from '../lib/progress'
 import {
   activeRpcFor,
   addRpc,
+  type ConfirmStyle,
   DEFAULT_CONFIRM,
   setConfirmPrefs,
   loadSettings,
@@ -24,6 +25,8 @@ import {
 } from '../lib/settings-store'
 import { linkSshKey, listSshLinks, pickSshKey, unlinkSshKey } from '../lib/ssh-link'
 import { listSshIdentities } from '../lib/ssh-agent'
+import { touchIdStatus } from '../lib/touchid'
+import { hasTouchIdLink, linkTouchId, listTouchIdLinks, unlinkTouchId } from '../lib/touchid-link'
 import { normalizeSecret, withWalletErrors } from '../lib/wallets'
 import type { MenuState } from '.'
 import { ask, askFile, askSecret, choose, newPassword, p, run, showPrivately, walletPassword, yes } from './kit'
@@ -95,11 +98,14 @@ export async function settingsMenu(state: MenuState) {
     { value: 'chain', label: 'Default chain', hint: state.chain },
     { value: 'rpc', label: 'RPCs…', hint: activeRpcFor(settings, chains[state.chain].id)?.url ?? defaultRpcUrl(state.chain) },
     { value: 'offline', label: `Offline mode: ${settings.offlineMode ? 'on' : 'off'}`, hint: 'no network; sends are signed, not sent' },
-    { value: 'unlock', label: 'Unlocking for agents…', hint: 'ethnym agent, SSH keys' },
+    { value: 'unlock', label: 'Unlocking…', hint: process.platform === 'darwin' ? 'ethnym agent, SSH keys, Touch ID' : 'ethnym agent, SSH keys' },
     {
       value: 'confirm',
       label: 'Confirmation dialog…',
-      hint: `enter = ${(settings.confirm?.defaultButton ?? 'deny') === 'sign' ? 'Sign' : 'Deny'}, ${settings.confirm?.style ?? 'dialog'} style`,
+      hint:
+        settings.confirm?.style === 'touchid'
+          ? 'Touch ID'
+          : `enter = ${(settings.confirm?.defaultButton ?? 'deny') === 'sign' ? 'Sign' : 'Deny'}, ${settings.confirm?.style ?? 'dialog'} style`,
     },
     { value: 'mode', label: 'What `ethnym` opens', hint: settings.ui === 'menu' ? 'these menus' : 'the full-screen app' },
   ])
@@ -122,16 +128,22 @@ export async function settingsMenu(state: MenuState) {
   }
   if (action === 'confirm') {
     const current = { ...DEFAULT_CONFIRM, ...settings.confirm }
-    const defaultButton = await choose<'deny' | 'sign'>('When you press enter in the dialog', [
-      { value: 'deny', label: 'Deny', hint: 'safest: a stray keypress never approves a payment' },
-      { value: 'sign', label: 'Sign', hint: 'enter approves; esc still denies' },
-    ], current.defaultButton)
-    const style = await choose<'dialog' | 'alert'>('Style', [
+    const style = await choose<ConfirmStyle>('How the ethnym agent asks before signing', [
       { value: 'dialog', label: 'Dialog', hint: 'compact, caution icon' },
       { value: 'alert', label: 'Alert', hint: 'bigger, red critical badge' },
+      ...(process.platform === 'darwin'
+        ? [{ value: 'touchid' as const, label: 'Touch ID', hint: "a finger, an Apple Watch or the Mac's password approves; enter can't" }]
+        : []),
     ], current.style)
+    const defaultButton =
+      style === 'touchid'
+        ? current.defaultButton
+        : await choose<'deny' | 'sign'>('When you press enter in the dialog', [
+            { value: 'deny', label: 'Deny', hint: 'safest: a stray keypress never approves a payment' },
+            { value: 'sign', label: 'Sign', hint: 'enter approves; esc still denies' },
+          ], current.defaultButton)
     await setConfirmPrefs({ defaultButton, style })
-    p.log.success(`Saved: enter = ${defaultButton === 'sign' ? 'Sign' : 'Deny'}, ${style} style.`)
+    p.log.success(style === 'touchid' ? 'Saved: Touch ID approves each signature.' : `Saved: enter = ${defaultButton === 'sign' ? 'Sign' : 'Deny'}, ${style} style.`)
     if (await yes('Show a preview? Nothing is signed.', true)) {
       p.log.info(ANSWER_TEXT[await run('Showing the dialog on your desktop…', () => previewConfirmDialog(), () => 'Dialog closed')])
     }
@@ -176,6 +188,9 @@ async function unlockMenu(state: MenuState) {
   const status = process.platform === 'win32' ? undefined : await agentRequest({ type: 'status' }).catch(() => undefined)
   const keys = status?.ok ? (status.keys ?? []) : []
   const links = await listSshLinks()
+  const mac = process.platform === 'darwin'
+  const touchLinks = mac ? await listTouchIdLinks() : []
+  const touch = mac ? await touchIdStatus() : undefined
   p.note(
     [
       'ethnym agent',
@@ -185,16 +200,26 @@ async function unlockMenu(state: MenuState) {
       '',
       'ssh-agent links',
       ...(links.length ? links.map((l) => `  ${l.label} → ${l.key.comment || l.key.fingerprint}`) : ['  none']),
+      ...(mac
+        ? [
+            '',
+            'Touch ID links',
+            ...(touchLinks.length ? touchLinks.map((l) => `  ${l.label}${l.allowMacPassword ? ' (or the Mac password)' : ''}`) : ['  none']),
+            ...(touch?.reason ? [`  ${touch.reason}`] : []),
+          ]
+        : []),
     ].join('\n'),
-    'Unlocking for agents',
+    'Unlocking',
   )
   const wallet = state.stored
-  const action = await choose('Unlocking for agents', [
-    ...(wallet && !isPasskeyWallet(wallet) && process.platform !== 'win32'
-      ? [{ value: 'unlock', label: `Unlock ${walletLabel(wallet)} in the ethnym agent…` }]
-      : []),
+  const linkable = wallet && !isPasskeyWallet(wallet)
+  const touchLinked = wallet ? await hasTouchIdLink(wallet) : false
+  const action = await choose('Unlocking', [
+    ...(linkable && process.platform !== 'win32' ? [{ value: 'unlock', label: `Unlock ${walletLabel(wallet)} in the ethnym agent…` }] : []),
     ...(keys.length ? [{ value: 'lock', label: 'Lock everything' }] : []),
-    ...(wallet && !isPasskeyWallet(wallet) ? [{ value: 'link', label: `Link ${walletLabel(wallet)} to an SSH key…` }] : []),
+    ...(linkable && touch?.available ? [{ value: 'touchid', label: `${touchLinked ? 'Relink' : 'Link'} ${walletLabel(wallet)} to Touch ID…`, hint: 'a finger unlocks it' }] : []),
+    ...(wallet && touchLinked ? [{ value: 'untouch', label: `Remove ${walletLabel(wallet)}'s Touch ID link` }] : []),
+    ...(linkable ? [{ value: 'link', label: `Link ${walletLabel(wallet)} to an SSH key…` }] : []),
     ...(wallet && links.length ? [{ value: 'unlink', label: `Remove ${walletLabel(wallet)}'s SSH link` }] : []),
   ])
   if (action === 'lock') {
@@ -204,6 +229,15 @@ async function unlockMenu(state: MenuState) {
   if (!wallet) return
   if (action === 'unlink') {
     return p.log.success((await unlinkSshKey(wallet)) ? 'Removed the link. The password still works.' : 'It had no SSH link.')
+  }
+  if (action === 'untouch') {
+    return p.log.success((await unlinkTouchId(wallet)) ? 'Removed the Touch ID link. The password still works.' : 'It had no Touch ID link.')
+  }
+  if (action === 'touchid') {
+    const allowMacPassword = await yes("Also accept an Apple Watch or the Mac's password, for when Touch ID can't be reached (lid closed)?", false)
+    const password = await walletPassword(wallet, { always: true })
+    await run('Linking to Touch ID…', () => linkTouchId(wallet, password, { allowMacPassword }), (l) => `Linked ${l.label}: unlocking it now takes a finger`)
+    return
   }
   if (action === 'link') {
     const keysInAgent = await run('Asking your ssh-agent for its keys…', () => listSshIdentities(), (k) => `${k.length} keys`)

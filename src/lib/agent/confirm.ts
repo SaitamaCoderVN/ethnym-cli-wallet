@@ -1,5 +1,6 @@
 import { WalletError } from '../errors'
 import { type ConfirmPrefs, confirmPrefs } from '../settings-store'
+import { touchIdApprove } from '../touchid'
 
 /** How long a confirmation dialog waits for an answer. */
 export const CONFIRM_TIMEOUT_SECONDS = 120
@@ -11,14 +12,28 @@ export type ConfirmAnswer = 'sign' | 'deny' | 'timeout'
  * Asks the person at the desktop to approve a signature, in a system dialog an
  * AI agent can't click. The style and the default button come from
  * `ethnym settings confirm`. Throws CONFIRM_UNAVAILABLE when no dialog can be
- * shown (no desktop session, no dialog program).
+ * shown (no desktop session, no dialog program), or TOUCHID_UNAVAILABLE.
  */
 export async function confirmOnDesktop(title: string, lines: string[], prefs?: ConfirmPrefs): Promise<ConfirmAnswer> {
   const text = lines.join('\n')
   const use = prefs ?? (await confirmPrefs())
+  if (process.platform === 'darwin' && use.style === 'touchid') return confirmWithTouchId(lines)
   if (process.platform === 'darwin') return macDialog(macScript(title, text, use))
   if (process.platform === 'linux') return linuxDialog(title, text, use)
   throw new WalletError('CONFIRM_UNAVAILABLE', `Confirmation dialogs aren't supported on ${process.platform}`)
+}
+
+/**
+ * The Touch ID prompt reads "ethnym is trying to <reason>.", and the details
+ * follow on their own lines. Cancel denies; there's no button for enter.
+ */
+export function touchIdReason(lines: string[]): string {
+  return ['sign this transaction', '', ...lines.map((line) => line.trim())].join('\n')
+}
+
+export async function confirmWithTouchId(lines: string[]): Promise<ConfirmAnswer> {
+  const answer = await touchIdApprove(touchIdReason(lines), { timeoutMs: CONFIRM_TIMEOUT_SECONDS * 1000 })
+  return answer === 'approved' ? 'sign' : answer === 'cancelled' ? 'deny' : 'timeout'
 }
 
 /** An AppleScript string literal. */

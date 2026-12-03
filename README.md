@@ -33,7 +33,7 @@ Chains: `ethereum`, `arbitrum`, `base`, `sepolia`, `arbitrum-sepolia`, `base-sep
 | Address book | Contacts: search, add (ENS resolved), delete |
 | Activity | Outgoing, with explorer links · Incoming (coming soon, as on the web) |
 | Backup | Keystore tool · Local device backup and restore · Cloud sync (coming soon, as on the web) |
-| Settings | Network and offline mode · RPCs per chain · Unlocking for agents (ethnym agent, SSH links) |
+| Settings | Network and offline mode · RPCs per chain · Unlocking (ethnym agent, SSH links, Touch ID) |
 
 Hidden and Shamir wallets open for the session only: nothing about them is saved, and closing the UI forgets them.
 
@@ -94,15 +94,19 @@ ethnym backup restore ethnym-cli-backup-….json   # merges; reads web wallet ba
 ethnym address                                   # full address, with a QR code at a terminal
 ```
 
-### Unlocking for agents
+### Unlocking
 
-An agent can't type a password. Three ways to let it sign, from safest:
+An agent can't type a password, and you may not want to. The ways to unlock without typing it, from safest:
 
 ```sh
 ethnym unlock --for 8h --confirm    # like ssh-add -t -c: the ethnym agent holds the key in memory,
                                     # and each signature needs a click in a desktop dialog
+ethnym settings confirm --style touchid   # macOS: approve each signature with Touch ID instead
 ethnym agent status                 # what's unlocked, until when
 ethnym lock --all                   # forget everything; the agent then exits
+
+ethnym touchid link                 # macOS: a finger unlocks the wallet (Secure Enclave)
+ethnym touchid status               # whether this Mac can
 
 ethnym ssh link                     # unlock with a key in your ssh-agent (Ed25519 or RSA)
 ethnym ssh keys                     # which keys can
@@ -110,7 +114,11 @@ ethnym ssh keys                     # which keys can
 ETHNYM_PASSWORD=… ethnym …          # or --password-file: for headless use
 ```
 
+When a command needs a password it tries, in order: `--password-file`, `ETHNYM_PASSWORD`, an ssh-agent link, a Touch ID link, then a prompt (only at a terminal).
+
 - **The ethnym agent** holds only the unlocked account's key, behind a socket in a folder only you can open. The confirm dialog describes the transaction from its own bytes (recipient, amount, network, fee), so a caller can't show one thing and have another signed. Not available on Windows yet.
+- **A Touch ID link** (macOS) makes a key in the Mac's Secure Enclave that only works after Touch ID, and stores the wallet's password encrypted to it (ECDH with a throwaway key whose private half is dropped). Unlocking asks the Secure Enclave for the same result, which takes a finger. The key can't leave the Secure Enclave, so a copy of `~/.ethnym` is useless elsewhere, and nothing running as you can skip the finger. Adding or removing a fingerprint retires the link; link again. `--allow-mac-password` also accepts an Apple Watch or the login password, for when Touch ID can't be reached (lid closed). Cancelling falls back to typing the password at a terminal; agents get `TOUCHID_CANCELLED`.
+- **Touch ID approvals** (`ethnym settings confirm --style touchid`) replace the agent's dialog with a Touch ID prompt that names the transaction, full addresses included. A finger, an Apple Watch or the Mac's password approves; enter can't, and neither can a program clicking buttons.
 - **An ssh-agent link** works with any agent that sets `SSH_AUTH_SOCK` (OpenSSH, 1Password, Bitwarden, KeePassXC, gpg-agent) and, on Windows, the built-in OpenSSH agent's pipe. It stores the password encrypted with a key derived from your SSH key's signature over a random salt kept on this device. A server you `ssh -A` into can ask your agent to sign, but without the salt it can't open the password. ECDSA and security-key (sk-) keys can't be used: their signatures change every time.
 
 ### For agents
@@ -137,6 +145,7 @@ bun test
 bun run typecheck
 bun run build                        # dist/ethnym for this machine
 bun run build:all                    # every release target + dist/SHA256SUMS
+bun run build:native                 # macOS: the Touch ID library, for running from source
 ```
 
 ### Layout
@@ -150,7 +159,9 @@ src/
   types/           wallet record types, shared with the web wallet
   menu/            menu mode (@clack/prompts): one question at a time
   tui/             Ink app: App.tsx (shell and keys), state.tsx, pages.ts, panels/, components/ (Form, ScrollList…)
-scripts/build.ts   compiles the standalone executables
+native/macos/      touchid.swift: Secure Enclave and Touch ID, as C functions for bun:ffi
+scripts/build.ts   compiles the standalone executables (and, on macOS, embeds the Touch ID library)
+scripts/build-native.ts   compiles native/macos/touchid.swift into a universal dylib
 test/              bun test; RPC calls go to a local mock, never the network
 ```
 

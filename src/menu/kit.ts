@@ -3,7 +3,8 @@ import { walletLabel } from '@/lib/wallet-meta'
 import type { Wallet } from '@/types/wallet'
 import { withProgress } from '../lib/progress'
 import { qrForTerminal } from '../lib/qr-text'
-import { errorText, knownPassword } from '../tui/util'
+import { hasTouchIdLink, passwordFromTouchId } from '../lib/touchid-link'
+import { errorText, isTouchIdFailure, knownPassword } from '../tui/util'
 
 // The building blocks of menu mode: prompts that go back on esc, a spinner
 // that shows the lib's progress messages, and secrets shown on the alternate
@@ -63,13 +64,31 @@ export async function newPassword(what: string): Promise<string> {
   }
 }
 
-/** A wallet's password, unless it's known (ETHNYM_PASSWORD or a linked SSH key). */
+/**
+ * A wallet's password: known (ETHNYM_PASSWORD or a linked SSH key), from
+ * Touch ID when the wallet is linked, or typed. Touch ID failing falls back to
+ * typing. With `always`, it's typed, to confirm something sensitive.
+ */
 export async function walletPassword(wallet: Wallet, { always = false } = {}): Promise<string> {
   if (!always) {
     const known = await knownPassword(wallet)
     if (known !== undefined) return known
+    if (await hasTouchIdLink(wallet)) {
+      try {
+        const viaTouchId = await run(`Waiting for Touch ID to unlock ${walletLabel(wallet)}…`, () => passwordFromTouchId(wallet), () => 'Unlocked with Touch ID')
+        if (viaTouchId !== undefined) return viaTouchId
+      } catch (error) {
+        // The spinner said why. Type it instead.
+        if (!touchIdFailed(error)) throw error
+      }
+    }
   }
   return askSecret(`Password for ${walletLabel(wallet)}`)
+}
+
+/** A run() that failed because Touch ID didn't give the password. */
+export function touchIdFailed(error: unknown): boolean {
+  return error instanceof Shown && isTouchIdFailure(error.original)
 }
 
 /**

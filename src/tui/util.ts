@@ -1,6 +1,8 @@
 import type { Wallet } from '@/types/wallet'
+import { WalletError } from '../lib/errors'
 import { withProgress } from '../lib/progress'
 import { passwordFromSshAgent } from '../lib/ssh-link'
+import { passwordFromTouchId } from '../lib/touchid-link'
 
 /**
  * Shows `first` right away, then the lib's progress messages as they come,
@@ -14,10 +16,28 @@ export function track<T>(setBusy: (message: string) => void, first: string, fn: 
 /** Lets the screen show a message before synchronous work (key derivation) blocks it. */
 export const paint = () => new Promise((resolve) => setTimeout(resolve, 30))
 
-/** A wallet's password when no one needs to type it: ETHNYM_PASSWORD, or its linked SSH key. */
+/** A wallet's password when no one needs to type it: ETHNYM_PASSWORD, or its linked SSH key. Never asks Touch ID. */
 export async function knownPassword(wallet: Wallet): Promise<string | undefined> {
   if (process.env.ETHNYM_PASSWORD) return process.env.ETHNYM_PASSWORD
   return passwordFromSshAgent(wallet).catch(() => undefined)
+}
+
+/** Added to a password field's label when leaving it blank asks Touch ID. */
+export const BLANK_FOR_TOUCH_ID = ' (blank: Touch ID)'
+
+/** What a password form submitted: the typed password, the known one, or Touch ID's when the field was left blank. */
+export async function passwordFor(wallet: Wallet, typed: string | undefined, known: string | undefined): Promise<string> {
+  if (typed) return typed
+  if (known !== undefined) return known
+  const viaTouchId = await passwordFromTouchId(wallet)
+  if (viaTouchId === undefined) throw new WalletError('PASSWORD_REQUIRED', 'Type the password')
+  return viaTouchId
+}
+
+/** Touch ID didn't give the password (cancelled, timed out, unavailable, broken link): ask for it instead. */
+export function isTouchIdFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown })?.code
+  return typeof code === 'string' && code.startsWith('TOUCHID_')
 }
 
 /** An error as one line for a status message. */

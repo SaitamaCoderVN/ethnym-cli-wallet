@@ -34,11 +34,12 @@ import {
   migrateWallets,
   withWalletErrors,
 } from '../../lib/wallets'
+import { hasTouchIdLink } from '../../lib/touchid-link'
 import { Form, type FormValues } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
-import { errorText, knownPassword, type Status, toneColor, track } from '../util'
+import { BLANK_FOR_TOUCH_ID, errorText, knownPassword, passwordFor, type Status, toneColor, track } from '../util'
 import { ShamirCreate, ShamirOpen } from './Shamir'
 
 type Mode =
@@ -307,19 +308,30 @@ function WithPassword({
   onCancel: () => void
 }) {
   const [known, setKnown] = useState<string | undefined | null>(null)
+  const [touchId, setTouchId] = useState(false)
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
   useEffect(() => {
     knownPassword(wallet).then((p) => setKnown(alwaysAsk ? undefined : p))
+    if (!alwaysAsk) hasTouchIdLink(wallet).then(setTouchId)
   }, [wallet, alwaysAsk])
   if (known === null) return <Text dimColor>…</Text>
   const asks = needsPassword(wallet) && known === undefined
-  const fields = [...(asks ? [{ key: 'password', label: `Password for ${walletLabel(wallet)}`, kind: 'secret' as const }] : []), ...extra]
+  const fields = [
+    ...(asks
+      ? [{ key: 'password', label: `Password for ${walletLabel(wallet)}${touchId ? BLANK_FOR_TOUCH_ID : ''}`, kind: 'secret' as const, optional: touchId }]
+      : []),
+    ...extra,
+  ]
 
   const submit = async (values: FormValues) => {
     setError(undefined)
     try {
-      onDone(await track(setBusy, working, () => run(values.password ?? known ?? '', values)))
+      onDone(
+        await track(setBusy, working, async () =>
+          run(asks ? await passwordFor(wallet, values.password, undefined) : (known ?? ''), values),
+        ),
+      )
     } catch (e) {
       setError(errorText(e))
       setBusy(undefined)

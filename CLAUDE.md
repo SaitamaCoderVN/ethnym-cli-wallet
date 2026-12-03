@@ -27,11 +27,13 @@ Use Bun only. Never run Node, npm or npx.
 - **Never prompt when stdout isn't a TTY.** Agents would hang. Fail with a coded error and a `hint` instead.
 - **Say what is happening.** Anything that waits (network, key derivation, mining) calls `report()` (`src/lib/progress.ts`) with a message ending in "…"; call `reportBeforeBlocking()` before synchronous key derivation so the message shows first. The CLI shows reports as a stderr spinner, the app and the menus as loaders.
 - **Three modes, one lib.** `src/tui/` (the app), `src/menu/` (the menus) and `src/commands/` (the CLI) all call `src/lib/`; a feature reaches all three.
+- **Touch ID is native code.** `native/macos/touchid.swift` exports C functions that `src/lib/touchid-native.ts` loads with `bun:ffi`. Prompts run as polled jobs so the event loop never blocks; keep it that way. Tests use a stand-in Secure Enclave (`setTouchIdBackend`) and must never show a real prompt. Result codes live in both the Swift file and `src/lib/touchid.ts`.
 - **Verify in a real binary.** Check UI and packaging changes with `bun run build`, not just `bun test`. Several problems (Ink devtools, macOS signatures) only show up in the compiled binary.
 
 ## Release build gotchas (scripts/build.ts)
 
-- **Build releases on macOS.** Cross-compiled macOS binaries carry an invalid Bun signature, and the script re-signs them, ad-hoc for now.
+- **Build releases on macOS.** Cross-compiled macOS binaries carry an invalid Bun signature, and the script re-signs them, ad-hoc for now. macOS builds also compile the Touch ID library with swiftc and embed it (a plugin swaps `src/lib/touchid-library.ts`); other targets get none.
+- **Signing the Touch ID library.** It's ad-hoc signed like the binary. Once the binary is signed with Developer ID and the hardened runtime, library validation requires the dylib to carry the same Team ID: sign both with the same identity, rather than adding `disable-library-validation`.
 - **`.map` files.** Sourcemaps are embedded. The duplicate `.map` files Bun writes next to the binaries are deleted.
 - **Don't re-enable** dotenv/bunfig autoload, incur's `update`, or Ink's devtools import.
 - **Supply chain.** The user's global bunfig has `minimumReleaseAge` = 3 days, so `bun add` may pick an older version than npm's latest. That's intended.

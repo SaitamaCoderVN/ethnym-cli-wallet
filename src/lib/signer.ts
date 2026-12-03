@@ -7,7 +7,9 @@ import { agentRequest, unwrap } from './agent/client'
 import { WalletError } from './errors'
 import { type PasswordSource, readPassword } from './password'
 import { report, reportBeforeBlocking } from './progress'
+import { confirmPrefs } from './settings-store'
 import { passwordFromSshAgent } from './ssh-link'
+import { hasTouchIdLink } from './touchid-link'
 import { withWalletErrors } from './wallets'
 
 export type SignerOptions = PasswordSource & {
@@ -26,7 +28,7 @@ const AGENT_SIGN_TIMEOUT_MS = 150_000
  * An account that signs for a wallet. If the ethnym agent holds it (`ethnym
  * unlock`), the agent signs and the key never enters this process. Otherwise
  * the wallet is opened with its password: --password-file, ETHNYM_PASSWORD, a
- * linked SSH key, or a prompt at a terminal.
+ * linked SSH key, Touch ID, or a prompt at a terminal.
  */
 export async function walletSigner(wallet: Wallet, options: SignerOptions = {}): Promise<LocalAccount & { via: 'agent' | 'password' }> {
   const status = await agentRequest({ type: 'status' }).catch(() => undefined)
@@ -52,7 +54,13 @@ function agentAccount(address: Address, hint: SignerOptions['hint'], confirm: bo
     signMessage: unsupported,
     signTypedData: unsupported,
     async signTransaction(transaction) {
-      report(confirm ? 'Waiting for you to approve it in the desktop dialog…' : 'Signing with the ethnym agent…')
+      report(
+        !confirm
+          ? 'Signing with the ethnym agent…'
+          : (await confirmPrefs()).style === 'touchid'
+            ? 'Waiting for you to approve it with Touch ID…'
+            : 'Waiting for you to approve it in the desktop dialog…',
+      )
       const response = await agentRequest(
         { type: 'sign-transaction', address, transaction: serializeTransaction(transaction as TransactionSerializable), hint },
         { timeoutMs: AGENT_SIGN_TIMEOUT_MS },
@@ -64,14 +72,15 @@ function agentAccount(address: Address, hint: SignerOptions['hint'], confirm: bo
 
 /**
  * Whether a wallet can sign without anyone typing its password: it's held by
- * the ethnym agent, ETHNYM_PASSWORD is set, its SSH key is loaded, or it's a
- * session wallet whose secret is in memory. The UI asks for a password only
- * when this is false.
+ * the ethnym agent, ETHNYM_PASSWORD is set, its SSH key is loaded, it has a
+ * Touch ID link, or it's a session wallet whose secret is in memory. The UI
+ * asks for a password only when this is false.
  */
 export async function signsWithoutPassword(wallet: Wallet): Promise<boolean> {
   if (!needsPassword(wallet)) return !isPasskeyWallet(wallet)
   const status = await agentRequest({ type: 'status' }).catch(() => undefined)
   if (status?.ok && status.keys?.some((k) => k.address.toLowerCase() === wallet.address.toLowerCase())) return true
   if (process.env.ETHNYM_PASSWORD) return true
-  return (await passwordFromSshAgent(wallet).catch(() => undefined)) !== undefined
+  if ((await passwordFromSshAgent(wallet).catch(() => undefined)) !== undefined) return true
+  return hasTouchIdLink(wallet)
 }

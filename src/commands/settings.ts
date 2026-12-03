@@ -4,6 +4,7 @@ import { chainList, chainNames, chains, defaultRpcUrl } from '../lib/chains'
 import {
   activeRpcFor,
   addRpc,
+  CONFIRM_STYLES,
   confirmPrefs,
   setConfirmPrefs,
   defaultChain,
@@ -69,13 +70,16 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
 
   settings.command('confirm', {
     description:
-      'How the ethnym agent asks before signing (unlock --confirm): which button enter presses, and the dialog style. --preview shows it without signing anything',
+      'How the ethnym agent asks before signing (unlock --confirm): which button enter presses, and the style, including Touch ID on macOS. --preview shows it without signing anything',
     options: z.object({
       default: z.enum(['deny', 'sign']).optional().describe('The button enter presses. deny (the default) means a stray keypress never approves a payment'),
-      style: z.enum(['dialog', 'alert']).optional().describe('macOS: dialog (compact) or alert (bigger, red critical badge)'),
+      style: z
+        .enum(CONFIRM_STYLES)
+        .optional()
+        .describe("macOS: dialog (compact), alert (bigger, red critical badge), or touchid (a finger, an Apple Watch or the Mac's password approves)"),
       preview: z.boolean().optional().describe('Show the dialog now with a made-up transaction'),
     }),
-    output: z.object({ default: z.enum(['deny', 'sign']), style: z.enum(['dialog', 'alert']), preview: z.string().nullable() }),
+    output: z.object({ default: z.enum(['deny', 'sign']), style: z.enum(CONFIRM_STYLES), preview: z.string().nullable() }),
     run: async ({ options }) => {
       const prefs =
         options.default || options.style

@@ -42,7 +42,7 @@ export type SshLinkSummary = Pick<SshLink, 'label' | 'address' | 'createdAt'> & 
 export function keystoreId(wallet: Wallet): string {
   const ciphertext = (wallet as Partial<WalletKeystore>).crypto?.ciphertext
   if (!ciphertext || isPasskeyWallet(wallet) || isShamirWallet(wallet)) {
-    throw new WalletError('INVALID_INPUT', `${walletLabel(wallet)} has no password to unlock with an SSH key`)
+    throw new WalletError('INVALID_INPUT', `${walletLabel(wallet)} has no password to link`)
   }
   return createHash('sha256').update(ciphertext).digest('hex')
 }

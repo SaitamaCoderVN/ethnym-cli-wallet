@@ -9,6 +9,8 @@ import { readPassword } from '../lib/password'
 import { report } from '../lib/progress'
 import { listSshLinks, linkSshKey, pickSshKey, unlinkSshKey } from '../lib/ssh-link'
 import { listSshIdentities } from '../lib/ssh-agent'
+import { touchIdStatus } from '../lib/touchid'
+import { linkTouchId, listTouchIdLinks, unlinkTouchId } from '../lib/touchid-link'
 import { resolveWallet } from '../lib/wallets'
 import { passwordFileOption, walletArg } from './shared'
 
@@ -166,5 +168,74 @@ export function registerUnlockCommands(cli: Cli.Cli<any, any, any>) {
     run: async () => ({ links: await listSshLinks() }),
   })
 
-  cli.command(agent).command(ssh)
+  const touchid = Cli.create('touchid', {
+    description:
+      "Unlock wallets with Touch ID (macOS): link once with the password, then a finger unlocks. The key stays in this Mac's Secure Enclave",
+  })
+
+  touchid.command('status', {
+    description: 'Whether this Mac can use Touch ID with ethnym, and which wallets are linked',
+    mcp: readOnly,
+    output: z.object({
+      available: z.boolean().describe('A Touch ID link can be made here'),
+      secureEnclave: z.boolean(),
+      touchId: z.enum(['ready', 'not-enrolled', 'locked', 'unavailable', 'none']),
+      reason: z.string().nullable().describe("Why Touch ID can't be used, when it can't"),
+      links: z.number(),
+    }),
+    run: async () => {
+      const status = await touchIdStatus()
+      return {
+        available: status.available,
+        secureEnclave: status.secureEnclave,
+        touchId: status.touchId,
+        reason: status.reason ?? null,
+        links: (await listTouchIdLinks()).length,
+      }
+    },
+  })
+
+  const touchIdLinkSchema = z.object({
+    label: z.string(),
+    address: z.string(),
+    allowMacPassword: z.boolean().describe("An Apple Watch or the Mac's login password can stand in for Touch ID"),
+    createdAt: z.string(),
+  })
+
+  touchid.command('link', {
+    description:
+      "Link a wallet to Touch ID: asks for its password, then a finger once to check. Applies to all of the wallet's accounts. Stays on this Mac",
+    args: z.object({ wallet: walletArg }),
+    options: z.object({
+      allowMacPassword: z
+        .boolean()
+        .optional()
+        .describe("Also accept an Apple Watch or the Mac's login password, for when Touch ID can't be reached (lid closed). Off by default"),
+      passwordFile: passwordFileOption,
+    }),
+    output: touchIdLinkSchema,
+    examples: [{ args: { wallet: 'Main' }, description: 'Link Main: unlocking it then takes a finger' }],
+    run: async ({ args, options }) => {
+      const { wallet } = await resolveWallet(args.wallet)
+      // Ask for the password itself, not through an existing link.
+      const password = await readPassword(options, walletLabel(wallet))
+      return linkTouchId(wallet, password, { allowMacPassword: options.allowMacPassword ?? false })
+    },
+  })
+
+  touchid.command('unlink', {
+    description: "Remove a wallet's Touch ID link. Its password still works",
+    args: z.object({ wallet: walletArg }),
+    output: z.object({ unlinked: z.boolean() }),
+    run: async ({ args }) => ({ unlinked: await unlinkTouchId((await resolveWallet(args.wallet)).wallet) }),
+  })
+
+  touchid.command('links', {
+    description: 'List wallets linked to Touch ID',
+    mcp: readOnly,
+    output: z.object({ links: z.array(touchIdLinkSchema) }),
+    run: async () => ({ links: await listTouchIdLinks() }),
+  })
+
+  cli.command(agent).command(ssh).command(touchid)
 }

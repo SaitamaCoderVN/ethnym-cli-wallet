@@ -34,6 +34,11 @@ export type WalletErrorCode =
   | 'SSH_AGENT_UNAVAILABLE'
   | 'SSH_KEY_NOT_FOUND'
   | 'SSH_KEY_UNSUPPORTED'
+  // Touch ID (macOS)
+  | 'TOUCHID_UNAVAILABLE'
+  | 'TOUCHID_CANCELLED'
+  | 'TOUCHID_TIMEOUT'
+  | 'TOUCHID_LINK_BROKEN'
 
 /**
  * An expected failure with a stable code that agents can branch on.

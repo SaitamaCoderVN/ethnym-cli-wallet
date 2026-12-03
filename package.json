@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test": "bun test",
     "build": "bun scripts/build.ts",
-    "build:all": "bun scripts/build.ts --all"
+    "build:all": "bun scripts/build.ts --all",
+    "build:native": "bun scripts/build-native.ts"
   },
   "dependencies": {
     "@clack/prompts": "1.9.0",

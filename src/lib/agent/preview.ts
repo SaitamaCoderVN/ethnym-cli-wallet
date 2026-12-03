@@ -15,7 +15,7 @@ export function previewConfirmDialog(): Promise<ConfirmAnswer> {
 }
 
 export const ANSWER_TEXT: Record<ConfirmAnswer, string> = {
-  sign: 'You clicked Sign.',
-  deny: 'You clicked Deny (or pressed esc).',
+  sign: 'Approved: you clicked Sign, or used Touch ID.',
+  deny: 'Refused: you clicked Deny or Cancel (or pressed esc).',
   timeout: 'Nobody answered within 2 minutes.',
 }

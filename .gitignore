@@ -3,3 +3,4 @@ dist/
 *.bun-build
 .env*
 .DS_Store
+native/macos/build/

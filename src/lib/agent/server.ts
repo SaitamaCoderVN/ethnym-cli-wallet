@@ -92,7 +92,7 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
             const e = error as WalletError
             return { ok: false, code: e.code ?? 'CONFIRM_UNAVAILABLE', message: e.message }
           }
-          if (answer === 'deny') return { ok: false, code: 'CONFIRM_DENIED', message: 'Deny was clicked in the desktop dialog' }
+          if (answer === 'deny') return { ok: false, code: 'CONFIRM_DENIED', message: 'Refused at the desktop: Deny or Cancel was clicked' }
           if (answer === 'timeout') {
             return { ok: false, code: 'CONFIRM_TIMEOUT', message: `Nobody answered the desktop dialog within ${CONFIRM_TIMEOUT_SECONDS / 60} minutes` }
           }

@@ -24,6 +24,9 @@ jobs:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      # So the Touch ID library's test runs against the real dylib.
+      - if: runner.os == 'macOS'
+        run: bun run build:native
       - run: bun test
       - run: bun run build
       - name: Smoke test the binary
