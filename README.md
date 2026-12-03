@@ -117,6 +117,7 @@ ETHNYM_PASSWORD=… ethnym …          # or --password-file: for headless use
 When a command needs a password it tries, in order: `--password-file`, `ETHNYM_PASSWORD`, an ssh-agent link, a Touch ID link, then a prompt (only at a terminal).
 
 - **The ethnym agent** holds only the unlocked account's key, behind a socket in a folder only you can open. The confirm dialog describes the transaction from its own bytes (recipient, amount, network, fee), so a caller can't show one thing and have another signed. Not available on Windows yet.
+- **Touch ID** runs in `ETHnym.app`, a 240 KB helper that ethnym writes to `~/.ethnym` on first use, so the prompt reads "ETHnym is trying to…" with the logo.
 - **A Touch ID link** (macOS) makes a key in the Mac's Secure Enclave that only works after Touch ID, and stores the wallet's password encrypted to it (ECDH with a throwaway key whose private half is dropped). Unlocking asks the Secure Enclave for the same result, which takes a finger. The key can't leave the Secure Enclave, so a copy of `~/.ethnym` is useless elsewhere, and nothing running as you can skip the finger. Adding or removing a fingerprint retires the link; link again. `--allow-mac-password` also accepts an Apple Watch or the login password, for when Touch ID can't be reached (lid closed). Cancelling falls back to typing the password at a terminal; agents get `TOUCHID_CANCELLED`.
 - **Touch ID approvals** (`ethnym settings confirm --style touchid`) replace the agent's dialog with a Touch ID prompt that names the transaction, full addresses included. A finger, an Apple Watch or the Mac's password approves; enter can't, and neither can a program clicking buttons.
 - **An ssh-agent link** works with any agent that sets `SSH_AUTH_SOCK` (OpenSSH, 1Password, Bitwarden, KeePassXC, gpg-agent) and, on Windows, the built-in OpenSSH agent's pipe. It stores the password encrypted with a key derived from your SSH key's signature over a random salt kept on this device. A server you `ssh -A` into can ask your agent to sign, but without the salt it can't open the password. ECDSA and security-key (sk-) keys can't be used: their signatures change every time.
@@ -145,7 +146,7 @@ bun test
 bun run typecheck
 bun run build                        # dist/ethnym for this machine
 bun run build:all                    # every release target + dist/SHA256SUMS
-bun run build:native                 # macOS: the Touch ID library, for running from source
+bun run build:native                 # macOS: ETHnym.app, the Touch ID helper, for running from source
 ```
 
 ### Layout
@@ -159,9 +160,9 @@ src/
   types/           wallet record types, shared with the web wallet
   menu/            menu mode (@clack/prompts): one question at a time
   tui/             Ink app: App.tsx (shell and keys), state.tsx, pages.ts, panels/, components/ (Form, ScrollList…)
-native/macos/      touchid.swift: Secure Enclave and Touch ID, as C functions for bun:ffi
-scripts/build.ts   compiles the standalone executables (and, on macOS, embeds the Touch ID library)
-scripts/build-native.ts   compiles native/macos/touchid.swift into a universal dylib
+native/macos/      touchid.swift (Secure Enclave and Touch ID) and the icon for ETHnym.app, the Touch ID helper
+scripts/build.ts   compiles the standalone executables (and, on macOS, embeds ETHnym.app)
+scripts/build-native.ts   builds ETHnym.app: a universal executable, the icon, Info.plist, signed
 test/              bun test; RPC calls go to a local mock, never the network
 ```
 

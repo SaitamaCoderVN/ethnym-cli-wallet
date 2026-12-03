@@ -18,7 +18,7 @@ const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex')
 /**
  * A stand-in Secure Enclave with real P-256 key agreement. The test decides
  * what the person at the Mac does: a result code, or 'never' to leave the
- * prompt open until it's cancelled.
+ * prompt open until it's closed.
  */
 class FakeEnclave implements TouchIdBackend {
   bits = 1 | 2 | 4 | 8
@@ -26,10 +26,8 @@ class FakeEnclave implements TouchIdBackend {
   reasons: string[] = []
   cancelled = 0
   private keys = new Map<string, CryptoKey>()
-  private jobs = new Map<number, { result: number; output?: Uint8Array }>()
-  private next = 1
 
-  capabilities() {
+  async capabilities() {
     return this.bits
   }
   async createKey() {
@@ -38,49 +36,30 @@ class FakeEnclave implements TouchIdBackend {
     this.keys.set(hex(handle), pair.privateKey)
     return { code: R.OK, handle, publicKey: new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)) }
   }
-  startAgree(handle: Uint8Array, peer: Uint8Array, _allowPassword: boolean, reason: string) {
+  async agree({ handle, peer, reason }: { handle: Uint8Array; peer: Uint8Array; reason: string }, signal: AbortSignal) {
     const key = this.keys.get(hex(handle))
-    if (!key) return R.KEY_INVALID
-    const id = this.start(reason)
-    const job = this.jobs.get(id)!
-    if (this.answer === 'never') return id
-    const answer = this.answer
-    void crypto.subtle
-      .importKey('raw', peer as Uint8Array<ArrayBuffer>, P256, false, [])
-      .then((pub) => crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, key, 256))
-      .then((bits) => {
-        job.output = new Uint8Array(bits)
-        job.result = answer
-      })
-    return id
+    if (!key) return { code: R.KEY_INVALID }
+    const code = await this.prompt(reason, signal)
+    if (code !== R.OK) return { code }
+    const pub = await crypto.subtle.importKey('raw', peer as Uint8Array<ArrayBuffer>, P256, false, [])
+    return { code, secret: new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, key, 256)) }
   }
-  startApprove(reason: string) {
-    const id = this.start(reason)
-    if (this.answer !== 'never') this.jobs.get(id)!.result = this.answer
-    return id
-  }
-  poll(id: number, out: Uint8Array) {
-    const job = this.jobs.get(id)
-    if (!job) return R.BAD_INPUT
-    if (job.result === R.PENDING) return R.PENDING
-    this.jobs.delete(id)
-    if (job.result === R.OK && job.output) out.set(job.output)
-    return job.result
-  }
-  cancel(id: number) {
-    const job = this.jobs.get(id)
-    this.cancelled++
-    if (job?.result === R.PENDING) job.result = R.TIMED_OUT
+  approve(reason: string, signal: AbortSignal) {
+    return this.prompt(reason, signal)
   }
   /** Fingerprints changed, or the link came from another Mac: the old handles stop working. */
   forgetKeys() {
     this.keys.clear()
   }
-  private start(reason: string) {
-    const id = this.next++
+  private prompt(reason: string, signal: AbortSignal): Promise<number> {
     this.reasons.push(reason)
-    this.jobs.set(id, { result: R.PENDING })
-    return id
+    if (this.answer !== 'never') return Promise.resolve(this.answer)
+    return new Promise((resolve) =>
+      signal.addEventListener('abort', () => {
+        this.cancelled++
+        resolve(R.TIMED_OUT)
+      }),
+    )
   }
 }
 
@@ -229,19 +208,21 @@ describe('Touch ID approvals in the ethnym agent', () => {
   })
 })
 
-// The real library, when it's built (macOS: `bun run build:native`, as CI does).
-// It only reads capabilities: nothing here shows a prompt or makes a key.
-const library = join(import.meta.dir, '../native/macos/build/libethnym_touchid.dylib')
-test.if(process.platform === 'darwin' && existsSync(library))('the native library loads and answers', async () => {
-  const { loadTouchIdLibrary } = await import('../src/lib/touchid-native')
-  const native = loadTouchIdLibrary()
-  expect(native).toBeDefined()
-  const bits = native!.capabilities()
+// The real helper, when it's built (macOS: `bun run build:native`, as CI does).
+// Nothing here shows a prompt: bad input is refused before any is shown.
+const app = join(import.meta.dir, '../native/macos/build/ETHnym.app')
+test.if(process.platform === 'darwin' && existsSync(app))('the helper app runs and answers', async () => {
+  const { touchIdHelper } = await import('../src/lib/touchid-helper')
+  const helper = touchIdHelper()
+  expect(helper).toBeDefined()
+  const bits = await helper!.capabilities()
   expect(bits).toBeGreaterThanOrEqual(0)
   expect(bits).toBeLessThan(64)
-  // An unknown job is bad input, not a crash.
-  expect(native!.poll(987654, new Uint8Array(32))).toBe(R.BAD_INPUT)
-  native!.cancel(987654)
-  // A handle that isn't a Secure Enclave key is refused before any prompt.
-  expect(native!.startAgree(new Uint8Array(64), new Uint8Array(65), false, 'x')).toBeLessThan(0)
+  const signal = new AbortController().signal
+  // Not a Secure Enclave key, and not a P-256 point.
+  expect((await helper!.agree({ handle: new Uint8Array(64), peer: new Uint8Array(65), allowPassword: false, reason: 'x' }, signal)).code).toBe(R.BAD_INPUT)
+  // The bundle says ETHnym, which is what macOS puts on the prompt.
+  const plist = readFileSync(join(app, 'Contents/Info.plist'), 'utf8')
+  expect(plist).toContain('<key>CFBundleName</key><string>ETHnym</string>')
+  expect(existsSync(join(app, 'Contents/Resources/AppIcon.icns'))).toBe(true)
 })

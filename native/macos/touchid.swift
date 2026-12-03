@@ -1,14 +1,19 @@
-// Touch ID for ethnym, as plain C functions for bun:ffi (src/lib/touchid-native.ts).
+// ETHnym's Touch ID helper: the executable inside ETHnym.app, which
+// src/lib/touchid-helper.ts runs once per operation. macOS names the app that
+// asks for Touch ID after the asking process's bundle, so living in ETHnym.app
+// is what puts "ETHnym" and its logo on the prompt.
 //
-// It does two things:
-// - Key agreement (ECDH) with a Secure Enclave key that only works after
-//   Touch ID. That's how a Touch ID link decrypts a wallet's password: the key
-//   never leaves the Secure Enclave, which won't use it without a finger (or,
-//   if the link allows it, the Mac's login password).
-// - An approval prompt for the ethnym agent, with the transaction as its text.
+//   ethnym-touchid capabilities            what this Mac can do
+//   ethnym-touchid create-key              a new Secure Enclave key (asks nothing)
+//   ethnym-touchid agree                   ECDH with a Secure Enclave key, after Touch ID
+//   ethnym-touchid approve                 a yes/no prompt for the ethnym agent
 //
-// Both wait for a person, so they run as jobs: *_start returns a job id at
-// once, and JavaScript polls ethnym_touchid_poll, so its event loop never blocks.
+// Input is one JSON object on stdin, the reply one JSON object on stdout, with
+// binary values in base64. SIGTERM closes an open prompt (TIMED_OUT).
+//
+// A Touch ID link decrypts a wallet's password with the agree result: the key
+// never leaves the Secure Enclave, which won't use it without a finger (or, if
+// the link allows it, the Mac's login password).
 //
 // Build with `bun run build:native` (scripts/build-native.ts).
 
@@ -18,64 +23,51 @@ import LocalAuthentication
 import Security
 
 // Result codes. Keep them in sync with src/lib/touchid.ts.
-let PENDING: Int32 = 0
-let OK: Int32 = 1
-let FAILED: Int32 = -1
-let CANCELLED: Int32 = -2
-let TIMED_OUT: Int32 = -3
-let UNAVAILABLE: Int32 = -4
-let LOCKED_OUT: Int32 = -5
-let NOT_INTERACTIVE: Int32 = -6
-let KEY_INVALID: Int32 = -7
-let BAD_INPUT: Int32 = -8
-let OTHER: Int32 = -9
+let OK = 1
+let FAILED = -1
+let CANCELLED = -2
+let TIMED_OUT = -3
+let UNAVAILABLE = -4
+let LOCKED_OUT = -5
+let NOT_INTERACTIVE = -6
+let KEY_INVALID = -7
+let BAD_INPUT = -8
+let OTHER = -9
 
-final class Job: @unchecked Sendable {
-  let context = LAContext()
-  var result = PENDING
-  var output = Data()
+func reply(_ object: [String: Any]) -> Never {
+  var data = (try? JSONSerialization.data(withJSONObject: object)) ?? Data("{\"code\":-9}".utf8)
+  data.append(0x0A)
+  FileHandle.standardOutput.write(data)
+  exit(0)
 }
 
-let lock = NSLock()
-nonisolated(unsafe) var jobs: [Int32: Job] = [:]
-nonisolated(unsafe) var nextJob: Int32 = 1
-
-func newJob() -> (Int32, Job) {
-  lock.lock()
-  defer { lock.unlock() }
-  let id = nextJob
-  nextJob = nextJob == Int32.max ? 1 : nextJob + 1
-  let job = Job()
-  jobs[id] = job
-  return (id, job)
+func input() -> [String: Any] {
+  let data = FileHandle.standardInput.readDataToEndOfFile()
+  return ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any]) ?? [:]
 }
 
-func finish(_ job: Job, _ result: Int32, _ output: Data = Data()) {
-  lock.lock()
-  defer { lock.unlock() }
-  job.output = output
-  job.result = result
+func bytes(_ value: Any?) -> Data? {
+  (value as? String).flatMap { Data(base64Encoded: $0) }
 }
 
 /// Touch ID only (and only the fingerprints enrolled now), or Touch ID, an
 /// Apple Watch or the Mac's login password.
-func accessControl(_ allowPassword: Int32) -> SecAccessControl? {
-  let flags: SecAccessControlCreateFlags =
-    allowPassword != 0 ? [.privateKeyUsage, .userPresence] : [.privateKeyUsage, .biometryCurrentSet]
+func accessControl(_ allowPassword: Bool) -> SecAccessControl? {
+  let flags: SecAccessControlCreateFlags = allowPassword ? [.privateKeyUsage, .userPresence] : [.privateKeyUsage, .biometryCurrentSet]
   return SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, flags, nil)
 }
 
 /// LocalAuthentication's error codes, as raw values: some cases need a newer
-/// macOS than the one this library targets.
-func code(for error: Error?) -> Int32 {
+/// macOS than the one this helper targets.
+func code(for error: Error?) -> Int {
   guard let error = error as NSError?, error.domain == LAErrorDomain else { return OTHER }
   switch error.code {
   case -2, -3, -4: return CANCELLED  // userCancel, userFallback, systemCancel
-  case -9, -10: return TIMED_OUT  // appCancel, invalidContext: ethnym_touchid_cancel
+  case -9, -10: return TIMED_OUT  // appCancel, invalidContext: closed after SIGTERM
   case -1: return FAILED  // authenticationFailed
   case -8: return LOCKED_OUT  // biometryLockout
   case -5, -6, -7, -11, -12, -13: return UNAVAILABLE  // no passcode, no biometry, not enrolled, no watch, not paired, disconnected
-  case -1004: return NOT_INTERACTIVE  // no one at the screen (over SSH, say)
+  case -1004: return NOT_INTERACTIVE  // nobody at the screen (over SSH, say)
   default: return OTHER
   }
 }
@@ -83,9 +75,8 @@ func code(for error: Error?) -> Int32 {
 /// What this Mac can do, as bits: 1 Secure Enclave, 2 Touch ID ready, 4 a
 /// Touch ID sensor (ready or not), 8 Touch ID, a watch or the password,
 /// 16 Touch ID locked after failed tries, 32 no fingerprints enrolled.
-@_cdecl("ethnym_touchid_capabilities")
-public func ethnym_touchid_capabilities() -> Int32 {
-  var bits: Int32 = 0
+func capabilities() -> Int {
+  var bits = 0
   if SecureEnclave.isAvailable { bits |= 1 }
   let context = LAContext()
   var error: NSError?
@@ -101,100 +92,66 @@ public func ethnym_touchid_capabilities() -> Int32 {
   return bits
 }
 
-/// Creates a Secure Enclave key for key agreement. Writes its handle (an
-/// encrypted blob only this Mac's Secure Enclave can use) and its public key
-/// (65 bytes, uncompressed). Nobody is asked anything.
-@_cdecl("ethnym_touchid_create_key")
-public func ethnym_touchid_create_key(
-  _ allowPassword: Int32,
-  _ handleOut: UnsafeMutablePointer<UInt8>?,
-  _ handleCapacity: Int32,
-  _ handleLength: UnsafeMutablePointer<Int32>?,
-  _ publicKeyOut: UnsafeMutablePointer<UInt8>?
-) -> Int32 {
-  guard let handleOut, let handleLength, let publicKeyOut else { return BAD_INPUT }
-  guard SecureEnclave.isAvailable else { return UNAVAILABLE }
-  guard let access = accessControl(allowPassword) else { return OTHER }
-  do {
-    let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
-    let handle = key.dataRepresentation
-    let publicKey = key.publicKey.x963Representation
-    guard handle.count <= Int(handleCapacity), publicKey.count == 65 else { return BAD_INPUT }
-    handle.copyBytes(to: handleOut, count: handle.count)
-    publicKey.copyBytes(to: publicKeyOut, count: 65)
-    handleLength.pointee = Int32(handle.count)
-    return OK
-  } catch {
-    return UNAVAILABLE
-  }
-}
+let context = LAContext()
+// SIGTERM closes the prompt; the evaluation then ends with appCancel.
+signal(SIGTERM, SIG_IGN)
+let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+terminate.setEventHandler { context.invalidate() }
+terminate.resume()
+// So does ethnym exiting: nobody would be left to read the answer.
+let parent = DispatchSource.makeProcessSource(identifier: getppid(), eventMask: .exit, queue: .main)
+parent.setEventHandler { context.invalidate() }
+parent.resume()
 
-/// Starts key agreement between a Secure Enclave key and a public key, which
-/// shows Touch ID with `reason` ("ethnym is trying to <reason>."). The job's
-/// output is the 32-byte shared secret (the x coordinate, as WebCrypto's ECDH).
-@_cdecl("ethnym_touchid_agree_start")
-public func ethnym_touchid_agree_start(
-  _ handle: UnsafePointer<UInt8>?,
-  _ handleLength: Int32,
-  _ peer: UnsafePointer<UInt8>?,
-  _ peerLength: Int32,
-  _ allowPassword: Int32,
-  _ reason: UnsafePointer<CChar>?
-) -> Int32 {
-  guard let handle, let peer, let reason, handleLength > 0, peerLength == 65 else { return BAD_INPUT }
-  guard let access = accessControl(allowPassword) else { return OTHER }
-  let handleData = Data(bytes: handle, count: Int(handleLength))
-  guard let peerKey = try? P256.KeyAgreement.PublicKey(x963Representation: Data(bytes: peer, count: 65)) else { return BAD_INPUT }
+switch CommandLine.arguments.dropFirst().first ?? "" {
+case "capabilities":
+  reply(["code": OK, "bits": capabilities()])
+
+case "create-key":
+  // The key's handle is an encrypted blob only this Mac's Secure Enclave can
+  // use; the public key is 65 bytes, uncompressed.
+  let allowPassword = input()["allowPassword"] as? Bool ?? false
+  guard SecureEnclave.isAvailable else { reply(["code": UNAVAILABLE]) }
+  guard let access = accessControl(allowPassword),
+    let key = try? SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)
+  else { reply(["code": UNAVAILABLE]) }
+  reply([
+    "code": OK,
+    "handle": key.dataRepresentation.base64EncodedString(),
+    "publicKey": key.publicKey.x963Representation.base64EncodedString(),
+  ])
+
+case "agree":
+  // Touch ID reads "ETHnym is trying to <reason>." The secret is the 32-byte
+  // x coordinate, as WebCrypto's ECDH gives.
+  let request = input()
+  let allowPassword = request["allowPassword"] as? Bool ?? false
+  guard let handle = bytes(request["handle"]), let peer = bytes(request["peer"]), let reason = request["reason"] as? String,
+    let peerKey = try? P256.KeyAgreement.PublicKey(x963Representation: peer), let access = accessControl(allowPassword)
+  else { reply(["code": BAD_INPUT]) }
   // A handle from another Mac, or a key the Secure Enclave dropped: fail before asking for a finger.
-  guard (try? SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handleData)) != nil else { return KEY_INVALID }
-  let (id, job) = newJob()
-  job.context.evaluateAccessControl(access, operation: .useKeyKeyExchange, localizedReason: String(cString: reason)) { ok, error in
-    guard ok else { return finish(job, code(for: error)) }
+  guard (try? SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handle)) != nil else { reply(["code": KEY_INVALID]) }
+  context.evaluateAccessControl(access, operation: .useKeyKeyExchange, localizedReason: reason) { ok, error in
+    guard ok else { reply(["code": code(for: error)]) }
     do {
-      let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handleData, authenticationContext: job.context)
+      let key = try SecureEnclave.P256.KeyAgreement.PrivateKey(dataRepresentation: handle, authenticationContext: context)
       let secret = try key.sharedSecretFromKeyAgreement(with: peerKey)
-      finish(job, OK, secret.withUnsafeBytes { Data($0) })
+      reply(["code": OK, "secret": secret.withUnsafeBytes { Data($0) }.base64EncodedString()])
     } catch {
       // Authenticated, yet the key refused: fingerprints were added or removed since it was made.
-      finish(job, KEY_INVALID)
+      reply(["code": KEY_INVALID])
     }
   }
-  return id
-}
+  dispatchMain()
 
-/// Starts an approval prompt: Touch ID, an Apple Watch, or the Mac's password.
-@_cdecl("ethnym_touchid_approve_start")
-public func ethnym_touchid_approve_start(_ reason: UnsafePointer<CChar>?) -> Int32 {
-  guard let reason else { return BAD_INPUT }
-  let (id, job) = newJob()
-  job.context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: String(cString: reason)) { ok, error in
-    finish(job, ok ? OK : code(for: error))
+case "approve":
+  // Touch ID, an Apple Watch, or the Mac's password.
+  guard let reason = input()["reason"] as? String else { reply(["code": BAD_INPUT]) }
+  context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { ok, error in
+    reply(["code": ok ? OK : code(for: error)])
   }
-  return id
-}
+  dispatchMain()
 
-/// PENDING while the person hasn't answered. Otherwise the job's result, with
-/// its output copied to `out`, and the job is gone.
-@_cdecl("ethnym_touchid_poll")
-public func ethnym_touchid_poll(_ id: Int32, _ out: UnsafeMutablePointer<UInt8>?, _ capacity: Int32) -> Int32 {
-  lock.lock()
-  defer { lock.unlock() }
-  guard let job = jobs[id] else { return BAD_INPUT }
-  if job.result == PENDING { return PENDING }
-  jobs[id] = nil
-  defer { job.output.resetBytes(in: 0..<job.output.count) }
-  if job.result == OK && !job.output.isEmpty {
-    guard let out, job.output.count <= Int(capacity) else { return BAD_INPUT }
-    job.output.copyBytes(to: out, count: job.output.count)
-  }
-  return job.result
-}
-
-/// Closes a job's prompt. The job then ends with TIMED_OUT.
-@_cdecl("ethnym_touchid_cancel")
-public func ethnym_touchid_cancel(_ id: Int32) {
-  lock.lock()
-  let job = jobs[id]
-  lock.unlock()
-  job?.context.invalidate()
+default:
+  reply(["code": BAD_INPUT])
 }

@@ -1,19 +1,19 @@
 import { WalletError } from './errors'
 
-// Touch ID on macOS, through a small Swift library (native/macos/touchid.swift)
-// that bun:ffi loads. A Touch ID link (touchid-link.ts) uses its Secure Enclave
-// key agreement to decrypt a wallet's password; the ethnym agent uses its
-// approval prompt before signing (`ethnym settings confirm --style touchid`).
+// Touch ID on macOS, through ETHnym.app, a small Swift helper
+// (native/macos/touchid.swift, run by touchid-helper.ts). A Touch ID link
+// (touchid-link.ts) uses its Secure Enclave key agreement to decrypt a wallet's
+// password; the ethnym agent uses its approval prompt before signing
+// (`ethnym settings confirm --style touchid`).
 //
-// Prompts run as jobs that are polled, so the event loop keeps going (the CLI's
+// The helper is a separate process, so the event loop keeps going (the CLI's
 // spinner, the agent's other requests) while macOS waits for a finger.
 
 /** How long Touch ID waits for a finger before giving up. */
 export const TOUCHID_TIMEOUT_SECONDS = 120
 
-/** The library's result codes. Keep them in sync with native/macos/touchid.swift. */
+/** The helper's result codes. Keep them in sync with native/macos/touchid.swift. */
 export const TOUCHID_RESULT = {
-  PENDING: 0,
   OK: 1,
   FAILED: -1,
   CANCELLED: -2,
@@ -26,25 +26,30 @@ export const TOUCHID_RESULT = {
   OTHER: -9,
 } as const
 
-/** What the library offers. Tests swap in a stand-in with setTouchIdBackend(). */
+/**
+ * What the helper does. Prompts end when `signal` aborts: the helper closes
+ * them and answers TIMED_OUT. Tests swap in a stand-in with setTouchIdBackend().
+ */
 export type TouchIdBackend = {
-  capabilities(): number
+  /** Throws when the helper can't run. */
+  capabilities(): Promise<number>
   createKey(allowPassword: boolean): Promise<{ code: number; handle?: Uint8Array; publicKey?: Uint8Array }>
-  startAgree(handle: Uint8Array, peer: Uint8Array, allowPassword: boolean, reason: string): number
-  startApprove(reason: string): number
-  poll(job: number, out: Uint8Array): number
-  cancel(job: number): void
+  agree(
+    request: { handle: Uint8Array; peer: Uint8Array; allowPassword: boolean; reason: string },
+    signal: AbortSignal,
+  ): Promise<{ code: number; secret?: Uint8Array }>
+  approve(reason: string, signal: AbortSignal): Promise<number>
 }
 
 let backend: Promise<TouchIdBackend | undefined> | undefined
 
-/** For tests: a stand-in for the Secure Enclave, or undefined to load the real library again. */
+/** For tests: a stand-in for the Secure Enclave, or undefined to use the real helper again. */
 export function setTouchIdBackend(stand: TouchIdBackend | undefined): void {
   backend = stand ? Promise.resolve(stand) : undefined
 }
 
 function loadBackend(): Promise<TouchIdBackend | undefined> {
-  backend ??= import('./touchid-native').then((m) => m.loadTouchIdLibrary())
+  backend ??= import('./touchid-helper').then((m) => m.touchIdHelper())
   return backend
 }
 
@@ -76,18 +81,23 @@ export async function touchIdStatus(): Promise<TouchIdStatus> {
       deviceOwner: false,
       reason:
         process.platform === 'darwin'
-          ? 'The Touch ID library is missing from this build (from source, run `bun run build:native`)'
+          ? 'The Touch ID helper is missing from this build (from source, run `bun run build:native`)'
           : 'Touch ID is macOS only',
     }
   }
-  const bits = b.capabilities()
+  let bits: number
+  try {
+    bits = await b.capabilities()
+  } catch (error) {
+    return { available: false, secureEnclave: false, touchId: 'none', deviceOwner: false, reason: `The Touch ID helper didn't run: ${(error as Error).message}` }
+  }
   const secureEnclave = (bits & 1) !== 0
   const touchId: TouchIdStatus['touchId'] = bits & 2 ? 'ready' : bits & 16 ? 'locked' : bits & 32 ? 'not-enrolled' : bits & 4 ? 'unavailable' : 'none'
   const reason = !secureEnclave ? 'This Mac has no Secure Enclave' : touchId === 'ready' ? undefined : TOUCHID_STATE[touchId]
   return { available: secureEnclave && touchId === 'ready', secureEnclave, touchId, deviceOwner: (bits & 8) !== 0, ...(reason && { reason }) }
 }
 
-/** The library, after checking that this Mac can use it the way a link would. */
+/** The helper, or TOUCHID_UNAVAILABLE. */
 async function requireBackend(): Promise<TouchIdBackend> {
   const b = await loadBackend()
   if (!b) throw new WalletError('TOUCHID_UNAVAILABLE', (await touchIdStatus()).reason ?? "Touch ID isn't available")
@@ -104,7 +114,7 @@ export async function requireTouchId({ allowPassword }: { allowPassword: boolean
   }
 }
 
-/** The error for a library result. */
+/** The error for a helper result. */
 export function touchIdError(code: number): WalletError {
   switch (code) {
     case TOUCHID_RESULT.CANCELLED:
@@ -134,30 +144,20 @@ export function touchIdError(code: number): WalletError {
   }
 }
 
-/** How often to ask the library whether the person has answered. */
-const POLL_MS = 50
-
-/** Waits for a job's result, closing its prompt after `timeoutMs`. */
-async function waitForJob(b: TouchIdBackend, job: number, out: Uint8Array, timeoutMs: number): Promise<number> {
-  if (job < 0) return job
-  const deadline = Date.now() + timeoutMs
-  let cancelled = false
-  for (;;) {
-    const code = b.poll(job, out)
-    if (code !== TOUCHID_RESULT.PENDING) return code
-    if (!cancelled && Date.now() >= deadline) {
-      b.cancel(job)
-      cancelled = true
-    }
-    // Closing the prompt ends the job almost at once; don't wait forever if it doesn't.
-    if (cancelled && Date.now() >= deadline + 5000) return TOUCHID_RESULT.TIMED_OUT
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS))
+/** Runs a prompt, closing it after `timeoutMs`. */
+async function withTimeout<T>(timeoutMs: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await run(controller.signal)
+  } finally {
+    clearTimeout(timer)
   }
 }
 
 /**
  * Key agreement with a Secure Enclave key, which needs Touch ID: macOS shows
- * "ethnym is trying to <reason>." Returns the 32-byte shared secret.
+ * "ETHnym is trying to <reason>." Returns the 32-byte shared secret.
  */
 export async function touchIdAgree(
   handle: Uint8Array,
@@ -165,10 +165,9 @@ export async function touchIdAgree(
   { allowPassword, reason, timeoutMs = TOUCHID_TIMEOUT_SECONDS * 1000 }: { allowPassword: boolean; reason: string; timeoutMs?: number },
 ): Promise<Uint8Array<ArrayBuffer>> {
   const b = await requireBackend()
-  const out = new Uint8Array(32)
-  const code = await waitForJob(b, b.startAgree(handle, peerPublicKey, allowPassword, reason), out, timeoutMs)
-  if (code !== TOUCHID_RESULT.OK) throw touchIdError(code)
-  return out
+  const { code, secret } = await withTimeout(timeoutMs, (signal) => b.agree({ handle, peer: peerPublicKey, allowPassword, reason }, signal))
+  if (code !== TOUCHID_RESULT.OK || secret?.length !== 32) throw touchIdError(code)
+  return new Uint8Array(secret)
 }
 
 /** A new Secure Enclave key for a link. Nobody is asked anything. */
@@ -181,7 +180,7 @@ export async function createTouchIdKey(allowPassword: boolean): Promise<{ handle
 
 /**
  * Asks the person at the Mac to approve something with Touch ID, an Apple
- * Watch or the login password: "ethnym is trying to <reason>." Throws when
+ * Watch or the login password: "ETHnym is trying to <reason>." Throws when
  * macOS can't ask (TOUCHID_UNAVAILABLE).
  */
 export async function touchIdApprove(
@@ -189,7 +188,7 @@ export async function touchIdApprove(
   { timeoutMs = TOUCHID_TIMEOUT_SECONDS * 1000 }: { timeoutMs?: number } = {},
 ): Promise<'approved' | 'cancelled' | 'timeout'> {
   const b = await requireBackend()
-  const code = await waitForJob(b, b.startApprove(reason), new Uint8Array(0), timeoutMs)
+  const code = await withTimeout(timeoutMs, (signal) => b.approve(reason, signal))
   if (code === TOUCHID_RESULT.OK) return 'approved'
   if (code === TOUCHID_RESULT.CANCELLED || code === TOUCHID_RESULT.FAILED) return 'cancelled'
   if (code === TOUCHID_RESULT.TIMED_OUT) return 'timeout'

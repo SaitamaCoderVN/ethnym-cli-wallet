@@ -10,7 +10,7 @@
 import { $ } from 'bun'
 import { rm } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
-import { buildTouchIdLibrary } from './build-native'
+import { buildTouchIdApp, TOUCHID_APP_FILES } from './build-native'
 
 // x64 builds use Bun's "baseline" runtime, which runs on CPUs without AVX2.
 // A wallet isn't CPU-bound, and the regular build crashes on older machines.
@@ -39,25 +39,28 @@ const noInkDevtools: Bun.BunPlugin = {
 }
 
 /**
- * The Touch ID library (scripts/build-native.ts) goes into macOS binaries:
- * src/lib/touchid-library.ts becomes a module that embeds it, or one that
- * exports nothing for other platforms. bun:ffi loads it from the embedded copy.
+ * The Touch ID helper, ETHnym.app (scripts/build-native.ts), goes into macOS
+ * binaries: src/lib/touchid-helper-files.ts becomes a module that embeds the
+ * bundle's files, or one that exports nothing for other platforms.
  */
-function touchIdLibrary(dylib: string | undefined): Bun.BunPlugin {
+function touchIdHelper(app: string | undefined): Bun.BunPlugin {
+  const contents = app
+    ? [
+        ...TOUCHID_APP_FILES.map((file, i) => `import f${i} from ${JSON.stringify(resolve(app, file))} with { type: 'file' }`),
+        `export default { files: { ${TOUCHID_APP_FILES.map((file, i) => `${JSON.stringify(file)}: f${i}`).join(', ')} } }`,
+      ].join('\n')
+    : 'export default undefined'
   return {
-    name: 'touchid-library',
+    name: 'touchid-helper',
     setup(build) {
-      build.onResolve({ filter: /^\.\/touchid-library$/ }, () => ({ path: 'touchid-library', namespace: 'touchid' }))
-      build.onLoad({ filter: /.*/, namespace: 'touchid' }, () => ({
-        contents: dylib ? `import path from ${JSON.stringify(resolve(dylib))} with { type: 'file' }\nexport default path` : 'export default undefined',
-        loader: 'js',
-      }))
+      build.onResolve({ filter: /^\.\/touchid-helper-files$/ }, () => ({ path: 'touchid-helper-files', namespace: 'touchid' }))
+      build.onLoad({ filter: /.*/, namespace: 'touchid' }, () => ({ contents, loader: 'js' }))
     },
   }
 }
 
 const all = process.argv.includes('--all')
-let touchIdDylib: string | undefined
+let touchIdApp: string | undefined
 await rm('dist', { recursive: true, force: true })
 
 const outfiles: string[] = []
@@ -66,8 +69,8 @@ for (const target of all ? RELEASE_TARGETS : [undefined]) {
   const outfile = `dist/${name}${target?.includes('windows') ? '.exe' : ''}`
   const darwin = target ? target.includes('darwin') : process.platform === 'darwin'
   // swiftc only runs on macOS.
-  const dylib = darwin && process.platform === 'darwin' ? (touchIdDylib ??= await buildTouchIdLibrary()) : undefined
-  if (darwin && !dylib) console.warn(`warning: ${outfile} has no Touch ID; build on macOS to include it`)
+  const app = darwin && process.platform === 'darwin' ? (touchIdApp ??= await buildTouchIdApp()) : undefined
+  if (darwin && !app) console.warn(`warning: ${outfile} has no Touch ID; build on macOS to include it`)
 
   const result = await Bun.build({
     // Workers are separate entrypoints in a compiled binary (see Bun's executables docs).
@@ -82,7 +85,7 @@ for (const target of all ? RELEASE_TARGETS : [undefined]) {
     minify: true,
     // Embedded in the executable for readable stack traces (about 2 MB).
     sourcemap: 'inline',
-    plugins: [noInkDevtools, touchIdLibrary(dylib)],
+    plugins: [noInkDevtools, touchIdHelper(app)],
   })
   if (!result.success) {
     for (const log of result.logs) console.error(log)
