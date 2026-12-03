@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import cli from '../src/cli'
 import { confirmWithTouchId, touchIdReason } from '../src/lib/agent/confirm'
 import { readPassword } from '../src/lib/password'
 import { setConfirmPrefs } from '../src/lib/settings-store'
@@ -159,6 +160,30 @@ describe('Touch ID links', () => {
     await linkTouchId(wallet, 'pw')
     enclave.forgetKeys()
     await expect(passwordFromTouchId(wallet)).rejects.toMatchObject({ code: 'TOUCHID_LINK_BROKEN', hint: expect.stringContaining('ethnym touchid link') })
+  })
+
+  test('`ethnym touchid link` says what happened in a sentence to people, and gives agents the fields alone', async () => {
+    await anvil()
+    const file = join(process.env.ETHNYM_HOME!, '..', 'password.txt')
+    writeFileSync(file, 'pw\n')
+    const link = async ({ terminal }: { terminal: boolean }) => {
+      let out = ''
+      process.stdout.isTTY = terminal
+      try {
+        await cli.serve(['touchid', 'link', 'Anvil', '--password-file', file], { stdout: (s) => void (out += s), exit: () => {} })
+      } finally {
+        process.stdout.isTTY = false
+      }
+      return out
+    }
+    const person = await link({ terminal: true })
+    expect(person).toContain('label: Anvil')
+    expect(person).toContain('Linked Anvil to Touch ID: a finger now unlocks it.')
+    expect(person).toContain('ethnym touchid unlink Anvil')
+    const agent = await link({ terminal: false })
+    expect(agent).toContain('allowMacPassword')
+    expect(agent).not.toContain('Linked Anvil')
+    expect(agent).not.toContain('cta')
   })
 
   test("linking needs Touch ID ready, unless the Mac's password may stand in", async () => {

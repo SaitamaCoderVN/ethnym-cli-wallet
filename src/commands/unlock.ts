@@ -215,11 +215,21 @@ export function registerUnlockCommands(cli: Cli.Cli<any, any, any>) {
     }),
     output: touchIdLinkSchema,
     examples: [{ args: { wallet: 'Main' }, description: 'Link Main: unlocking it then takes a finger' }],
-    run: async ({ args, options }) => {
+    run: async ({ args, options, agent, ok }) => {
       const { wallet } = await resolveWallet(args.wallet)
       // Ask for the password itself, not through an existing link.
       const password = await readPassword(options, walletLabel(wallet))
-      return linkTouchId(wallet, password, { allowMacPassword: options.allowMacPassword ?? false })
+      const link = await linkTouchId(wallet, password, { allowMacPassword: options.allowMacPassword ?? false })
+      // People at a terminal also get it in a sentence; agents and --json get the fields alone.
+      if (agent) return link
+      const also = link.allowMacPassword ? " (or an Apple Watch, or the Mac's password)" : ''
+      const name = /\s/.test(link.label) ? JSON.stringify(link.label) : link.label
+      return ok(link, {
+        cta: {
+          description: `Linked ${link.label} to Touch ID: a finger${also} now unlocks it.`,
+          commands: [{ command: `touchid unlink ${name}`, description: 'to go back to typing the password' }],
+        },
+      })
     },
   })
 
