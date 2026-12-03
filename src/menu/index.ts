@@ -10,7 +10,7 @@ import { activityMenu, balancesMenu, contactsMenu, receive, sendMenu } from './f
 import { Back, choose, p, Shown } from './kit'
 import { backupMenu, settingsMenu } from './settings'
 import { walletsMenu } from './wallets'
-import { logoText } from '../tui/logo'
+import { logoLine } from '../tui/logo'
 
 /** What every menu sees: the wallets, the selection, and a session wallet held in memory. */
 export type MenuState = {
@@ -47,8 +47,7 @@ type Action = 'balances' | 'send' | 'receive' | 'wallets' | 'contacts' | 'activi
 export async function runMenu(): Promise<'quit' | 'app'> {
   // The prompts own the terminal: lib code must not read it directly.
   disablePrompts()
-  process.stdout.write(`\n${logoText(process.stdout.columns ?? 80, !process.env.NO_COLOR)}\n\n`)
-  p.intro(' ETHnym ')
+  p.intro(logoLine(!process.env.NO_COLOR))
   try {
     for (;;) {
       const state = await load()

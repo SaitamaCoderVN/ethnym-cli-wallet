@@ -24,7 +24,7 @@ const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
 const MINE = '0x1111111111111111111111111111111111111111'
 
 /** Renders the app at a fixed terminal size, with a mock chain as mainnet's RPC. */
-async function renderApp(columns = 100, { splash = false } = {}) {
+async function renderApp(columns = 100) {
   const chain = mockChain({
     balances: { [ANVIL[0]]: parseEther('1') },
     tokens: {
@@ -33,7 +33,7 @@ async function renderApp(columns = 100, { splash = false } = {}) {
     },
   })
   await useRpc((await addRpc({ url: chain.url, chain: 'ethereum' })).id)
-  const instance = render(<App splash={splash} />)
+  const instance = render(<App />)
   const resize = async (cols: number) => {
     // ink-testing-library reports no rows, which makes Ink fall back to the real terminal's size.
     Object.defineProperty(instance.stdout, 'columns', { value: cols, configurable: true })
@@ -76,29 +76,12 @@ async function withAnvil() {
 }
 
 describe('the interactive UI', () => {
-  test('the logo shows at launch, and any key or a moment closes it without acting on the key', async () => {
-    const app = await renderApp(100, { splash: true })
+  test('the header starts with the one-line logo', async () => {
+    const app = await renderApp()
     try {
-      expect(app.frame()).toContain('█▄▄▄▄▄██████')
-      expect(app.frame()).toContain('wallet for the terminal')
-      expect(app.frame()).not.toContain('Wallets')
-      // "2" would switch pages; during the logo it only closes it.
-      await app.press('2')
-      await app.waitFor('Wallets')
-      expect(app.frame()).not.toContain('wallet for the terminal')
-      // Still on the first page.
-      expect(app.frame()).toContain('No wallets yet')
+      expect(app.frame().split('\n')[0]).toStartWith(' ≡  ETHnym')
     } finally {
       app.done()
-    }
-    const later = await renderApp(60, { splash: true })
-    try {
-      // Too narrow for the wordmark: the symbol and the name.
-      expect(later.frame()).toContain('ETHnym')
-      expect(later.frame()).not.toContain('███████ ████████')
-      await later.waitFor('Wallets', 3000)
-    } finally {
-      later.done()
     }
   })
 

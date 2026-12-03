@@ -1,5 +1,5 @@
 import { Box, Text, useApp, useInput, useWindowSize } from 'ink'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { walletLabel } from '@/lib/wallet-meta'
 import type { getBalance } from '../lib/balance'
 import { defaultRpcUrl } from '../lib/chains'
@@ -21,17 +21,12 @@ import { AppStateProvider, PanelContext, useAppState } from './state'
 export type AppProps = {
   /** Balance lookup. Tests pass a fake; the app uses the RPC. */
   lookup?: typeof getBalance
-  /** Show the logo at launch, until a key or SPLASH_MS. */
-  splash?: boolean
 }
 
-/** How long the launch logo stays up, unless a key closes it. */
-const SPLASH_MS = 1200
-
-export function App({ lookup, splash = false }: AppProps) {
+export function App({ lookup }: AppProps) {
   return (
     <AppStateProvider lookup={lookup}>
-      <Shell splash={splash} />
+      <Shell />
     </AppStateProvider>
   )
 }
@@ -44,22 +39,10 @@ type Nav = { page: number; panel: number; help: boolean }
  * taking keys ("typing"), letters and digits go into it and only Tab stays
  * global; esc stops typing.
  */
-function Shell({ splash }: { splash: boolean }) {
+function Shell() {
   const { exit } = useApp()
   const app = useAppState()
-  const { columns, rows } = useWindowSize()
-  // The panels mount behind the launch logo, so balances load meanwhile.
-  const [splashing, setSplashing] = useState(splash)
-  const splashingRef = useRef(splash)
-  const endSplash = () => {
-    splashingRef.current = false
-    setSplashing(false)
-  }
-  useEffect(() => {
-    if (!splash) return
-    const timer = setTimeout(endSplash, SPLASH_MS)
-    return () => clearTimeout(timer)
-  }, [splash])
+  const { columns } = useWindowSize()
   const [nav, setNavState] = useState<Nav>({ page: 0, panel: 0, help: false })
   // Several keys can arrive in one read, before React re-renders. The key handler
   // reads and writes refs so each key sees what the previous one did.
@@ -97,8 +80,6 @@ function Shell({ splash }: { splash: boolean }) {
   const sideBySide = fitsSideBySide(columns, page.panels.length)
 
   useInput((input, key) => {
-    // A key during the logo only closes it.
-    if (splashingRef.current) return endSplash()
     const current = navRef.current
     const currentPage = pages[current.page] ?? pages[0]
     // Tab works everywhere, including while typing.
@@ -144,17 +125,9 @@ function Shell({ splash }: { splash: boolean }) {
 
   const wallet = app.active
   return (
-    <>
-      {splashing && (
-        <Box flexDirection="column" alignItems="center" justifyContent="center" height={Math.max(rows - 1, 10)}>
-          <Logo columns={columns} />
-        </Box>
-      )}
-    <Box flexDirection="column" paddingX={1} display={splashing ? 'none' : 'flex'}>
+    <Box flexDirection="column" paddingX={1}>
       <Text>
-        <Text bold color="cyan">
-          ETHnym
-        </Text>
+        <Logo />
         <Text dimColor>
           {'  '}
           {app.chain} · {new URL(defaultRpcUrl(app.chain)).host}
@@ -181,7 +154,6 @@ function Shell({ splash }: { splash: boolean }) {
 
       <Text dimColor>{hint({ help: nav.help, typing, panelHint: hints[panel.id], panelCount: page.panels.length })}</Text>
     </Box>
-    </>
   )
 }
 

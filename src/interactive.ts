@@ -11,6 +11,5 @@ export async function runInteractive(mode: InteractiveMode): Promise<void> {
     if ((await runMenu()) !== 'app') return
   }
   const { runTui } = await import('./tui/run')
-  // The menus already showed the logo.
-  await runTui({ splash: mode !== 'menu' })
+  await runTui()
 }
