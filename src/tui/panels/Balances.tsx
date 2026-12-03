@@ -15,10 +15,12 @@ import { type Balance, getBalance } from '../../lib/balance'
 import { Form } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
-import { errorText, type Status, toneColor } from '../util'
+import { withProgress } from '../../lib/progress'
+import { Busy } from '../components/Spinner'
+import { errorText, type Status, toneColor, track } from '../util'
 
 type Data = { native: Balance; tokens: TokenBalance[]; nfts: NftHolding[] }
-type State = { status: 'idle' } | { status: 'loading' } | { status: 'done'; data: Data } | { status: 'error'; message: string }
+type State = { status: 'idle' } | { status: 'loading'; message: string } | { status: 'done'; data: Data } | { status: 'error'; message: string }
 
 const HINT = '←→ tokens/NFTs · ↑↓ scroll · r refresh · l look up an address · a add · x remove an added one'
 
@@ -49,16 +51,17 @@ export function BalancesPanel() {
     if (!target) return setState({ status: 'idle' })
     if (app.offline) return setState({ status: 'error', message: 'Offline mode is on, so balances are not loaded.' })
     const id = ++latest.current
-    setState({ status: 'loading' })
+    setState({ status: 'loading', message: `Getting balances on ${app.chain}…` })
     const lookup = app.lookup ?? getBalance
-    ;(async () => {
+    const show = (message: string) => id === latest.current && setState({ status: 'loading', message })
+    withProgress(show, async () => {
       const native = await lookup({ target, chain: app.chain })
       const [tokens, nfts] = await Promise.all([
         getTokenBalances({ owner: native.address, chain: app.chain }).catch(() => []),
         getNftHoldings({ owner: native.address, chain: app.chain }).catch(() => []),
       ])
       if (id === latest.current) setState({ status: 'done', data: { native, tokens, nfts } })
-    })().catch((e) => id === latest.current && setState({ status: 'error', message: errorText(e) }))
+    }).catch((e) => id === latest.current && setState({ status: 'error', message: errorText(e) }))
   }, [target, app.chain, app.offline, app.revision, app.lookup, tick])
 
   const rows = state.status === 'done' ? (tab === 'tokens' ? state.data.tokens.length : state.data.nfts.length) : 0
@@ -116,9 +119,10 @@ export function BalancesPanel() {
         <Form
           fields={[{ key: 'address', label: 'Contract address', kind: 'text' }]}
           onSubmit={async (v) => {
-            setBusy('Reading it from the chain…')
             try {
-              const added = tab === 'tokens' ? await addCustomToken(app.chain, v.address ?? '') : await addCustomNft(app.chain, v.address ?? '')
+              const added = await track<{ name: string; symbol: string }>(setBusy, 'Reading the contract…', () =>
+                tab === 'tokens' ? addCustomToken(app.chain, v.address ?? '') : addCustomNft(app.chain, v.address ?? ''),
+              )
               setStatus({ tone: 'ok', text: `Added ${added.name} (${added.symbol})` })
               setAdding(false)
               app.refresh()
@@ -141,7 +145,7 @@ export function BalancesPanel() {
 
   return (
     <Box flexDirection="column" gap={1}>
-      {state.status === 'loading' && <Text dimColor>Looking up…</Text>}
+      {state.status === 'loading' && <Busy message={state.message} />}
       {state.status === 'error' && <Text color="red">{state.message}</Text>}
       {state.status === 'done' && (
         <>

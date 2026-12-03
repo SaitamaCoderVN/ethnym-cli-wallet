@@ -1,6 +1,7 @@
 import { Box, Text, useInput } from 'ink'
 import { useEffect, useRef, useState } from 'react'
 import { usePanel } from '../state'
+import { Busy } from './Spinner'
 import { TextInput } from './TextInput'
 
 export type Field =
@@ -146,7 +147,7 @@ export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, bus
       })}
       <Box marginTop={1}>
         {busy ? (
-          <Text color="yellow">{busy}</Text>
+          <Busy message={busy} />
         ) : missing || error ? (
           <Text color="red">{missing ?? error}</Text>
         ) : blurred ? (

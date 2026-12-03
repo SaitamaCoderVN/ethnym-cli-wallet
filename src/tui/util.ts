@@ -1,5 +1,18 @@
 import type { Wallet } from '@/types/wallet'
+import { withProgress } from '../lib/progress'
 import { passwordFromSshAgent } from '../lib/ssh-link'
+
+/**
+ * Shows `first` right away, then the lib's progress messages as they come,
+ * while `fn` runs. `setBusy` is the panel's loader message.
+ */
+export function track<T>(setBusy: (message: string) => void, first: string, fn: () => Promise<T>): Promise<T> {
+  setBusy(first)
+  return withProgress(setBusy, fn)
+}
+
+/** Lets the screen show a message before synchronous work (key derivation) blocks it. */
+export const paint = () => new Promise((resolve) => setTimeout(resolve, 30))
 
 /** A wallet's password when no one needs to type it: ETHNYM_PASSWORD, or its linked SSH key. */
 export async function knownPassword(wallet: Wallet): Promise<string | undefined> {

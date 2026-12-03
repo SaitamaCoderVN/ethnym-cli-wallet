@@ -12,7 +12,7 @@ import { Form, type FormValues } from '../components/Form'
 import { Menu } from '../components/Menu'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
-import { errorText, knownPassword, type Status, toneColor } from '../util'
+import { errorText, knownPassword, type Status, toneColor, track } from '../util'
 
 /** The default chain, and offline mode. */
 export function NetworkPanel() {
@@ -85,9 +85,8 @@ export function RpcPanel() {
 
   if (adding) {
     const submit = async (v: FormValues) => {
-      setBusy(app.offline ? 'Saving…' : 'Checking the RPC…')
       try {
-        const entry = await addRpc({ url: v.url ?? '', name: v.name, chain: app.chain })
+        const entry = await track(setBusy, 'Saving the RPC…', () => addRpc({ url: v.url ?? '', name: v.name, chain: app.chain }))
         setStatus({ tone: 'ok', text: `Saved ${entry.name ?? entry.url}. Enter on it to use it.` })
         setAdding(false)
         app.refresh()
@@ -173,10 +172,9 @@ export function UnlockPanel() {
     if (wallet) knownPassword(wallet).then(setKnown)
   }, [tick, app.revision, wallet])
 
-  const act = async (run: () => Promise<string>) => {
-    setBusy('Working…')
+  const act = async (first: string, run: () => Promise<string>) => {
     try {
-      setStatus({ tone: 'ok', text: await run() })
+      setStatus({ tone: 'ok', text: await track(setBusy, first, run) })
       setMode('view')
       setTick((t) => t + 1)
     } catch (e) {
@@ -188,12 +186,12 @@ export function UnlockPanel() {
 
   useInput(
     (input) => {
-      if (input === 'l') return act(async () => (await agentRequest({ type: 'remove-all' }), 'Locked everything'))
+      if (input === 'l') return act('Locking everything…', async () => (await agentRequest({ type: 'remove-all' }), 'Locked everything'))
       if (!wallet) return input === 'u' || input === 'k' ? setStatus({ tone: 'error', text: 'Select a saved wallet first' }) : undefined
       if (isPasskeyWallet(wallet) && (input === 'u' || input === 'k')) return setStatus({ tone: 'error', text: 'Passkey wallets only unlock in the web wallet' })
       if (input === 'u') return setMode('unlock')
       if (input === 'k') return setMode('link')
-      if (input === 'K') return act(async () => ((await unlinkSshKey(wallet)) ? `Unlinked ${walletLabel(wallet)}` : 'It had no SSH link'))
+      if (input === 'K') return act('Removing the SSH link…', async () => ((await unlinkSshKey(wallet)) ? `Unlinked ${walletLabel(wallet)}` : 'It had no SSH link'))
     },
     { isActive: active && mode === 'view' && !busy },
   )
@@ -218,7 +216,7 @@ export function UnlockPanel() {
         : [{ key: 'key', label: 'SSH key fingerprint or comment (blank: the only usable one)', kind: 'text' as const, optional: true }]),
     ]
     const submit = (v: FormValues) =>
-      act(async () => {
+      act(mode === 'link' ? 'Linking to your SSH key…' : `Unlocking ${walletLabel(wallet)}…`, async () => {
         const password = v.password ?? known ?? ''
         if (mode === 'link') {
           const link = await linkSshKey(wallet, password, await pickSshKey(v.key || undefined))

@@ -7,6 +7,11 @@ import { canPrompt, promptLine, promptSecret } from './prompt'
 
 let stdinIsProtocol = false
 
+/** Whether this process is serving MCP over stdio. */
+export function isServingMcp(): boolean {
+  return stdinIsProtocol
+}
+
 /** Called before serving MCP over stdio: stdin then belongs to the protocol. */
 export function reserveStdinForProtocol(): void {
   stdinIsProtocol = true

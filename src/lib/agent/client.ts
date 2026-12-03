@@ -1,5 +1,6 @@
 import { connect } from 'node:net'
 import { WalletError } from '../errors'
+import { report } from '../progress'
 import { type AgentRequest, type AgentResponse, agentSocketPath } from './protocol'
 
 /**
@@ -60,6 +61,7 @@ export function unwrap(response: AgentResponse | undefined): Extract<AgentRespon
  */
 export async function ensureAgent(): Promise<void> {
   if (await agentRequest({ type: 'status' })) return
+  report('Starting the ethnym agent…')
   const embedded = Bun.main.includes('$bunfs') || Bun.main.includes('~BUN')
   const command = embedded ? [process.execPath, 'agent', 'serve'] : [process.execPath, Bun.main, 'agent', 'serve']
   const child = Bun.spawn(command, { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore', detached: true } as Parameters<typeof Bun.spawn>[1])

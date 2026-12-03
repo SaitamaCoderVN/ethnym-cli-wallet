@@ -1,0 +1,206 @@
+import { readFile, stat, writeFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { decryptSecret, importWallet, secretToString } from '@/lib/ethnym-wallet'
+import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
+import { accountPrivateKey } from '../lib/account-key'
+import { agentRequest, ensureAgent, unwrap } from '../lib/agent/client'
+import { backupFileName, createBackup, openBackup, restoreBackup } from '../lib/backup'
+import { chainNames, chains, defaultRpcUrl } from '../lib/chains'
+import { WalletError } from '../lib/errors'
+import { report, reportBeforeBlocking } from '../lib/progress'
+import {
+  activeRpcFor,
+  addRpc,
+  loadSettings,
+  removeRpc,
+  resetRpc,
+  setDefaultChain,
+  setInteractiveMode,
+  setOfflineMode,
+  useRpc,
+} from '../lib/settings-store'
+import { linkSshKey, listSshLinks, pickSshKey, unlinkSshKey } from '../lib/ssh-link'
+import { listSshIdentities } from '../lib/ssh-agent'
+import { normalizeSecret, withWalletErrors } from '../lib/wallets'
+import type { MenuState } from '.'
+import { ask, askFile, askSecret, choose, newPassword, p, run, showPrivately, walletPassword, yes } from './kit'
+
+export async function backupMenu() {
+  const action = await choose('Backup', [
+    { value: 'export', label: 'Back up this device…', hint: "every wallet, contact and setting, in the web wallet's format" },
+    { value: 'restore', label: 'Restore a backup…', hint: 'merges with what is here' },
+    { value: 'encrypt', label: 'Keystore tool: phrase or key → keystore file' },
+    { value: 'decrypt', label: 'Keystore tool: keystore file → phrase or key' },
+  ])
+  if (action === 'export') {
+    const out = (await ask('Folder or file', { initial: '.' })) || '.'
+    const password = await newPassword('the backup')
+    const isDir = await stat(out).then((s) => s.isDirectory(), () => false)
+    const file = resolve(isDir ? join(out, backupFileName()) : out)
+    const { counts } = await run(
+      'Gathering wallets, contacts, settings and activity…',
+      async () => {
+        const made = await createBackup(password)
+        report(`Writing ${file}…`)
+        await writeFile(file, `${JSON.stringify(made.backup, null, 2)}\n`, { mode: 0o600 })
+        return made
+      },
+      (made) => `Wrote ${file}: ${made.counts.wallets} wallets, ${made.counts.contacts} contacts, ${made.counts.activity} activity records`,
+    )
+    return void counts
+  }
+  if (action === 'restore') {
+    const path = await askFile('Backup file (.json)')
+    const json = JSON.parse(await readFile(path, 'utf8').catch(() => '"unreadable"'))
+    const password = await askSecret('Backup password')
+    await run('Decrypting the backup…', async () => restoreBackup(await openBackup(json, password)), (c) =>
+      `Restored ${c.wallets.added} wallets, ${c.contacts.added} contacts, ${c.activity.added} activity records (${c.wallets.skipped} wallets were already here)`,
+    )
+    return
+  }
+  if (action === 'encrypt') {
+    const secret = normalizeSecret(await askSecret('Secret phrase or private key'))
+    const name = await ask('Name stored in the file')
+    const password = await newPassword('the keystore')
+    const file = resolve(`${name.replace(/ /g, '-')}-DO_NOT_DELETE.json`)
+    await run('Encrypting it with your password…', async () => {
+      await reportBeforeBlocking('Encrypting it with your password…')
+      const record = withWalletErrors(() => importWallet(secret.secret, password, name))
+      await writeFile(file, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
+      return record
+    }, (r) => `Wrote ${file} for ${r.address}. Nothing was saved as a wallet.`)
+    return
+  }
+  const path = await askFile('Keystore file (.json)')
+  let json: Parameters<typeof decryptSecret>[0]
+  try {
+    json = JSON.parse(await readFile(path, 'utf8'))
+  } catch {
+    throw new WalletError('INVALID_INPUT', "Can't read that file as JSON")
+  }
+  const password = await askSecret('Its password')
+  const secret = await run('Decrypting the keystore…', async () => {
+    await reportBeforeBlocking('Decrypting the keystore…')
+    return withWalletErrors(() => decryptSecret(json, password))
+  }, () => 'Decrypted')
+  await showPrivately('Anyone who sees this controls the wallet', [secretToString(secret)])
+}
+
+export async function settingsMenu(state: MenuState) {
+  const settings = await loadSettings()
+  const action = await choose('Settings', [
+    { value: 'chain', label: 'Default chain', hint: state.chain },
+    { value: 'rpc', label: 'RPCs…', hint: activeRpcFor(settings, chains[state.chain].id)?.url ?? defaultRpcUrl(state.chain) },
+    { value: 'offline', label: `Offline mode: ${settings.offlineMode ? 'on' : 'off'}`, hint: 'no network; sends are signed, not sent' },
+    { value: 'unlock', label: 'Unlocking for agents…', hint: 'ethnym agent, SSH keys' },
+    { value: 'mode', label: 'What `ethnym` opens', hint: settings.ui === 'menu' ? 'these menus' : 'the full-screen app' },
+  ])
+  if (action === 'chain') {
+    const chain = await choose('Default chain', chainNames.map((c) => ({ value: c, label: c })), state.chain)
+    await setDefaultChain(chain)
+    return p.log.success(`Using ${chain}`)
+  }
+  if (action === 'offline') {
+    await setOfflineMode(!settings.offlineMode)
+    return p.log.success(`Offline mode is ${settings.offlineMode ? 'off' : 'on'}`)
+  }
+  if (action === 'mode') {
+    const ui = await choose<'app' | 'menu'>('Running `ethnym` with no arguments opens', [
+      { value: 'app', label: 'The full-screen app', hint: 'like the web wallet' },
+      { value: 'menu', label: 'These menus' },
+    ], settings.ui ?? 'app')
+    await setInteractiveMode(ui)
+    return p.log.success(`\`ethnym\` now opens ${ui === 'app' ? 'the full-screen app' : 'the menus'}. \`ethnym app\` and \`ethnym menu\` open either one.`)
+  }
+  if (action === 'rpc') return rpcMenu(state)
+  return unlockMenu(state)
+}
+
+async function rpcMenu(state: MenuState) {
+  const settings = await loadSettings()
+  const chainId = chains[state.chain].id
+  const saved = settings.rpcList.filter((r) => r.chainId === chainId)
+  const current = activeRpcFor(settings, chainId)
+  const pick = await choose(`RPCs for ${state.chain}`, [
+    { value: 'add', label: 'Add an RPC…' },
+    ...saved.map((r) => ({ value: r.id, label: `${r.name ?? 'custom'}${current?.id === r.id ? ' (in use)' : ''}`, hint: r.url })),
+    ...(current ? [{ value: 'reset', label: 'Go back to rpc.zxstim.com' }] : []),
+  ])
+  if (pick === 'add') {
+    const url = await ask('URL (http or https)')
+    const name = await ask('Name', { optional: true, placeholder: 'Alchemy' })
+    const entry = await run(`Checking that it answers for ${state.chain}…`, () => addRpc({ url, name, chain: state.chain }), () => 'Saved')
+    if (await yes('Use it now?')) await useRpc(entry.id)
+    return
+  }
+  if (pick === 'reset') {
+    await resetRpc(state.chain)
+    return p.log.success(`${state.chain} uses rpc.zxstim.com again`)
+  }
+  const entry = saved.find((r) => r.id === pick)!
+  const what = await choose(entry.name ?? entry.url, [
+    { value: 'use', label: 'Use it' },
+    { value: 'remove', label: 'Remove it' },
+  ])
+  if (what === 'use') await useRpc(entry.id)
+  else await removeRpc(entry.id)
+  p.log.success(what === 'use' ? `${state.chain} now uses ${entry.url}` : 'Removed')
+}
+
+async function unlockMenu(state: MenuState) {
+  const status = process.platform === 'win32' ? undefined : await agentRequest({ type: 'status' }).catch(() => undefined)
+  const keys = status?.ok ? (status.keys ?? []) : []
+  const links = await listSshLinks()
+  p.note(
+    [
+      'ethnym agent',
+      ...(keys.length
+        ? keys.map((k) => `  ${k.label}: ${k.expiresAt ? `until ${new Date(k.expiresAt).toLocaleTimeString()}` : 'until locked'}${k.confirm ? ', confirms each signature' : ''}`)
+        : [process.platform === 'win32' ? '  not available on Windows yet' : '  nothing unlocked']),
+      '',
+      'ssh-agent links',
+      ...(links.length ? links.map((l) => `  ${l.label} → ${l.key.comment || l.key.fingerprint}`) : ['  none']),
+    ].join('\n'),
+    'Unlocking for agents',
+  )
+  const wallet = state.stored
+  const action = await choose('Unlocking for agents', [
+    ...(wallet && !isPasskeyWallet(wallet) && process.platform !== 'win32'
+      ? [{ value: 'unlock', label: `Unlock ${walletLabel(wallet)} in the ethnym agent…` }]
+      : []),
+    ...(keys.length ? [{ value: 'lock', label: 'Lock everything' }] : []),
+    ...(wallet && !isPasskeyWallet(wallet) ? [{ value: 'link', label: `Link ${walletLabel(wallet)} to an SSH key…` }] : []),
+    ...(wallet && links.length ? [{ value: 'unlink', label: `Remove ${walletLabel(wallet)}'s SSH link` }] : []),
+  ])
+  if (action === 'lock') {
+    await agentRequest({ type: 'remove-all' })
+    return p.log.success('Locked everything. The agent stops when it holds nothing.')
+  }
+  if (!wallet) return
+  if (action === 'unlink') {
+    return p.log.success((await unlinkSshKey(wallet)) ? 'Removed the link. The password still works.' : 'It had no SSH link.')
+  }
+  if (action === 'link') {
+    const keysInAgent = await run('Asking your ssh-agent for its keys…', () => listSshIdentities(), (k) => `${k.length} keys`)
+    const usable = keysInAgent.filter((k) => k.deterministic)
+    if (!usable.length) throw new WalletError('SSH_KEY_NOT_FOUND', 'No Ed25519 or RSA key in the ssh-agent', { hint: 'ECDSA and security keys sign differently every time.' })
+    const fingerprint = await choose('Which key?', usable.map((k) => ({ value: k.fingerprint, label: k.comment || k.type, hint: `${k.type} ${k.fingerprint}` })))
+    const password = await walletPassword(wallet, { always: true })
+    await run('Linking…', async () => linkSshKey(wallet, password, await pickSshKey(fingerprint)), (l) => `Linked to ${l.key.comment || l.key.fingerprint}`)
+    return
+  }
+  const lifetime = await choose<number | null>('For how long?', [
+    { value: 3600, label: '1 hour' },
+    { value: 900, label: '15 minutes' },
+    { value: 28800, label: '8 hours' },
+    { value: null, label: 'Until I lock it' },
+  ])
+  const confirm = await yes('Confirm each signature in a desktop dialog?', true)
+  const password = await walletPassword(wallet)
+  await run(`Unlocking ${walletLabel(wallet)}…`, async () => {
+    const privateKey = await accountPrivateKey(wallet, password)
+    await ensureAgent()
+    report('Handing the key to the ethnym agent…')
+    unwrap(await agentRequest({ type: 'add', address: wallet.address as `0x${string}`, label: walletLabel(wallet), privateKey, lifetimeSeconds: lifetime, confirm }))
+  }, () => `Unlocked ${walletLabel(wallet)} for agents`)
+}

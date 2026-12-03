@@ -8,6 +8,7 @@ import {
   removeRpc,
   resetRpc,
   setDefaultChain,
+  setInteractiveMode,
   setOfflineMode,
   useRpc,
 } from '../lib/settings-store'
@@ -19,6 +20,7 @@ const rpcEntry = z.object({ id: z.string(), name: z.string().optional(), url: z.
 const settingsOutput = z.object({
   chain: z.enum(chainNames).describe('Default chain'),
   offline: z.boolean().describe('Offline mode: no network requests; sends are signed but not broadcast'),
+  ui: z.enum(['app', 'menu']).describe('What \`ethnym\` opens'),
   rpcs: z
     .array(z.object({ chain: z.enum(chainNames), url: z.string(), custom: z.boolean() }))
     .describe('The RPC each chain uses'),
@@ -29,6 +31,7 @@ async function showSettings() {
   return {
     chain: await defaultChain(),
     offline: settings.offlineMode,
+    ui: settings.ui ?? 'app',
     rpcs: chainNames.map((chain) => {
       const active = activeRpcFor(settings, chains[chain].id)
       return { chain, url: active?.url ?? defaultRpcUrl(chain), custom: active !== null }
@@ -48,6 +51,16 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
     run: async ({ args }) => {
       await setDefaultChain(args.chain)
       return showSettings()
+    },
+  })
+
+  settings.command('ui', {
+    description: 'What \`ethnym\` with no arguments opens: the full-screen app (like the web wallet) or the menus',
+    args: z.object({ mode: z.enum(['app', 'menu']) }),
+    output: z.object({ ui: z.enum(['app', 'menu']) }),
+    run: async ({ args }) => {
+      await setInteractiveMode(args.mode)
+      return { ui: args.mode }
     },
   })
 

@@ -1,4 +1,5 @@
 import { WalletError } from './errors'
+import { withSpinnerPaused } from './progress'
 
 /**
  * Whether ethnym may ask the person at the keyboard. Agents read stdout through
@@ -35,7 +36,12 @@ export async function confirm(question: string): Promise<boolean> {
   return /^y(es)?$/i.test(answer.trim())
 }
 
-function readLine(label: string, { mask }: { mask: boolean }): Promise<string> {
+function readLine(label: string, options: { mask: boolean }): Promise<string> {
+  // A spinner would draw over the prompt.
+  return withSpinnerPaused(() => readLineNow(label, options))
+}
+
+function readLineNow(label: string, { mask }: { mask: boolean }): Promise<string> {
   if (!canPrompt()) {
     throw new WalletError('TTY_REQUIRED', 'This needs an answer from a person at a terminal')
   }

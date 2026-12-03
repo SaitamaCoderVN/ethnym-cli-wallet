@@ -7,6 +7,9 @@ import { registerSendCommands } from './commands/send'
 import { registerSettingsCommands } from './commands/settings'
 import { registerUnlockCommands } from './commands/unlock'
 import { wallet } from './commands/wallet'
+import { WalletError } from './lib/errors'
+import { isServingMcp } from './lib/input'
+import { createSpinner, type Spinner, withProgress } from './lib/progress'
 
 const cli = Cli.create('ethnym', {
   version: pkg.version,
@@ -15,6 +18,39 @@ const cli = Cli.create('ethnym', {
   // `npm i -g <package.json name>`. Releases ship as binaries on GitHub instead.
   update: false,
 })
+
+// Progress for people at a terminal: a spinner on stderr with what's happening
+// now, from the lib's progress reports. It appears on the first report, so
+// instant commands draw nothing, and never for agents or MCP.
+cli.use(async (_c, next) => {
+  if (!process.stderr.isTTY || isServingMcp()) return next()
+  let spinner: Spinner | undefined
+  try {
+    await withProgress((message) => {
+      spinner ??= createSpinner(message)
+      spinner.update(message)
+    }, next)
+  } finally {
+    spinner?.stop()
+  }
+})
+
+// The interactive modes, listed for --help and --llms. src/index.ts opens them
+// at a terminal; anywhere else they explain themselves.
+for (const [name, description] of [
+  ['app', 'Open the full-screen app, laid out like the web wallet (needs a terminal)'],
+  ['menu', 'Open the menus: one question at a time, with selectors and submenus (needs a terminal)'],
+] as const) {
+  cli.command(name, {
+    description,
+    mcp: false,
+    run: () => {
+      throw new WalletError('TTY_REQUIRED', `\`ethnym ${name}\` is for people at a terminal`, {
+        hint: 'Agents and scripts use the subcommands, e.g. \`ethnym balance\`, or --mcp.',
+      })
+    },
+  })
+}
 
 cli.command(wallet).command(keystore).command(shamir).command(backup)
 registerAssetCommands(cli)

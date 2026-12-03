@@ -32,6 +32,7 @@ import {
 } from '@/lib/wallet-meta'
 import type { Wallet, WalletKeystore } from '@/types/wallet'
 import { WalletError } from './errors'
+import { reportBeforeBlocking } from './progress'
 import { readStore, updateStore, writeStore } from './store'
 
 // Saved wallets: the web wallet's "wallets" list, in ~/.ethnym/wallets.json.
@@ -198,6 +199,7 @@ export type CreateOptions = {
 
 export async function createPasswordWallet({ kind, name, password, dice, vanityKey }: CreateOptions) {
   requireName(name)
+  await reportBeforeBlocking('Encrypting the new wallet with your password…')
   const record = withWalletErrors(() => {
     if (vanityKey) return encryptPrivateKey(vanityKey, password, name)
     if (dice) return createWalletFromDice(kind, dice.die, dice.rolls, password, name)
@@ -232,6 +234,7 @@ export function normalizeSecret(input: string): { type: 'private-key'; secret: H
 export async function importSecretWallet({ secret, name, password }: { secret: string; name: string; password: string }) {
   requireName(name)
   const normalized = normalizeSecret(secret)
+  await reportBeforeBlocking('Encrypting it with your password…')
   return addRecord(withWalletErrors(() => importWallet(normalized.secret, password, name)))
 }
 
@@ -290,7 +293,9 @@ async function toWalletRecord(
   if (!name) throw new WalletError('INVALID_INPUT', 'A keystore from another wallet needs a name: pass --name')
   if (!password) throw new WalletError('PASSWORD_REQUIRED', 'A keystore from another wallet needs its password')
   const keystore = value as unknown as PlainKeystore
-  const secret = await withWalletErrors(async () => decryptSecret(keystore, await password()))
+  const typed = await password()
+  await reportBeforeBlocking('Opening the keystore with its password…')
+  const secret = withWalletErrors(() => decryptSecret(keystore, typed))
   const address =
     secret.type === 'private-key' ? privateKeyToAccount(secret.privateKey).address : mnemonicToAccount(secret.phrase).address
   if (keystore.address && !sameAddress(`0x${keystore.address.replace(/^0x/i, '')}`, address)) {
@@ -316,6 +321,7 @@ export function walletAccounts(wallet: Wallet, wallets: Wallet[]): Wallet[] {
 /** Saves the next account of a phrase wallet and selects it. */
 export async function addAccount(wallet: Wallet, password: string): Promise<WalletSummary> {
   const wallets = await loadWallets()
+  await reportBeforeBlocking('Decrypting the wallet to find its next account…')
   const added = await withWalletErrors(() =>
     addWalletAccount(
       wallet,
@@ -333,7 +339,10 @@ export async function addAccount(wallet: Wallet, password: string): Promise<Wall
  * a cache of its passkey (which can't be asked for here), so it needs no check.
  */
 export async function deleteWallet(wallet: Wallet, password: string): Promise<void> {
-  if (!isPasskeyWallet(wallet)) await withWalletErrors(() => checkWalletAccess(wallet, password))
+  if (!isPasskeyWallet(wallet)) {
+    await reportBeforeBlocking('Checking the password…')
+    await withWalletErrors(() => checkWalletAccess(wallet, password))
+  }
   const wallets = await loadWallets()
   await saveWallets(wallets.filter((w) => !isRecord(w, wallet)))
   const state = await loadState()
@@ -343,6 +352,7 @@ export async function deleteWallet(wallet: Wallet, password: string): Promise<vo
 /** The secret phrase or private key, for backup. A hidden wallet's passphrase isn't part of it. */
 export async function revealSecret(wallet: Wallet, password: string): Promise<string> {
   if (isShamirWallet(wallet)) throw new WalletError('INVALID_INPUT', "A Shamir wallet's backup is its shares")
+  await reportBeforeBlocking('Decrypting…')
   return secretToString(await withWalletErrors(() => revealWalletSecret(wallet, password)))
 }
 

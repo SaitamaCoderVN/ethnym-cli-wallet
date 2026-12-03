@@ -2,6 +2,7 @@ import { createPublicClient, http } from 'viem'
 import type { RpcEntry, WalletSettings } from '@/types/setting'
 import { type ChainName, chainList, chainNames, chains, defaultRpcUrl } from './chains'
 import { WalletError } from './errors'
+import { hostOf, report } from './progress'
 import { readStore, writeStore } from './store'
 
 /**
@@ -15,7 +16,11 @@ export type Settings = WalletSettings & {
   activeRpcs?: Record<string, RpcEntry>
   /** The chain commands and the UI use by default. */
   chain?: ChainName
+  /** What `ethnym` with no arguments opens: the full-screen app, or the menus. */
+  ui?: InteractiveMode
 }
+
+export type InteractiveMode = 'app' | 'menu'
 
 const DEFAULTS: Settings = { rpcList: [], activeRpc: null, offlineMode: false }
 
@@ -35,6 +40,10 @@ export async function defaultChain(): Promise<ChainName> {
 
 export async function setDefaultChain(chain: ChainName): Promise<Settings> {
   return saveSettings({ ...(await loadSettings()), chain })
+}
+
+export async function setInteractiveMode(ui: InteractiveMode): Promise<Settings> {
+  return saveSettings({ ...(await loadSettings()), ui })
 }
 
 export async function setOfflineMode(offlineMode: boolean): Promise<Settings> {
@@ -94,6 +103,7 @@ export async function addRpc({ url, name, chain }: { url: string; name?: string 
   const settings = await loadSettings()
   const chainId = chains[chain].id
   if (!settings.offlineMode) {
+    report(`Checking that ${hostOf(url)} answers for ${chain}…`)
     let actual: number
     try {
       actual = await createPublicClient({ transport: http(url.trim(), { retryCount: 0, timeout: 10_000 }) }).getChainId()

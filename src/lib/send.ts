@@ -24,6 +24,7 @@ import { type ChainName, chainList, chains } from './chains'
 import { contactAddress } from './contacts'
 import { WalletError } from './errors'
 import { connect, type Network, resolveTarget, rpc, type Target } from './network'
+import { hostOf, report } from './progress'
 import { loadSettings } from './settings-store'
 import { type SignerOptions, walletSigner } from './signer'
 import { findWalletByLabel, loadWallets } from './wallets'
@@ -148,6 +149,7 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
   const speed = SPEED_PERCENT[input.speed ?? 'normal']
 
   if (asset.kind === 'erc20') {
+    report(`Checking your ${asset.token.symbol} balance…`)
     const held = await rpc(() => client.readContract({ address: call.to, abi: erc20Abi, functionName: 'balanceOf', args: [from] }))
     if (max) {
       if (held === 0n) throw new WalletError('INSUFFICIENT_FUNDS', `No ${asset.token.symbol} to send`)
@@ -158,10 +160,12 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     }
   }
   if (asset.kind === 'erc721') {
+    report(`Checking this wallet owns #${asset.tokenId}…`)
     const owner = await estimate(() => client.readContract({ address: call.to, abi: erc721Abi, functionName: 'ownerOf', args: [asset.tokenId] }))
     if (getAddress(owner) !== from) throw new WalletError('NOT_OWNER', `Token #${asset.tokenId} is owned by ${getAddress(owner)}, not this wallet`)
   }
 
+  report('Reading network fees, the nonce and your balance…')
   const [fees, nonce, balance] = await rpc(() =>
     Promise.all([
       client.estimateFeesPerGas(),
@@ -172,6 +176,7 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
   const maxFeePerGas = (fees.maxFeePerGas * speed) / 100n
   const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas * speed) / 100n
   // A "max" send is estimated with nothing attached, then sends what's left after the fee.
+  report('Estimating gas…')
   const gas = await estimate(() => client.estimateGas({ account: from, ...call }))
   const fee = gas * maxFeePerGas
   const symbol = chains[input.chain].nativeCurrency.symbol
@@ -226,6 +231,7 @@ export async function executeSend(
   if (signer.address.toLowerCase() !== prepared.wallet.address.toLowerCase()) {
     throw new WalletError('INVALID_SECRET', "The unlocked key isn't this wallet's")
   }
+  if (signer.via === 'password') report('Signing…')
   const signedTransaction = await signer.signTransaction(prepared.transaction)
   const hash = keccak256(signedTransaction)
   const base = { hash, signedTransaction, signedWith: signer.via, explorerUrl: explorerUrl(prepared.transaction.chainId, hash) }
@@ -276,12 +282,19 @@ export function explorerUrl(chainId: number, hash: string): string | null {
 }
 
 async function broadcastRaw(network: Network, serializedTransaction: Hex): Promise<void> {
+  report(`Broadcasting to ${hostOf(network.rpcUrl)}…`)
   await rpc(() => network.client.sendRawTransaction({ serializedTransaction }))
 }
 
 async function waitForReceipt(network: Network, hash: Hex): Promise<TransactionReceipt> {
+  const started = Date.now()
+  const tick = () => report(`Sent ${hash.slice(0, 10)}…, waiting for it to be mined (${Math.round((Date.now() - started) / 1000)}s)…`)
+  tick()
+  const timer = setInterval(tick, 1000)
   try {
-    return await network.client.waitForTransactionReceipt({ hash, timeout: 180_000 })
+    const receipt = await network.client.waitForTransactionReceipt({ hash, timeout: 180_000 })
+    report(`Mined in block ${receipt.blockNumber}`)
+    return receipt
   } catch (error) {
     if (error instanceof BaseError && /timed out|timeout/i.test(error.shortMessage)) {
       throw new WalletError('TX_TIMEOUT', `Sent, but not mined within 3 minutes: ${hash}`, {
@@ -290,6 +303,8 @@ async function waitForReceipt(network: Network, hash: Hex): Promise<TransactionR
       })
     }
     return rpc(() => Promise.reject(error))
+  } finally {
+    clearInterval(timer)
   }
 }
 
@@ -354,6 +369,7 @@ export async function prepareRawSend(wallet: Wallet, raw: RawTransactionInput, r
   }
   const network = await connect(chain, rpcUrl)
   const { client } = network
+  report('Filling in the nonce, gas and fees…')
   const fees = given.maxFeePerGas === undefined || given.maxPriorityFeePerGas === undefined ? await rpc(() => client.estimateFeesPerGas()) : undefined
   const transaction = {
     chainId: raw.chainId,

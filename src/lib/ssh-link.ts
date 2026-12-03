@@ -4,7 +4,8 @@ import { checkWalletAccess } from '@/lib/ethnym-wallet'
 import { isPasskeyWallet, isShamirWallet, walletLabel } from '@/lib/wallet-meta'
 import type { Wallet, WalletKeystore } from '@/types/wallet'
 import { WalletError } from './errors'
-import { listSshIdentities, type SshIdentity, sshSign } from './ssh-agent'
+import { report, reportBeforeBlocking } from './progress'
+import { listSshIdentities, type SshIdentity, sshAgentSocket, sshSign } from './ssh-agent'
 import { readStore, writeStore } from './store'
 import { withWalletErrors } from './wallets'
 
@@ -101,7 +102,9 @@ function unsupported(key: SshIdentity) {
  */
 export async function linkSshKey(wallet: Wallet, password: string, key: SshIdentity, socketPath?: string): Promise<SshLinkSummary> {
   const id = keystoreId(wallet)
+  await reportBeforeBlocking('Checking the password…')
   await withWalletErrors(() => checkWalletAccess(wallet, password))
+  report('Asking your ssh-agent to sign a test message, twice, to check it repeats…')
   const salt = crypto.getRandomValues(new Uint8Array(32))
   const first = await sshSign(key, challenge(salt), socketPath)
   const second = await sshSign(key, challenge(salt), socketPath)
@@ -144,7 +147,7 @@ function summarizeLink({ label, address, createdAt, key }: SshLink): SshLinkSumm
  * isn't linked or the key isn't in the agent right now (the caller then asks
  * another way).
  */
-export async function passwordFromSshAgent(wallet: Wallet, socketPath = process.env.SSH_AUTH_SOCK): Promise<string | undefined> {
+export async function passwordFromSshAgent(wallet: Wallet, socketPath = sshAgentSocket()): Promise<string | undefined> {
   if (!socketPath || isPasskeyWallet(wallet) || isShamirWallet(wallet)) return undefined
   let id: string
   try {
@@ -157,6 +160,7 @@ export async function passwordFromSshAgent(wallet: Wallet, socketPath = process.
   const key = (await listSshIdentities(socketPath).catch(() => [])).find((k) => k.fingerprint === link.key.fingerprint)
   if (!key) return undefined
   const salt = fromBase64(link.salt)
+  report(`Unlocking with your SSH key (${link.key.comment || link.key.fingerprint})…`)
   const signature = await sshSign(key, challenge(salt), socketPath)
   try {
     const plain = await crypto.subtle.decrypt(

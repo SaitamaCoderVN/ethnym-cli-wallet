@@ -25,6 +25,8 @@ Use Bun only. Never run Node, npm or npx.
 - **Always show full addresses** in the UI. Truncated addresses invite address poisoning.
 - **MCP read/write split.** Mark read-only commands with `mcp: { annotations: { readOnlyHint: true } }`. Anything that signs or sends must stay a write tool (the default), so MCP clients ask for approval.
 - **Never prompt when stdout isn't a TTY.** Agents would hang. Fail with a coded error and a `hint` instead.
+- **Say what is happening.** Anything that waits (network, key derivation, mining) calls `report()` (`src/lib/progress.ts`) with a message ending in "…"; call `reportBeforeBlocking()` before synchronous key derivation so the message shows first. The CLI shows reports as a stderr spinner, the app and the menus as loaders.
+- **Three modes, one lib.** `src/tui/` (the app), `src/menu/` (the menus) and `src/commands/` (the CLI) all call `src/lib/`; a feature reaches all three.
 - **Verify in a real binary.** Check UI and packaging changes with `bun run build`, not just `bun test`. Several problems (Ink devtools, macOS signatures) only show up in the compiled binary.
 
 ## Release build gotchas (scripts/build.ts)

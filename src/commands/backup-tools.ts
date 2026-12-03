@@ -9,6 +9,7 @@ import { passphraseError, type ShareProgress, shareProgress } from '@/lib/slip39
 import { WalletError } from '../lib/errors'
 import { readInput } from '../lib/input'
 import { readNewPassword, readPassword } from '../lib/password'
+import { report } from '../lib/progress'
 import { canPrompt, promptSecret } from '../lib/prompt'
 import { describeScheme, parseScheme, toSlip39 } from '../lib/shamir-scheme'
 import { normalizeSecret, withWalletErrors } from '../lib/wallets'
@@ -89,6 +90,7 @@ shamir.command('create', {
     if (!options.outDir && !canPrompt()) {
       throw new WalletError('TTY_REQUIRED', 'Shares are only shown at a terminal', { hint: 'Pass --out-dir to write them to files.' })
     }
+    report('Making a new secret and splitting it into shares…')
     const backup = await createShamirBackup(Number(options.strength) as 128 | 256, toSlip39(scheme))
     const shares = backup.groups.flatMap((words, groupIndex) =>
       words.map((share, memberIndex) => {
@@ -165,6 +167,7 @@ shamir.command('open', {
       const error = passphraseError(passphrase)
       if (error) throw new WalletError('INVALID_INPUT', error)
     }
+    report('Combining the shares…')
     const opened = await openShamirWallet(progress.selection, passphrase, 'Shamir wallet')
     try {
       const account = options.account > 1 ? shamirWalletAccount(opened, options.account - 1) : opened

@@ -7,7 +7,7 @@ import { backupFileName, createBackup, openBackup, restoreBackup } from '../../l
 import { normalizeSecret, withWalletErrors } from '../../lib/wallets'
 import { Form, type FormValues } from '../components/Form'
 import { usePanel, useAppState } from '../state'
-import { errorText } from '../util'
+import { errorText, paint, track } from '../util'
 
 const TOOLS = [
   { label: 'Encrypt', value: 'encrypt' },
@@ -59,18 +59,21 @@ export function KeystorePanel() {
     setError(undefined)
     try {
       if (v.tool === 'decrypt') {
-        setBusy('Decrypting…')
+        setBusy('Reading the keystore file…')
         let json: Parameters<typeof decryptSecret>[0]
         try {
           json = JSON.parse(await readFile((v.path ?? '').trim(), 'utf8'))
         } catch {
           throw new Error("Can't read that file as JSON")
         }
+        setBusy('Decrypting the keystore with its password…')
+        await paint()
         const secret = withWalletErrors(() => decryptSecret(json, v.password ?? ''))
         return setResult(['Anyone who sees this controls the wallet:', secretToString(secret)])
       }
       if (v.password !== v.confirm) throw new Error("The passwords don't match")
-      setBusy('Encrypting…')
+      setBusy('Encrypting it with your password…')
+      await paint()
       const record = withWalletErrors(() => importWallet(normalizeSecret(v.secret ?? '').secret, v.password ?? '', v.name ?? ''))
       const file = resolve(`${(v.name ?? '').replace(/ /g, '-')}-DO_NOT_DELETE.json`)
       await writeFile(file, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
@@ -138,25 +141,25 @@ export function DeviceBackupPanel() {
     setError(undefined)
     try {
       if (v.action === 'restore') {
-        setBusy('Restoring…')
+        setBusy('Reading the backup file…')
         let json: unknown
         try {
           json = JSON.parse(await readFile((v.path ?? '').trim(), 'utf8'))
         } catch {
           throw new Error("Can't read that file as JSON")
         }
-        const counts = await restoreBackup(await openBackup(json, v.password ?? ''))
+        const counts = await track(setBusy, 'Decrypting the backup…', async () => restoreBackup(await openBackup(json, v.password ?? '')))
         app.refresh()
         return setResult(
           `Restored ${counts.wallets.added} wallets, ${counts.contacts.added} contacts, ${counts.activity.added} activity records (already here: ${counts.wallets.skipped} wallets)`,
         )
       }
       if (v.password !== v.confirm) throw new Error("The passwords don't match")
-      setBusy('Encrypting…')
       const out = (v.path ?? '').trim() || '.'
       const isDir = await stat(out).then((s) => s.isDirectory(), () => false)
       const file = resolve(isDir ? join(out, backupFileName()) : out)
-      const { backup, counts } = await createBackup(v.password ?? '')
+      const { backup, counts } = await track(setBusy, 'Gathering wallets, contacts, settings and activity…', () => createBackup(v.password ?? ''))
+      setBusy(`Writing ${file}…`)
       await writeFile(file, `${JSON.stringify(backup, null, 2)}\n`, { mode: 0o600 })
       setResult(`Wrote ${file}: ${counts.wallets} wallets, ${counts.contacts} contacts, ${counts.activity} activity records`)
     } catch (e) {

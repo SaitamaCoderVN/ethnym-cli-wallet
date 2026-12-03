@@ -6,6 +6,7 @@ import type { Wallet } from '@/types/wallet'
 import { agentRequest, unwrap } from './agent/client'
 import { WalletError } from './errors'
 import { type PasswordSource, readPassword } from './password'
+import { report, reportBeforeBlocking } from './progress'
 import { passwordFromSshAgent } from './ssh-link'
 import { withWalletErrors } from './wallets'
 
@@ -29,19 +30,20 @@ const AGENT_SIGN_TIMEOUT_MS = 150_000
  */
 export async function walletSigner(wallet: Wallet, options: SignerOptions = {}): Promise<LocalAccount & { via: 'agent' | 'password' }> {
   const status = await agentRequest({ type: 'status' }).catch(() => undefined)
-  const held = status?.ok && status.keys?.some((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
-  if (held) return { ...agentAccount(wallet.address as Address, options.hint), via: 'agent' }
+  const held = status?.ok ? status.keys?.find((k) => k.address.toLowerCase() === wallet.address.toLowerCase()) : undefined
+  if (held) return { ...agentAccount(wallet.address as Address, options.hint, held.confirm), via: 'agent' }
 
   if (isPasskeyWallet(wallet)) {
     throw new WalletError('PASSKEY_UNSUPPORTED', `${walletLabel(wallet)} is a passkey wallet, which only the web wallet can unlock`)
   }
   const password = !needsPassword(wallet) ? '' : (options.password ?? (await readPassword(options, walletLabel(wallet), wallet)))
+  if (needsPassword(wallet)) await reportBeforeBlocking(`Decrypting ${walletLabel(wallet)}'s keystore…`)
   const account = await withWalletErrors(() => unlockWallet(wallet, password, options.passphrase ?? ''))
   return Object.assign(account as LocalAccount, { via: 'password' as const })
 }
 
 /** An account whose transactions the ethnym agent signs. */
-function agentAccount(address: Address, hint: SignerOptions['hint']): LocalAccount {
+function agentAccount(address: Address, hint: SignerOptions['hint'], confirm: boolean): LocalAccount {
   const unsupported = async (): Promise<never> => {
     throw new WalletError('INVALID_INPUT', 'The ethnym agent only signs transactions')
   }
@@ -50,6 +52,7 @@ function agentAccount(address: Address, hint: SignerOptions['hint']): LocalAccou
     signMessage: unsupported,
     signTypedData: unsupported,
     async signTransaction(transaction) {
+      report(confirm ? 'Waiting for you to approve it in the desktop dialog…' : 'Signing with the ethnym agent…')
       const response = await agentRequest(
         { type: 'sign-transaction', address, transaction: serializeTransaction(transaction as TransactionSerializable), hint },
         { timeoutMs: AGENT_SIGN_TIMEOUT_MS },

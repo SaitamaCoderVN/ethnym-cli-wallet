@@ -2,15 +2,19 @@
 
 The ETHnym wallet for the terminal. One binary serves both people and agents:
 
-- **People** run `ethnym` with no arguments and get an interactive UI (Ink).
-- **Agents and scripts** run subcommands with flags. Output is structured (TOON by default, `--json` for JSON) and errors carry stable codes. The same binary is also an MCP server.
+- **`ethnym app`**: a full-screen app laid out like the web wallet (Ink), all by keyboard.
+- **`ethnym menu`**: one question at a time, with selectors and submenus.
+- **Subcommands and flags** for agents, scripts and power users. Output is structured (TOON by default, `--json` for JSON) and errors carry stable codes. The same binary is also an MCP server.
+
+`ethnym` alone opens the app, or the menus after `ethnym settings ui menu`. Whatever takes a moment says what it's doing, with a loader: "Looking up vitalik.eth on ENS…", "Estimating gas…", "Waiting for it to be mined (12s)…". In the CLI that's a spinner on stderr, only when a person is at the terminal.
 
 It is the terminal counterpart of the ETHnym web wallet, browser extension and mobile apps. By default it reads from `rpc.zxstim.com`.
 
 ## Usage
 
 ```sh
-ethnym                                     # interactive UI
+ethnym                                     # the app (or the menus: ethnym settings ui menu)
+ethnym menu                                # selectors and submenus
 ethnym balance vitalik.eth                 # Ethereum mainnet
 ethnym balance 0xd8dA…6045 --chain base    # any address, any supported chain
 ethnym balance vitalik.eth --json          # JSON for scripts
@@ -107,7 +111,7 @@ ETHNYM_PASSWORD=… ethnym …          # or --password-file: for headless use
 ```
 
 - **The ethnym agent** holds only the unlocked account's key, behind a socket in a folder only you can open. The confirm dialog describes the transaction from its own bytes (recipient, amount, network, fee), so a caller can't show one thing and have another signed. Not available on Windows yet.
-- **An ssh-agent link** stores the password encrypted with a key derived from your SSH key's signature over a random salt kept on this device. A server you `ssh -A` into can ask your agent to sign, but without the salt it can't open the password. ECDSA and security-key (sk-) keys can't be used: their signatures change every time.
+- **An ssh-agent link** works with any agent that sets `SSH_AUTH_SOCK` (OpenSSH, 1Password, Bitwarden, KeePassXC, gpg-agent) and, on Windows, the built-in OpenSSH agent's pipe. It stores the password encrypted with a key derived from your SSH key's signature over a random salt kept on this device. A server you `ssh -A` into can ask your agent to sign, but without the salt it can't open the password. ECDSA and security-key (sk-) keys can't be used: their signatures change every time.
 
 ### For agents
 
@@ -144,6 +148,7 @@ src/
   commands/        incur commands (args, options, output schemas)
   lib/             wallet logic shared by the CLI and the UI
   types/           wallet record types, shared with the web wallet
+  menu/            menu mode (@clack/prompts): one question at a time
   tui/             Ink app: App.tsx (shell and keys), state.tsx, pages.ts, panels/, components/ (Form, ScrollList…)
 scripts/build.ts   compiles the standalone executables
 test/              bun test; RPC calls go to a local mock, never the network

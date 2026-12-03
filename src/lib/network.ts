@@ -3,6 +3,7 @@ import { mainnet } from 'viem/chains'
 import { normalize } from 'viem/ens'
 import { type ChainName, chains } from './chains'
 import { WalletError } from './errors'
+import { hostOf, report } from './progress'
 import { assertOnline, rpcUrlFor } from './settings-store'
 
 /** Turns viem's transport and RPC errors into a retryable RPC_ERROR. */
@@ -26,6 +27,7 @@ export async function connect(chain: ChainName, rpcOverride?: string): Promise<N
   await assertOnline()
   const rpcUrl = await rpcUrlFor(chain, rpcOverride)
   const client = createPublicClient({ chain: chains[chain], transport: http(rpcUrl, { batch: true }) }) as PublicClient
+  report(`Connecting to ${hostOf(rpcUrl)} (${chains[chain].name})…`)
   const chainId = await rpc(() => client.getChainId())
   if (chainId !== chains[chain].id) {
     throw new WalletError('CHAIN_MISMATCH', `The RPC is on chain ${chainId}, but ${chain} is chain ${chains[chain].id}`, {
@@ -70,6 +72,7 @@ export async function resolveTarget(
   }
 
   await assertOnline()
+  report(`Looking up ${name} on ENS…`)
   // Resolves the mainnet (coin type 60) address. Sending on L2s should resolve
   // the chain-specific address per ENSIP-19 instead.
   const client = createPublicClient({ chain: mainnet, transport: http(mainnetRpcUrl ?? (await rpcUrlFor('ethereum'))) })

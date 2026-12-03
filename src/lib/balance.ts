@@ -1,6 +1,7 @@
 import { type Address, formatUnits } from 'viem'
 import { type ChainName, chains } from './chains'
 import { connect, resolveTarget, rpc } from './network'
+import { report } from './progress'
 import { findWalletByLabel } from './wallets'
 
 export type BalanceRequest = {
@@ -32,8 +33,9 @@ export async function getBalance({ target, chain, rpcUrl }: BalanceRequest): Pro
     findWallet: findWalletByLabel,
   })
   const network = await connect(chain, rpcUrl)
-  const wei = await rpc(() => network.client.getBalance({ address }))
   const { nativeCurrency } = chains[chain]
+  report(`Reading the ${nativeCurrency.symbol} balance…`)
+  const wei = await rpc(() => network.client.getBalance({ address }))
   return {
     address,
     ensName,

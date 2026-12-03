@@ -6,7 +6,7 @@ import { addContact, removeContact, searchContacts } from '../../lib/contacts'
 import { Form, type FormValues } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
-import { errorText, type Status, toneColor } from '../util'
+import { errorText, type Status, toneColor, track } from '../util'
 
 const HINT = '↑↓ move · a add · / search · x delete'
 
@@ -72,18 +72,17 @@ export function ContactsPanel() {
 
   if (mode === 'add') {
     const submit = async (v: FormValues) => {
-      setBusy('Adding…')
       setError(undefined)
       try {
         const chain = (v.chain ?? '').trim()
         if (chain && !/^\d+$/.test(chain)) throw new Error('Chain must be a numeric chain ID')
-        const added = await addContact({
+        const added = await track(setBusy, `Adding ${(v.name ?? '').trim()}…`, () => addContact({
           name: v.name ?? '',
           address: v.address ?? '',
           chain: chain ? Number(chain) : null,
           tags: (v.tags ?? '').split(','),
           note: v.note,
-        })
+        }))
         setStatus({ tone: 'ok', text: `Added ${added.name}: ${added.address}` })
         setMode('list')
         app.refresh()

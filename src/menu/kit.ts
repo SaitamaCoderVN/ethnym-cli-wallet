@@ -1,0 +1,122 @@
+import * as p from '@clack/prompts'
+import { walletLabel } from '@/lib/wallet-meta'
+import type { Wallet } from '@/types/wallet'
+import { withProgress } from '../lib/progress'
+import { qrForTerminal } from '../lib/qr-text'
+import { errorText, knownPassword } from '../tui/util'
+
+// The building blocks of menu mode: prompts that go back on esc, a spinner
+// that shows the lib's progress messages, and secrets shown on the alternate
+// screen so they don't stay in the terminal's scrollback.
+
+/** Thrown when someone presses esc or ctrl+c at a prompt: back to the menu above. */
+export class Back extends Error {
+  constructor() {
+    super('back')
+  }
+}
+
+/** A prompt's answer, or Back when it was cancelled. */
+function answer<T>(value: T): Exclude<T, symbol> {
+  if (p.isCancel(value)) throw new Back()
+  return value as Exclude<T, symbol>
+}
+
+export async function choose<T>(message: string, options: { value: T; label: string; hint?: string }[], initialValue?: T): Promise<T> {
+  return answer(await p.select<T>({ message, options: options as never, initialValue, maxItems: 12 }))
+}
+
+export async function ask(
+  message: string,
+  { placeholder, initial, optional = false, validate }: { placeholder?: string; initial?: string; optional?: boolean; validate?: (v: string) => string | undefined } = {},
+): Promise<string> {
+  const value = answer(
+    await p.text({
+      message,
+      placeholder,
+      initialValue: initial,
+      validate: (v) => (!optional && !(v ?? '').trim() ? 'Required' : validate?.(v ?? '')),
+    }),
+  )
+  return (value ?? '').trim()
+}
+
+export async function askSecret(message: string, { optional = false } = {}): Promise<string> {
+  return answer(await p.password({ message, validate: (v) => (!optional && !v ? 'Required' : undefined) })) ?? ''
+}
+
+export async function askFile(message: string): Promise<string> {
+  return answer(await p.path({ message }))
+}
+
+export async function yes(message: string, initialValue = true): Promise<boolean> {
+  return answer(await p.confirm({ message, initialValue }))
+}
+
+/** A new password, typed twice. */
+export async function newPassword(what: string): Promise<string> {
+  for (;;) {
+    const first = await askSecret(`New password for ${what}`)
+    const second = await askSecret('Type it again')
+    if (first === second) return first
+    p.log.warn("The passwords don't match. Try again.")
+  }
+}
+
+/** A wallet's password, unless it's known (ETHNYM_PASSWORD or a linked SSH key). */
+export async function walletPassword(wallet: Wallet, { always = false } = {}): Promise<string> {
+  if (!always) {
+    const known = await knownPassword(wallet)
+    if (known !== undefined) return known
+  }
+  return askSecret(`Password for ${walletLabel(wallet)}`)
+}
+
+/**
+ * Runs `fn` behind a spinner that says what's happening: `first` right away,
+ * then the lib's progress messages, with the time it has taken. Ends with
+ * `done` (or the last message), or the error.
+ */
+export async function run<T>(first: string, fn: () => Promise<T>, done?: (result: T) => string): Promise<T> {
+  const spinner = p.spinner({ indicator: 'timer' })
+  let last = first
+  spinner.start(first)
+  try {
+    const result = await withProgress((message) => {
+      last = message
+      spinner.message(message)
+    }, fn)
+    spinner.stop(done ? done(result) : last.replace(/…$/, ''))
+    return result
+  } catch (error) {
+    spinner.error(errorText(error))
+    throw new Shown(error)
+  }
+}
+
+/** An error the spinner already showed. */
+export class Shown extends Error {
+  constructor(readonly original: unknown) {
+    super(errorText(original))
+  }
+}
+
+/**
+ * Shows something sensitive on the terminal's alternate screen, and wipes it
+ * when the person is done reading: it never reaches the scrollback.
+ */
+export async function showPrivately(title: string, lines: string[]): Promise<void> {
+  process.stdout.write('\u001B[?1049h\u001B[H')
+  try {
+    p.note(lines.join('\n'), title)
+    await p.text({ message: 'Press enter to hide it', placeholder: '' })
+  } finally {
+    process.stdout.write('\u001B[?1049l')
+  }
+}
+
+export function showQr(text: string): void {
+  process.stdout.write(`${qrForTerminal(text)}\n`)
+}
+
+export { p }

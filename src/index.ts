@@ -2,14 +2,20 @@
 import cli from './cli'
 import { reserveStdinForProtocol } from './lib/input'
 
-// A human in a terminal with no arguments gets the interactive UI. Everything
-// else (subcommands, flags, pipes, agents, --mcp) goes through the incur CLI.
-// The UI is imported lazily so CLI calls don't load React and Ink.
-if (process.argv.length <= 2 && process.stdin.isTTY && process.stdout.isTTY) {
-  const { runTui } = await import('./tui/run')
-  await runTui()
+// Three ways in:
+// - `ethnym` in a terminal opens an interactive mode (the full-screen app, or the
+//   menus: `ethnym settings ui` picks), and `ethnym app` / `ethnym menu` open either.
+// - Everything else (subcommands, flags, pipes, agents, --mcp) is the incur CLI.
+const args = process.argv.slice(2)
+const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY)
+const mode = args.length === 0 ? 'default' : args.length === 1 && (args[0] === 'app' || args[0] === 'menu') ? args[0] : undefined
+
+if (terminal && mode) {
+  const { loadSettings } = await import('./lib/settings-store')
+  const { runInteractive } = await import('./interactive')
+  await runInteractive(mode === 'default' ? ((await loadSettings()).ui ?? 'app') : mode)
 } else {
   // Over MCP, stdin carries the protocol: commands must not read secrets from it.
-  if (process.argv.includes('--mcp')) reserveStdinForProtocol()
+  if (args.includes('--mcp')) reserveStdinForProtocol()
   await cli.serve()
 }

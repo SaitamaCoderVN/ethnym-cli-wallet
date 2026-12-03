@@ -40,12 +40,12 @@ let loaded = [
 
 let server: Server
 let dir: string
-const socket = () => join(dir, 'agent')
-const unix = process.platform !== 'win32'
+const pipe = `\\\\.\\pipe\\ethnym-ssh-test-${crypto.randomUUID()}`
+const socket = () => (windows ? pipe : join(dir, 'agent'))
+const windows = process.platform === 'win32'
 beforeAll(async () => {
-  // Unix sockets under /tmp; these tests are skipped on Windows.
-  if (!unix) return
-  dir = mkdtempSync('/tmp/ethnym-ssh-')
+  // A Unix socket, or on Windows a named pipe, like the OpenSSH agent's.
+  dir = windows ? '' : mkdtempSync('/tmp/ethnym-ssh-')
   server = createServer((conn) => {
     conn.on('data', (chunk: Buffer) => {
       const msg = new Uint8Array(chunk).slice(4)
@@ -70,13 +70,24 @@ beforeAll(async () => {
   process.env.SSH_AUTH_SOCK = socket()
 })
 afterAll(() => {
-  if (!unix) return
   server.close()
-  rmSync(dir, { recursive: true, force: true })
+  if (!windows) rmSync(dir, { recursive: true, force: true })
   delete process.env.SSH_AUTH_SOCK
 })
 
-describe.skipIf(process.platform === 'win32')('ssh-agent unlock', () => {
+describe('ssh-agent unlock', () => {
+  test('finds the agent: SSH_AUTH_SOCK, or the Windows OpenSSH pipe', async () => {
+    const { sshAgentSocket } = await import('../src/lib/ssh-agent')
+    expect(sshAgentSocket()).toBe(socket())
+    const saved = process.env.SSH_AUTH_SOCK
+    delete process.env.SSH_AUTH_SOCK
+    try {
+      expect(sshAgentSocket()).toBe(windows ? String.raw`\\.\pipe\openssh-ssh-agent` : undefined)
+    } finally {
+      process.env.SSH_AUTH_SOCK = saved
+    }
+  })
+
   test('lists keys and marks which can unlock a wallet', async () => {
     const keys = await listSshIdentities()
     expect(keys.map((k) => [k.type, k.deterministic])).toEqual([

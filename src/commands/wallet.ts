@@ -9,6 +9,7 @@ import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { WalletError } from '../lib/errors'
 import { readInput } from '../lib/input'
 import { readNewPassword, readPassword } from '../lib/password'
+import { report } from '../lib/progress'
 import { canPrompt } from '../lib/prompt'
 import {
   addAccount,
@@ -125,16 +126,14 @@ wallet.command('create', {
   },
 })
 
-/** Runs a vanity search, with progress on stderr at a terminal. */
+/** Runs a vanity search, reporting how it's going. */
 async function searchVanity(pattern: VanityPattern) {
-  const show = process.stderr.isTTY
-  const key = await findVanityKey(pattern, {
-    onProgress: show
-      ? ({ tried, rate }) => process.stderr.write(`\rTried ${tried.toLocaleString()} keys, ${Math.round(rate).toLocaleString()} a second`)
-      : undefined,
+  const want = `0x${pattern.prefix}…${pattern.suffix}`
+  report(`Searching for an address like ${want}…`)
+  return findVanityKey(pattern, {
+    onProgress: ({ tried, rate }) =>
+      report(`Searching for an address like ${want}: tried ${tried.toLocaleString()} keys, ${Math.round(rate).toLocaleString()} a second…`),
   })
-  if (show) process.stderr.write('\n')
-  return key
 }
 
 const importOutput = z.object({

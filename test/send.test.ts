@@ -7,6 +7,7 @@ import { serveAgent } from '../src/lib/agent/server'
 import { findToken } from '../src/lib/assets'
 import { addContact } from '../src/lib/contacts'
 import { broadcast, executeSend, parseRawTransaction, prepareRawSend, prepareSend } from '../src/lib/send'
+import { withProgress } from '../src/lib/progress'
 import { setOfflineMode } from '../src/lib/settings-store'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
 import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
@@ -49,6 +50,30 @@ describe('sending', () => {
       expect(result.explorerUrl).toBe(`https://etherscan.io/tx/${result.hash}`)
       expect(chain.sent[0]).toMatchObject({ from: ANVIL[0], to: VITALIK, value: parseEther('0.1') })
       expect(await loadActivity()).toMatchObject([{ txHash: result.hash, type: 'native', nativeValue: parseEther('0.1').toString(), to: VITALIK }])
+    } finally {
+      chain.stop()
+    }
+  })
+
+  test('reports each step, so a loader always says what is happening', async () => {
+    const { chain, base } = await setup()
+    const messages: string[] = []
+    try {
+      await withProgress(
+        (m) => messages.push(m),
+        async () => executeSend(await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' })),
+      )
+      const steps = messages.map((m) => m.replace(/\(\d+s\)/, '(Ns)').replace(/0x[0-9a-f]{8}…/, '0x…').replace(/block \d+/, 'block N').replace(/localhost:\d+/, 'localhost'))
+      expect([...new Set(steps)]).toEqual([
+        'Connecting to localhost (Ethereum)…',
+        'Reading network fees, the nonce and your balance…',
+        'Estimating gas…',
+        "Decrypting Anvil's keystore…",
+        'Signing…',
+        'Broadcasting to localhost…',
+        'Sent 0x…, waiting for it to be mined (Ns)…',
+        'Mined in block N',
+      ])
     } finally {
       chain.stop()
     }

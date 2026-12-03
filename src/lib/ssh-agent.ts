@@ -67,8 +67,22 @@ class Reader {
   }
 }
 
+/**
+ * Where the ssh-agent listens: SSH_AUTH_SOCK, which OpenSSH, 1Password,
+ * Bitwarden, KeePassXC, gpg-agent and Secretive all set, or on Windows the
+ * built-in OpenSSH agent's named pipe when the variable isn't set.
+ */
+export function sshAgentSocket(): string | undefined {
+  if (process.env.SSH_AUTH_SOCK) return process.env.SSH_AUTH_SOCK
+  if (process.platform === 'win32') return WINDOWS_OPENSSH_AGENT
+  return undefined
+}
+
+/** The pipe Windows' "OpenSSH Authentication Agent" service listens on: \\.\pipe\openssh-ssh-agent. */
+export const WINDOWS_OPENSSH_AGENT = String.raw`\\.\pipe\openssh-ssh-agent`
+
 /** One request and its reply, each framed by a 4-byte length. */
-function exchange(message: Uint8Array, socketPath = process.env.SSH_AUTH_SOCK): Promise<Bytes> {
+function exchange(message: Uint8Array, socketPath = sshAgentSocket()): Promise<Bytes> {
   if (!socketPath) {
     throw new WalletError('SSH_AGENT_UNAVAILABLE', 'No ssh-agent is running (SSH_AUTH_SOCK is not set)', {
       hint: 'Start one with `eval "$(ssh-agent)"` and add a key with `ssh-add`.',
@@ -93,7 +107,14 @@ function exchange(message: Uint8Array, socketPath = process.env.SSH_AUTH_SOCK): 
     })
     socket.on('error', (error) => {
       clearTimeout(timer)
-      reject(new WalletError('SSH_AGENT_UNAVAILABLE', `Can't reach the ssh-agent: ${error.message}`))
+      reject(
+        new WalletError('SSH_AGENT_UNAVAILABLE', `Can't reach the ssh-agent: ${error.message}`, {
+          hint:
+            process.platform === 'win32'
+              ? 'Start the "OpenSSH Authentication Agent" service, or set SSH_AUTH_SOCK to your agent.'
+              : 'Check SSH_AUTH_SOCK, and that the agent is running.',
+        }),
+      )
     })
   })
 }

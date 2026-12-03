@@ -4,6 +4,7 @@ import tokenList from '../data/token-list.json'
 import { type ChainName, chains } from './chains'
 import { WalletError } from './errors'
 import { connect, rpc } from './network'
+import { report } from './progress'
 import { readStore, writeStore } from './store'
 
 // Tokens and NFT collections: the web wallet's bundled lists (Uniswap's default
@@ -84,6 +85,7 @@ export async function findToken(chain: ChainName, query: string): Promise<TokenL
 export async function lookupToken(chain: ChainName, address: string, rpcUrl?: string): Promise<TokenListToken> {
   const contract = checkAddress(address)
   const { client, chainId } = await connect(chain, rpcUrl)
+  report("Reading the token's name, symbol and decimals…")
   const [name, symbol, decimals] = await rpc(() =>
     client.multicall({
       contracts: (['name', 'symbol', 'decimals'] as const).map((functionName) => ({ address: contract, abi: erc20Abi, functionName })),
@@ -124,6 +126,7 @@ export async function removeCustomToken(chain: ChainName, address: string): Prom
 export async function addCustomNft(chain: ChainName, address: string, rpcUrl?: string): Promise<NftCollection> {
   const contract = checkAddress(address)
   const { client, chainId } = await connect(chain, rpcUrl)
+  report("Reading the collection's name and symbol…")
   const [name, symbol] = await rpc(() =>
     client.multicall({
       contracts: (['name', 'symbol'] as const).map((functionName) => ({ address: contract, abi: erc721Abi, functionName })),
@@ -179,6 +182,7 @@ export async function getTokenBalances({
   const { client, chainId } = await connect(chain, rpcUrl)
   const tokens = knownTokens(chainId, await customTokens())
   if (!tokens.length) return []
+  report(`Reading ${tokens.length} token balances…`)
   const results = await rpc(() =>
     client.multicall({
       contracts: tokens.map((t) => ({ address: t.address, abi: erc20Abi, functionName: 'balanceOf' as const, args: [owner] as const })),
@@ -234,6 +238,7 @@ export async function getNftHoldings({
   const { client, chainId } = await connect(chain, rpcUrl)
   const collections = knownNfts(chainId, await customNfts())
   if (!collections.length) return []
+  report(`Checking ${collections.length} NFT collections…`)
   const counts = await rpc(() =>
     client.multicall({
       contracts: collections.map((c) => ({ address: c.address, abi: erc721Abi, functionName: 'balanceOf' as const, args: [owner] as const })),
@@ -253,6 +258,7 @@ export async function getNftHoldings({
       args: [owner, BigInt(index)] as const,
     })),
   )
+  if (idCalls.length) report(`Reading the ids of ${idCalls.length} NFTs…`)
   const ids = idCalls.length ? await rpc(() => client.multicall({ contracts: idCalls, allowFailure: true })) : []
 
   let offset = 0

@@ -6,6 +6,7 @@ import { loadActivity } from './activity'
 import { customNfts, customTokens, type NftCollection, type TokenListToken } from './assets'
 import { loadContacts } from './contacts'
 import { WalletError } from './errors'
+import { report } from './progress'
 import { loadSettings, type Settings } from './settings-store'
 import { readStore, writeStore } from './store'
 import { loadState, loadWallets, selectWallet } from './wallets'
@@ -55,6 +56,7 @@ export async function createBackup(password: string): Promise<{ backup: WalletBa
     customTokens: await customTokens(),
     customNfts: await customNfts(),
   }
+  report('Encrypting the backup with your password (600,000 rounds of PBKDF2)…')
   const { kdfSalt, iv, data } = await encrypt(JSON.stringify(contents), password)
   const backup: WalletBackup = {
     format: 'wallet-backup',
@@ -103,6 +105,7 @@ export async function openBackup(json: unknown, password: string): Promise<Backu
     })
   }
   let plaintext: string
+  report('Decrypting the backup…')
   try {
     plaintext = await decrypt({ kdfSalt: encryption.kdfSalt, iv: encryption.iv, data: file.data }, password)
   } catch {
@@ -147,6 +150,7 @@ function merge<T>(existing: T[], incoming: T[] | undefined, key: (item: T) => st
  * selection is.
  */
 export async function restoreBackup(contents: BackupContents): Promise<RestoreCounts> {
+  report('Merging it into this device…')
   const wallets = merge(await loadWallets(), contents.wallets, (w) => w.address.toLowerCase())
   const contacts = merge(await loadContacts(), contents.contacts, (c) => c.address.toLowerCase())
   const activity = merge(await loadActivity(), contents.activity, (a) => `${a.chainId}:${a.txHash.toLowerCase()}`)

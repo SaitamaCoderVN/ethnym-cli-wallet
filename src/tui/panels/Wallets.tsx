@@ -37,7 +37,8 @@ import {
 import { Form, type FormValues } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
-import { errorText, knownPassword, type Status, toneColor } from '../util'
+import { withProgress } from '../../lib/progress'
+import { errorText, knownPassword, type Status, toneColor, track } from '../util'
 import { ShamirCreate, ShamirOpen } from './Shamir'
 
 type Mode =
@@ -178,6 +179,7 @@ export function WalletsPanel() {
       <WithPassword
         wallet={target}
         title={`Add the next account of ${walletLabel(target)}`}
+        working="Adding the next account…"
         onCancel={cancel}
         run={async (password) => {
           const added = await addAccount(target, password)
@@ -192,6 +194,7 @@ export function WalletsPanel() {
       <WithPassword
         wallet={target}
         title="Open a hidden wallet: the same phrase with a passphrase"
+        working="Opening the hidden wallet…"
         note="Every passphrase opens a wallet, so a typo opens a different, empty one. Check the address before receiving funds. Nothing about it is saved."
         extra={[{ key: 'passphrase', label: 'Passphrase', kind: 'secret' }]}
         onCancel={cancel}
@@ -212,6 +215,7 @@ export function WalletsPanel() {
         title={`Delete ${walletLabel(target)} (${target.address})?`}
         note="Without a backup it can't be restored. Other accounts of the same phrase stay."
         submitLabel="Delete"
+        working="Deleting…"
         alwaysAsk={!isPasskeyWallet(target)}
         onCancel={cancel}
         run={async (password) => {
@@ -284,6 +288,7 @@ function WithPassword({
   extra = [],
   submitLabel = 'Continue',
   alwaysAsk = false,
+  working,
   run,
   onDone,
   onCancel,
@@ -295,6 +300,8 @@ function WithPassword({
   submitLabel?: string
   /** Ask even when the password is known, to confirm something destructive. */
   alwaysAsk?: boolean
+  /** The loader's first message. */
+  working: string
   run: (password: string, values: FormValues) => Promise<string>
   onDone: (message: string) => void
   onCancel: () => void
@@ -310,10 +317,9 @@ function WithPassword({
   const fields = [...(asks ? [{ key: 'password', label: `Password for ${walletLabel(wallet)}`, kind: 'secret' as const }] : []), ...extra]
 
   const submit = async (values: FormValues) => {
-    setBusy('Working…')
     setError(undefined)
     try {
-      onDone(await run(values.password ?? known ?? '', values))
+      onDone(await track(setBusy, working, () => run(values.password ?? known ?? '', values)))
     } catch (e) {
       setError(errorText(e))
       setBusy(undefined)
@@ -421,16 +427,19 @@ function CreateWallet({ onDone, onCancel, onShamir }: { onDone: (m: string) => v
         const pattern = { prefix: normalizeVanityPart(v.prefix ?? '', 'prefix'), suffix: normalizeVanityPart(v.suffix ?? '', 'suffix') }
         const problem = vanityError(pattern)
         if (problem) throw new WalletError('INVALID_INPUT', problem)
-        setBusy('Searching…')
+        const want = `0x${pattern.prefix}…${pattern.suffix}`
+        setBusy(`Searching for an address like ${want}…`)
         vanityKey = await findVanityKey(pattern, {
           signal: controller.signal,
-          onProgress: ({ tried, rate }) => setBusy(`Searching… tried ${tried.toLocaleString()} keys, ${Math.round(rate).toLocaleString()} a second`),
+          onProgress: ({ tried, rate }) =>
+            setBusy(`Searching for an address like ${want}: tried ${tried.toLocaleString()} keys, ${Math.round(rate).toLocaleString()} a second…`),
         })
       } else if (v.method === 'd6' || v.method === 'd16') {
         dice = { die: v.method, rolls: normalizeRolls(v.rolls ?? '', v.method) }
       }
-      setBusy('Encrypting…')
-      const created = await createPasswordWallet({ kind, name: v.name ?? '', password: v.password ?? '', dice, vanityKey })
+      const created = await track(setBusy, 'Creating the wallet…', () =>
+        createPasswordWallet({ kind, name: v.name ?? '', password: v.password ?? '', dice, vanityKey }),
+      )
       const steps = dice
         ? [
             `Rolls: ${formatRolls(dice.rolls)}`,
@@ -478,15 +487,16 @@ function ImportWallet({ onDone, onCancel }: { onDone: (m: string) => void; onCan
     setError(undefined)
     try {
       if (v.from === 'file') {
-        setBusy('Importing…')
+        setBusy('Reading the file…')
         const json = JSON.parse(await Bun.file((v.path ?? '').trim()).text())
-        const result = await importKeystores(json, { name: v.name || undefined, password: async () => v.password ?? '' })
+        const result = await track(setBusy, 'Importing…', () => importKeystores(json, { name: v.name || undefined, password: async () => v.password ?? '' }))
         const skipped = result.skipped.length ? `, ${result.skipped.length} already here` : ''
         return onDone(`Imported ${result.imported.map((w) => w.label).join(', ') || 'nothing'}${skipped}`)
       }
       if (v.password !== v.confirm) return setError("The passwords don't match")
-      setBusy('Encrypting…')
-      const imported = await importSecretWallet({ secret: v.secret ?? '', name: v.name ?? '', password: v.password ?? '' })
+      const imported = await track(setBusy, 'Checking the secret…', () =>
+        importSecretWallet({ secret: v.secret ?? '', name: v.name ?? '', password: v.password ?? '' }),
+      )
       onDone(`Imported ${imported.label}: ${imported.address}`)
     } catch (e) {
       setError(e instanceof SyntaxError || (e as NodeJS.ErrnoException).code === 'ENOENT' ? "Can't read that file as JSON" : errorText(e))
@@ -547,6 +557,7 @@ function Reveal({ wallet, onClose }: { wallet: Wallet; onClose: () => void }) {
       wallet={wallet}
       title={`Reveal the secret of ${walletLabel(wallet)}`}
       submitLabel="Reveal"
+      working="Decrypting…"
       alwaysAsk={needsPassword(wallet)}
       onCancel={onClose}
       run={async (password) => {

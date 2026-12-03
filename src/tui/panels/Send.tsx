@@ -19,7 +19,8 @@ import {
 import { signsWithoutPassword } from '../../lib/signer'
 import { Form, type FormValues } from '../components/Form'
 import { usePanel, useAppState } from '../state'
-import { errorText } from '../util'
+import { withProgress } from '../../lib/progress'
+import { errorText, track } from '../util'
 
 type Step =
   | { kind: 'form'; values: FormValues }
@@ -71,10 +72,11 @@ export function SendPanel() {
     const { prepared, asks } = step
     const to = prepared.recipient.ensName ?? prepared.recipient.walletLabel
     const send = async (v: FormValues) => {
-      setBusy(prepared.network ? 'Sending… waiting for it to be mined' : 'Signing…')
       setError(undefined)
       try {
-        const result = await executeSend(prepared, { password: asks ? v.password : undefined })
+        const result = await track(setBusy, asks ? 'Decrypting the keystore…' : 'Signing…', () =>
+          executeSend(prepared, { password: asks ? v.password : undefined }),
+        )
         setStep({ kind: 'done', result, prepared })
         app.refresh()
       } catch (e) {
@@ -164,9 +166,10 @@ export function SendPanel() {
   }
 
   const review = async (v: FormValues) => {
-    setBusy('Checking…')
+    setBusy(v.what === 'raw' ? 'Checking the transaction…' : `Checking the send to ${(v.to ?? '').trim()}…`)
     setError(undefined)
     try {
+      await withProgress(setBusy, async () => {
       let prepared: PreparedSend
       if (v.what === 'raw') {
         prepared = await prepareRawSend(wallet, parseRawTransaction(v.json ?? ''))
@@ -188,6 +191,7 @@ export function SendPanel() {
         })
       }
       setStep({ kind: 'review', prepared, asks: !(await signsWithoutPassword(wallet)), values: v })
+      })
     } catch (e) {
       setError(errorText(e))
     } finally {

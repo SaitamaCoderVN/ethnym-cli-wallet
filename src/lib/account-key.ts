@@ -7,6 +7,7 @@ import { DEFAULT_DERIVATION_PATH, hasPassphrase, isPasskeyWallet, isShamirWallet
 import type { Wallet, WalletKeystore } from '@/types/wallet'
 import { WalletError } from './errors'
 import { revealPasskeyWalletSecret } from './passkey-wallet'
+import { reportBeforeBlocking } from './progress'
 import { withWalletErrors } from './wallets'
 
 /**
@@ -28,6 +29,7 @@ export async function accountPrivateKey(wallet: Wallet, password: string, passph
     const hidden = hasPassphrase(wallet)
     const effective = passphrase || sessionPassphrase(wallet.id) || ''
     if (hidden && !effective) throw new WalletError('PASSWORD_REQUIRED', 'This hidden wallet needs its passphrase')
+    await reportBeforeBlocking('Decrypting the keystore…')
     const secret = withWalletErrors(() => decryptSecret(wallet as WalletKeystore, password))
     if (secret.type === 'private-key') {
       key = secret.privateKey

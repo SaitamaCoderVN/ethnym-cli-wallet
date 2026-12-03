@@ -10,7 +10,7 @@ import { qrRows } from '../../lib/qr-text'
 import { describeScheme, SCHEME_PRESETS, toSlip39 } from '../../lib/shamir-scheme'
 import { Form, type FormValues } from '../components/Form'
 import { usePanel } from '../state'
-import { errorText } from '../util'
+import { errorText, track } from '../util'
 
 type Share = { label: ShareLabel; words: string }
 
@@ -94,9 +94,10 @@ export function ShamirCreate({ onDone }: { onDone: () => void }) {
 
   const submit = async (v: FormValues) => {
     const preset = SCHEME_PRESETS.find((p) => p.label === v.scheme)!.scheme
-    setBusy('Making shares…')
     try {
-      const backup = await createShamirBackup(Number(v.strength) as 128 | 256, toSlip39(preset))
+      const backup = await track(setBusy, 'Making a new secret and splitting it into shares…', () =>
+        createShamirBackup(Number(v.strength) as 128 | 256, toSlip39(preset)),
+      )
       const list = backup.groups.flatMap((words, groupIndex) =>
         words.map((w, memberIndex) => {
           const group = preset.groups[groupIndex]!
@@ -170,9 +171,8 @@ export function ShamirOpen({ onOpen, onCancel }: { onOpen: (wallet: ShamirWallet
     const passphrase = v.passphrase ?? ''
     const bad = passphrase ? passphraseError(passphrase) : undefined
     if (bad) return setError(bad)
-    setBusy('Opening…')
     try {
-      onOpen(await openShamirWallet(progress!.selection, passphrase, (v.name ?? '').trim() || 'Shamir wallet'))
+      onOpen(await track(setBusy, 'Combining the shares…', () => openShamirWallet(progress!.selection, passphrase, (v.name ?? '').trim() || 'Shamir wallet')))
     } catch (e) {
       setError(errorText(e))
       setBusy(undefined)

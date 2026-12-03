@@ -6,6 +6,7 @@ import { parseDuration } from '../lib/agent/protocol'
 import { serveAgent } from '../lib/agent/server'
 import { WalletError } from '../lib/errors'
 import { readPassword } from '../lib/password'
+import { report } from '../lib/progress'
 import { listSshLinks, linkSshKey, pickSshKey, unlinkSshKey } from '../lib/ssh-link'
 import { listSshIdentities } from '../lib/ssh-agent'
 import { resolveWallet } from '../lib/wallets'
@@ -50,6 +51,7 @@ export function registerUnlockCommands(cli: Cli.Cli<any, any, any>) {
       const password = await readPassword(options, label, wallet)
       const privateKey = await accountPrivateKey(wallet, password)
       await ensureAgent()
+      report('Handing the key to the ethnym agent…')
       unwrap(
         await agentRequest({
           type: 'add',
