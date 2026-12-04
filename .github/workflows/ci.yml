@@ -28,6 +28,14 @@ jobs:
       - if: runner.os == 'macOS'
         run: bun run build:native
       - run: bun test
+      # install/cli.ps1 can only be checked on Windows: it must at least parse.
+      - name: Parse the PowerShell installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/install/cli.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
       - run: bun run build
       - name: Smoke test the binary
         shell: bash

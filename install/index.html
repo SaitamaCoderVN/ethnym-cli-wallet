@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install ethnym</title>
+<style>
+  body { font: 16px/1.6 ui-sans-serif, system-ui, sans-serif; max-width: 46rem; margin: 3rem auto; padding: 0 1.25rem; color: #111; background: #fff; }
+  @media (prefers-color-scheme: dark) { body { color: #eee; background: #111; } a { color: #9cf; } }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre { padding: .8rem 1rem; border: 1px solid #8884; border-radius: 6px; overflow-x: auto; }
+  h1 { font-size: 1.5rem; }
+</style>
+</head>
+<body>
+<h1>Install ethnym, the ETHnym wallet for the terminal</h1>
+<p>macOS and Linux:</p>
+<pre>curl -fsSL https://install.ethnym.com/cli.sh | sh</pre>
+<p>Windows (PowerShell):</p>
+<pre>irm https://install.ethnym.com/cli.ps1 | iex</pre>
+<p>With Node or Bun:</p>
+<pre>npm install --global @ethnym/cli</pre>
+<p>The scripts download the binary for your machine from the <a href="https://github.com/zxstimlabs/ethnym-cli-wallet/releases">GitHub release</a>, check its SHA-256, and, with the GitHub CLI logged in, its build provenance. Read them first: <a href="cli.sh">cli.sh</a>, <a href="cli.ps1">cli.ps1</a>. Source: <a href="https://github.com/zxstimlabs/ethnym-cli-wallet">github.com/zxstimlabs/ethnym-cli-wallet</a>.</p>
+</body>
+</html>

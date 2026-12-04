@@ -13,6 +13,15 @@ It is the terminal counterpart of the ETHnym web wallet, browser extension and m
 ## Install
 
 ```sh
+curl -fsSL https://install.ethnym.com/cli.sh | sh    # macOS and Linux
+irm https://install.ethnym.com/cli.ps1 | iex         # Windows (PowerShell)
+```
+
+The script picks your machine's binary from the latest [GitHub release](https://github.com/zxstimlabs/ethnym-cli-wallet/releases), checks its SHA-256 and, if the GitHub CLI (`gh`) is logged in, its build provenance (that this repository's release workflow built it), then installs it to `~/.ethnym/bin` (Windows: `%LOCALAPPDATA%\ethnym\bin`) without sudo. `sh -s -- v0.1.0` (Windows: `$env:ETHNYM_VERSION`) picks a release, and `ETHNYM_VERIFY=strict` refuses to install unless the provenance checks out. Read it first with `curl -fsSL https://install.ethnym.com/cli.sh -o cli.sh && less cli.sh && sh cli.sh`. The scripts are [`install/`](install) in this repository, published by GitHub Pages.
+
+With Node or Bun:
+
+```sh
 npm install --global @ethnym/cli     # or: bun add --global @ethnym/cli, pnpm add --global @ethnym/cli
 npx @ethnym/cli balance vitalik.eth  # without installing
 ```
@@ -182,6 +191,7 @@ scripts/build.ts   compiles the standalone executables (and, on macOS, embeds ET
 scripts/build-native.ts   builds ETHnym.app: a universal executable, the icon, Info.plist, signed
 scripts/npm-packages.ts   lays out the npm packages from the release binaries
 npm/ethnym.js      @ethnym/cli's launcher: runs the installed platform package's binary
+install/           cli.sh and cli.ps1, served at install.ethnym.com by GitHub Pages (pages.yml, from main)
 test/              bun test; RPC calls go to a local mock, never the network
 ```
 

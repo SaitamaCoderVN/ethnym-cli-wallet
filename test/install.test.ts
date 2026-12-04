@@ -1,0 +1,112 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// install/cli.sh against a fake release: stand-ins for curl (serving files
+// from a folder, logging the URLs) and gh. Never touches the network.
+
+const ASSETS = ['ethnym-darwin-arm64', 'ethnym-darwin-x64', 'ethnym-linux-arm64', 'ethnym-linux-x64']
+let dir = ''
+let release = ''
+let bin = ''
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'ethnym-install-'))
+  release = join(dir, 'release')
+  bin = join(dir, 'fake-bin')
+  mkdirSync(release)
+  mkdirSync(bin)
+  const sums: string[] = []
+  for (const asset of ASSETS) {
+    const body = `#!/bin/sh\necho 9.9.9\n`
+    writeFileSync(join(release, asset), body)
+    sums.push(`${new Bun.CryptoHasher('sha256').update(body).digest('hex')}  ${asset}`)
+  }
+  writeFileSync(join(release, 'SHA256SUMS'), `${sums.join('\n')}\n`)
+  // curl: -I with -w prints where /releases/latest "redirects"; otherwise copies the URL's file name from the release folder to -o.
+  writeFileSync(
+    join(bin, 'curl'),
+    `#!/bin/sh
+url=""; out=""; head=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift ;;
+    -fsSLI) head=1 ;;
+    https://*) url=$1 ;;
+  esac
+  shift
+done
+echo "$url" >> "${dir}/urls"
+if [ $head = 1 ]; then printf 'https://github.com/zxstimlabs/ethnym-cli-wallet/releases/tag/v9.9.9'; exit 0; fi
+cp "${release}/$(basename "$url")" "$out" 2> /dev/null || exit 22
+`,
+  )
+  chmodSync(join(bin, 'curl'), 0o755)
+})
+afterEach(() => rmSync(dir, { recursive: true, force: true }))
+
+function install(args: string[] = [], env: Record<string, string> = {}) {
+  const run = Bun.spawnSync(['sh', 'install/cli.sh', ...args], {
+    env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, ETHNYM_INSTALL_DIR: join(dir, 'installed'), SHELL: '/bin/zsh', ...env },
+    stdout: 'pipe',
+    stderr: 'pipe',
+  })
+  return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() }
+}
+const installed = () => join(dir, 'installed/ethnym')
+const urls = () => readFileSync(join(dir, 'urls'), 'utf8').trim().split('\n')
+
+describe.skipIf(process.platform === 'win32')('install/cli.sh', () => {
+  test('installs the latest release for this machine after checking the checksum', () => {
+    const { code, out } = install()
+    expect(code).toBe(0)
+    expect(out).toContain('Checksum OK.')
+    expect(out).toContain('Provenance not checked')
+    expect(out).toContain(`Installed 9.9.9 to ${installed()}`)
+    expect(out).toContain('isn\'t on your PATH')
+    expect(out).toContain('~/.zshrc')
+    expect(Bun.spawnSync([installed()]).stdout.toString()).toBe('9.9.9\n')
+    // It asked where latest points, then downloaded from that tag only.
+    expect(urls()[0]).toBe('https://github.com/zxstimlabs/ethnym-cli-wallet/releases/latest')
+    expect(urls().slice(1).every((u) => u.startsWith('https://github.com/zxstimlabs/ethnym-cli-wallet/releases/download/v9.9.9/'))).toBe(true)
+  })
+
+  test('a specific release, with or without the v', () => {
+    expect(install(['0.1.0']).code).toBe(0)
+    expect(urls().every((u) => u.includes('/download/v0.1.0/'))).toBe(true)
+    expect(install(['nightly']).err).toContain('a release looks like v0.1.0')
+  })
+
+  test('a checksum that doesn\'t match installs nothing', () => {
+    writeFileSync(join(release, 'SHA256SUMS'), ASSETS.map((a) => `${'0'.repeat(64)}  ${a}`).join('\n'))
+    const { code, err } = install()
+    expect(code).not.toBe(0)
+    expect(err).toContain('checksum mismatch')
+    expect(existsSync(installed())).toBe(false)
+  })
+
+  test('strict mode needs gh, and a failed provenance check installs nothing', () => {
+    const strict = install([], { ETHNYM_VERIFY: 'strict' })
+    expect(strict.code).not.toBe(0)
+    expect(strict.err).toContain('ETHNYM_VERIFY=strict needs the GitHub CLI')
+
+    // gh logged in, but the attestation doesn't verify.
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\n[ "$1" = auth ] && exit 0\necho "$@" > "${dir}/gh-args"\nexit 1\n`)
+    chmodSync(join(bin, 'gh'), 0o755)
+    const refused = install()
+    expect(refused.code).not.toBe(0)
+    expect(refused.err).toContain("the build provenance didn't check out")
+    expect(existsSync(installed())).toBe(false)
+    const args = readFileSync(join(dir, 'gh-args'), 'utf8')
+    expect(args).toContain('--signer-workflow zxstimlabs/ethnym-cli-wallet/.github/workflows/release.yml')
+    expect(args).toContain('--source-ref refs/tags/v9.9.9')
+    expect(args).toContain('--deny-self-hosted-runners')
+
+    // And one that does.
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexit 0\n')
+    const verified = install([], { ETHNYM_VERIFY: 'strict' })
+    expect(verified.code).toBe(0)
+    expect(verified.out).toContain('Provenance OK')
+  })
+})
