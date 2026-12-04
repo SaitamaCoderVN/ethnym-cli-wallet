@@ -19,6 +19,8 @@ npx @ethnym/cli balance vitalik.eth  # without installing
 
 The package brings the prebuilt binary for your platform (macOS, Linux with glibc, or Windows; arm64 or x64), so Bun isn't needed. The binaries are also on the [releases page](https://github.com/zxstimlabs/ethnym-cli-wallet/releases). For an MCP client, the command is `npx -y @ethnym/cli --mcp`.
 
+`@ethnym/cli-beta` is the `develop` branch, for testing: `npm install --global @ethnym/cli-beta`. Both install an `ethnym` command, so have one at a time.
+
 ## Usage
 
 ```sh
@@ -187,24 +189,56 @@ test/              bun test; RPC calls go to a local mock, never the network
 
 Bump `version` in `package.json`, then push a matching tag (`v0.1.0`). The release workflow does the rest:
 
-1. Builds all targets on macOS.
+1. Builds all targets on macOS, and attests each binary's build provenance.
 2. Runs each binary on its own OS after checking it against `SHA256SUMS`.
 3. Opens a **draft** GitHub release with the binaries and checksums. Publish the draft by hand.
-4. Publishes the npm packages from the same binaries (the `npm` job, in the `npm` environment): `@ethnym/cli-<platform>-<arch>` for each one, then `@ethnym/cli`, which depends on all of them optionally and runs the one npm installed (`npm/ethnym.js`). `bun run build:all && bun run npm:packages` lays them out in `dist/npm` locally.
+4. Stages the npm packages from the same binaries (the `npm` job, in the `npm` environment): `@ethnym/cli-<platform>-<arch>` for each one, then `@ethnym/cli`, which depends on all of them optionally and runs the one npm installed (`npm/ethnym.js`). Approve them on npm (below).
 
-### npm publishing
+Every push to `develop` does the same as a beta, without the GitHub release: `@ethnym/cli-beta` at `<version>-beta.<run>`, on prerelease versions of the same platform packages (under their `beta` dist-tag, so `@ethnym/cli` never picks them up). After a release, bump `version` on `develop`, so its betas count toward the next one.
 
-The workflow publishes with [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm trusts this repository's `release.yml` in the `npm` environment, so there's no token to leak, and each version gets a provenance statement. Setting it up, once:
+`bun run build:all && bun run npm:packages` lays the packages out in `dist/npm` locally (`--beta 0.2.0-beta.1` for a beta).
 
-1. **Publish the first version by hand.** Trusted publishing is configured on each package's page, so the packages must exist. On macOS, with an npm account in the `ethnym` org:
+### Approving on npm
+
+The workflow **stages** each version on npm with [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm trusts this repository's `release.yml` in the `npm` environment, so there's no token to leak. It may only stage, so nothing reaches npm until a maintainer approves it with 2FA (npm 11.15 or later):
+
+```sh
+npm stage list            # what's waiting, with ids
+npm stage download <id>   # the tarball, to look inside first
+npm stage approve <id>    # publish it (asks for 2FA); or Approve on npmjs.com
+npm stage reject <id>     # a beta you don't want
+```
+
+Approve the platform packages before the package that depends on them (`@ethnym/cli` or `@ethnym/cli-beta`).
+
+### Checking provenance
+
+- **npm:** each version's page on npmjs.com shows its provenance: built and signed on GitHub Actions, with links to the commit, the workflow run and the public Sigstore log entry. In a project that depends on it, `npm audit signatures` checks the registry signatures and provenance of what's installed.
+- **The binaries:** every release and beta binary has a [build provenance attestation](https://docs.github.com/actions/security-for-github-actions/using-artifact-attestations). Check a downloaded one, or the one npm installed (the same bytes), with the GitHub CLI:
+  ```sh
+  gh attestation verify ethnym-darwin-arm64 --repo zxstimlabs/ethnym-cli-wallet
+  gh attestation verify "$(npm root -g)/@ethnym/cli/node_modules/@ethnym/cli-darwin-arm64/bin/ethnym" --repo zxstimlabs/ethnym-cli-wallet
+  ```
+
+### Setting up npm, once
+
+For the seven packages (and again for any new platform package), with npm 11.10 or later:
+
+1. **Claim the names.** `npm trust` only works on packages that exist. The placeholders have no binary and sit under the `setup` dist-tag at `0.0.0-setup.0`, below any release.
    ```sh
-   bun run build:all && bun run npm:packages
+   bun run npm:packages --placeholders
    npm login
-   for dir in dist/npm/cli-*/ dist/npm/cli/; do npm publish "$dir"; done
+   for dir in dist/npm-placeholders/*/; do npm publish "$dir" --tag setup; done
    ```
-2. **Add the trusted publisher** on npmjs.com, for each of the six packages (Settings → Trusted publishing → GitHub Actions): organization `zxstimlabs`, repository `ethnym-cli-wallet`, workflow `release.yml`, environment `npm`. Allow `npm publish` (new configurations only allow `npm stage publish` until you tick it).
-3. **Then lock publishing down:** in each package's settings, require two-factor authentication and disallow tokens. Only the workflow (and you, with 2FA) can publish.
-4. **Optional:** give the `npm` environment required reviewers (repository Settings → Environments), so each release waits for your approval before it reaches npm, as the GitHub release waits as a draft.
+2. **Trust the workflow to stage, and nothing else:**
+   ```sh
+   for pkg in @ethnym/cli @ethnym/cli-beta @ethnym/cli-darwin-arm64 @ethnym/cli-darwin-x64 @ethnym/cli-linux-arm64 @ethnym/cli-linux-x64 @ethnym/cli-win32-x64; do
+     npm trust github "$pkg" --repo zxstimlabs/ethnym-cli-wallet --file release.yml --env npm --allow-stage-publish --yes
+   done
+   ```
+3. **Lock publishing down:** on npmjs.com, in each package's settings, require two-factor authentication and disallow tokens.
+
+### Binaries
 
 | File | Platform |
 |---|---|

@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFi
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pkg from '../package.json'
-import { NPM_PACKAGE, NPM_PLATFORMS, writeNpmPackages } from '../scripts/npm-packages'
+import { NPM_PACKAGE, NPM_PLATFORMS, PLACEHOLDER_VERSION, writeNpmPackages, writeNpmPlaceholders } from '../scripts/npm-packages'
 
 let dir = ''
 beforeEach(() => {
@@ -12,12 +12,13 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 /** Release binaries that are shell scripts, printing their arguments and exiting 3. */
-function fakeDist(): string {
-  const dist = join(dir, 'dist')
+function fakeDist(name = 'dist'): string {
+  const dist = join(dir, name)
   mkdirSync(dist)
   for (const p of NPM_PLATFORMS) writeFileSync(join(dist, p.binary), '#!/bin/sh\necho "ethnym got: $*"\nexit 3\n')
   return dist
 }
+const fakeDist2 = () => fakeDist('dist2')
 
 describe('npm packages', () => {
   test('one package per platform binary, and @ethnym/cli depending on them all', async () => {
@@ -50,6 +51,34 @@ describe('npm packages', () => {
     expect(readFileSync(join(dir, 'npm/cli-win32-x64/bin/ethnym.exe'), 'utf8')).toContain('ethnym got')
     if (process.platform !== 'win32') expect(statSync(join(dir, 'npm/cli-darwin-arm64/bin/ethnym')).mode & 0o111).toBe(0o111)
     expect(readFileSync(join(dir, 'npm/cli/LICENSE'), 'utf8')).toContain('Copyright (c) 2026 zxstimlabs')
+  })
+
+  test('placeholders claim the six names, below any release, with no binary', async () => {
+    const written = await writeNpmPlaceholders({ out: join(dir, 'placeholders') })
+    expect(written.map((w) => w.name)).toEqual([
+      '@ethnym/cli-darwin-arm64',
+      '@ethnym/cli-darwin-x64',
+      '@ethnym/cli-linux-arm64',
+      '@ethnym/cli-linux-x64',
+      '@ethnym/cli-win32-x64',
+      '@ethnym/cli',
+      '@ethnym/cli-beta',
+    ])
+    const main = JSON.parse(readFileSync(join(dir, 'placeholders/cli/package.json'), 'utf8'))
+    expect(main).toMatchObject({ name: '@ethnym/cli', version: PLACEHOLDER_VERSION, publishConfig: { access: 'public' }, files: ['LICENSE', 'README.md'] })
+    expect(main.bin).toBeUndefined()
+    expect(main.optionalDependencies).toBeUndefined()
+  })
+
+  test('a beta is @ethnym/cli-beta, on prerelease versions of the same platform packages', async () => {
+    await writeNpmPackages({ dist: fakeDist(), out: join(dir, 'npm'), name: '@ethnym/cli-beta', version: '0.2.0-beta.7' })
+    const main = JSON.parse(readFileSync(join(dir, 'npm/cli/package.json'), 'utf8'))
+    expect(main).toMatchObject({ name: '@ethnym/cli-beta', version: '0.2.0-beta.7', bin: { ethnym: 'bin/ethnym.js' } })
+    expect(main.description).toContain('develop branch')
+    expect(main.optionalDependencies['@ethnym/cli-darwin-arm64']).toBe('0.2.0-beta.7')
+    const platform = JSON.parse(readFileSync(join(dir, 'npm/cli-darwin-arm64/package.json'), 'utf8'))
+    expect(platform).toMatchObject({ name: '@ethnym/cli-darwin-arm64', version: '0.2.0-beta.7' })
+    await expect(writeNpmPackages({ dist: fakeDist2(), out: join(dir, 'npm2'), version: 'beta' })).rejects.toThrow(/isn't a version/)
   })
 
   test('refuses to lay out packages without every release binary', async () => {

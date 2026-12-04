@@ -1,20 +1,38 @@
 name: Release
 
-# Push a tag that matches package.json (e.g. v0.1.0). This builds every
-# target, runs each binary on its own OS, opens a draft GitHub release with
-# the binaries and SHA256SUMS (publish the draft by hand), and publishes the
-# npm packages (@ethnym/cli and one per platform). See "Releases" in README.md.
+# Releases and betas, from one workflow (npm trusts this file to stage them).
+#
+# A tag that matches package.json (e.g. v0.1.0) builds every target, runs each
+# binary on its own OS, opens a draft GitHub release with the binaries and
+# SHA256SUMS (publish the draft by hand), and stages @ethnym/cli on npm.
+#
+# A push to develop does the same as a beta: @ethnym/cli-beta at
+# <version>-beta.<run number>, and no GitHub release.
+#
+# Nothing reaches npm until a maintainer approves it with 2FA. Every binary
+# gets a GitHub build provenance attestation, and every npm version an npm
+# provenance statement. See "Releases" in README.md.
 on:
   push:
     tags: ['v*']
+    branches: [develop]
 
 permissions:
   contents: read
+
+# One beta at a time; a newer push supersedes one still building.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
   build:
     # macOS, so build.ts can re-sign the macOS executables.
     runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,11 +41,19 @@ jobs:
         with:
           bun-version-file: package.json
       - name: Check the tag matches package.json
+        if: github.ref_type == 'tag'
         run: test "v$(jq -r .version package.json)" = "$GITHUB_REF_NAME"
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun test
       - run: bun run build:all
+      # Signed statements, in GitHub and Sigstore's public log, that these
+      # exact bytes came from this workflow and commit:
+      #   gh attestation verify <binary> --repo zxstimlabs/ethnym-cli-wallet
+      # The npm packages carry the same bytes, so their binaries verify too.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/ethnym-*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -66,6 +92,7 @@ jobs:
           "dist/${{ matrix.bin }}" --llms > /dev/null
 
   release:
+    if: github.ref_type == 'tag'
     needs: smoke
     runs-on: ubuntu-latest
     permissions:
@@ -85,10 +112,10 @@ jobs:
   npm:
     needs: smoke
     runs-on: ubuntu-latest
-    # npm trusts this workflow (release.yml) in this environment to publish,
-    # with no token: trusted publishing, set per package on npmjs.com. Give
-    # the environment required reviewers in the repo's settings to approve
-    # each publish by hand.
+    # npm trusts this workflow (release.yml) in this environment to stage
+    # versions, with no token: trusted publishing, set per package with `npm
+    # trust`. It may only stage, so nothing reaches npm until a maintainer
+    # approves it with 2FA (`npm stage approve`, or on npmjs.com).
     environment: npm
     permissions:
       contents: read
@@ -109,19 +136,30 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      # Trusted publishing needs npm 11.5.1 or later.
+      # Trusted publishing needs npm 11.5.1 or later, staged publishing 11.15.0.
       - run: npm install --global npm@11.18.0
-      - run: bun run npm:packages
-      - name: Publish the platform packages, then @ethnym/cli
-        # With trusted publishing, npm adds provenance on its own. Versions
-        # already on npm are skipped, so a failed run can be rerun.
+      - name: Lay out the packages
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            bun run npm:packages
+          else
+            bun run npm:packages --beta "$(jq -r .version package.json)-beta.$GITHUB_RUN_NUMBER"
+          fi
+      - name: Stage the platform packages, then the package people install
+        # Releases go under the latest dist-tag. A beta's platform packages go
+        # under beta, so @ethnym/cli never sees them; @ethnym/cli-beta's own
+        # latest is its newest beta. Versions already on npm are skipped, so a
+        # failed run can be rerun.
         run: |
           for dir in dist/npm/cli-*/ dist/npm/cli/; do
             name=$(jq -r .name "$dir/package.json")
             version=$(jq -r .version "$dir/package.json")
+            tag=latest
+            if [ "$GITHUB_REF_TYPE" != tag ] && [ "$name" != @ethnym/cli-beta ]; then tag=beta; fi
             if npm view "$name@$version" version > /dev/null 2>&1; then
               echo "$name@$version is already on npm"
             else
-              npm publish "$dir"
+              npm stage publish "$dir" --tag "$tag" --provenance
             fi
           done
+          echo "Staged. Approve on npmjs.com, or: npm stage list, then npm stage approve <id>"
