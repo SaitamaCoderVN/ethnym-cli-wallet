@@ -13,7 +13,7 @@ bun run dev -- <args>        # run from source
 bun run build                # dist/ethnym for this machine
 ```
 
-Use Bun only. Never run Node, npm or npx.
+Use Bun only. Never run Node, npm or npx. The one exception is the release workflow's `npm` job, which publishes with the npm CLI (trusted publishing needs it).
 
 ## Rules
 

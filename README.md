@@ -10,6 +10,15 @@ The ETHnym wallet for the terminal. One binary serves both people and agents:
 
 It is the terminal counterpart of the ETHnym web wallet, browser extension and mobile apps. By default it reads from `rpc.zxstim.com`.
 
+## Install
+
+```sh
+npm install --global @ethnym/cli     # or: bun add --global @ethnym/cli, pnpm add --global @ethnym/cli
+npx @ethnym/cli balance vitalik.eth  # without installing
+```
+
+The package brings the prebuilt binary for your platform (macOS, Linux with glibc, or Windows; arm64 or x64), so Bun isn't needed. The binaries are also on the [releases page](https://github.com/zxstimlabs/ethnym-cli-wallet/releases). For an MCP client, the command is `npx -y @ethnym/cli --mcp`.
+
 ## Usage
 
 ```sh
@@ -169,6 +178,8 @@ src/
 native/macos/      touchid.swift (Secure Enclave and Touch ID) and the icon for ETHnym.app, the Touch ID helper
 scripts/build.ts   compiles the standalone executables (and, on macOS, embeds ETHnym.app)
 scripts/build-native.ts   builds ETHnym.app: a universal executable, the icon, Info.plist, signed
+scripts/npm-packages.ts   lays out the npm packages from the release binaries
+npm/ethnym.js      @ethnym/cli's launcher: runs the installed platform package's binary
 test/              bun test; RPC calls go to a local mock, never the network
 ```
 
@@ -178,9 +189,22 @@ Bump `version` in `package.json`, then push a matching tag (`v0.1.0`). The relea
 
 1. Builds all targets on macOS.
 2. Runs each binary on its own OS after checking it against `SHA256SUMS`.
-3. Opens a **draft** GitHub release with the binaries and checksums.
+3. Opens a **draft** GitHub release with the binaries and checksums. Publish the draft by hand.
+4. Publishes the npm packages from the same binaries (the `npm` job, in the `npm` environment): `@ethnym/cli-<platform>-<arch>` for each one, then `@ethnym/cli`, which depends on all of them optionally and runs the one npm installed (`npm/ethnym.js`). `bun run build:all && bun run npm:packages` lays them out in `dist/npm` locally.
 
-Publish the draft by hand.
+### npm publishing
+
+The workflow publishes with [trusted publishing](https://docs.npmjs.com/trusted-publishers): npm trusts this repository's `release.yml` in the `npm` environment, so there's no token to leak, and each version gets a provenance statement. Setting it up, once:
+
+1. **Publish the first version by hand.** Trusted publishing is configured on each package's page, so the packages must exist. On macOS, with an npm account in the `ethnym` org:
+   ```sh
+   bun run build:all && bun run npm:packages
+   npm login
+   for dir in dist/npm/cli-*/ dist/npm/cli/; do npm publish "$dir"; done
+   ```
+2. **Add the trusted publisher** on npmjs.com, for each of the six packages (Settings → Trusted publishing → GitHub Actions): organization `zxstimlabs`, repository `ethnym-cli-wallet`, workflow `release.yml`, environment `npm`. Allow `npm publish` (new configurations only allow `npm stage publish` until you tick it).
+3. **Then lock publishing down:** in each package's settings, require two-factor authentication and disallow tokens. Only the workflow (and you, with 2FA) can publish.
+4. **Optional:** give the `npm` environment required reviewers (repository Settings → Environments), so each release waits for your approval before it reaches npm, as the GitHub release waits as a draft.
 
 | File | Platform |
 |---|---|
