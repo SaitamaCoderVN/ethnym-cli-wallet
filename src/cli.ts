@@ -1,5 +1,4 @@
 import { Cli } from 'incur'
-import pkg from '../package.json' with { type: 'json' }
 import { registerAssetCommands } from './commands/assets'
 import { backup } from './commands/backup'
 import { keystore, shamir } from './commands/backup-tools'
@@ -10,12 +9,14 @@ import { wallet } from './commands/wallet'
 import { WalletError } from './lib/errors'
 import { isServingMcp } from './lib/input'
 import { createSpinner, type Spinner, withProgress } from './lib/progress'
+import { VERSION } from './version'
 
 const cli = Cli.create('ethnym', {
-  version: pkg.version,
+  version: VERSION,
   description: 'ETHnym wallet for humans and agents. Run with no arguments in a terminal to open the interactive UI.',
   // incur's updater polls the npm registry in the background and runs
-  // `npm i -g <package.json name>`. Releases ship as binaries on GitHub instead.
+  // `npm i -g <package.json name>`. Releases ship as @ethnym/cli (and as
+  // binaries on GitHub), not under package.json's name.
   update: false,
 })
 

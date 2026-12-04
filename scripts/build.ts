@@ -10,6 +10,7 @@
 import { $ } from 'bun'
 import { rm } from 'node:fs/promises'
 import { basename, resolve } from 'node:path'
+import pkg from '../package.json'
 import { buildTouchIdApp, TOUCHID_APP_FILES } from './build-native'
 
 // x64 builds use Bun's "baseline" runtime, which runs on CPUs without AVX2.
@@ -60,6 +61,11 @@ function touchIdHelper(app: string | undefined): Bun.BunPlugin {
 }
 
 const all = process.argv.includes('--all')
+
+// The version the binaries report: package.json's, unless ETHNYM_VERSION says
+// otherwise (the release workflow's betas: 0.1.0-beta.12). See src/version.ts.
+const version = process.env.ETHNYM_VERSION || pkg.version
+if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error(`ETHNYM_VERSION=${version} isn't a version`)
 let touchIdApp: string | undefined
 await rm('dist', { recursive: true, force: true })
 
@@ -86,6 +92,7 @@ for (const target of all ? RELEASE_TARGETS : [undefined]) {
     // Embedded in the executable for readable stack traces (about 2 MB).
     sourcemap: 'inline',
     plugins: [noInkDevtools, touchIdHelper(app)],
+    define: { ETHNYM_BUILD_VERSION: JSON.stringify(version) },
   })
   if (!result.success) {
     for (const log of result.logs) console.error(log)

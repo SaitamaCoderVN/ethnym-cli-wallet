@@ -194,7 +194,7 @@ Bump `version` in `package.json`, then push a matching tag (`v0.1.0`). The relea
 3. Opens a **draft** GitHub release with the binaries and checksums. Publish the draft by hand.
 4. Stages the npm packages from the same binaries (the `npm` job, in the `npm` environment): `@ethnym/cli-<platform>-<arch>` for each one, then `@ethnym/cli`, which depends on all of them optionally and runs the one npm installed (`npm/ethnym.js`). Approve them on npm (below).
 
-Every push to `develop` does the same as a beta, without the GitHub release: `@ethnym/cli-beta` at `<version>-beta.<run>`, on prerelease versions of the same platform packages (under their `beta` dist-tag, so `@ethnym/cli` never picks them up). After a release, bump `version` on `develop`, so its betas count toward the next one.
+Every push to `develop` does the same as a beta, without the GitHub release: `@ethnym/cli-beta` at `<version>-beta.<run>` (its `ethnym --version` says so too: `build.ts` stamps `ETHNYM_VERSION` in), on prerelease versions of the same platform packages (under their `beta` dist-tag, so `@ethnym/cli` never picks them up). After a release, bump `version` on `develop`, so its betas count toward the next one.
 
 `bun run build:all && bun run npm:packages` lays the packages out in `dist/npm` locally (`--beta 0.2.0-beta.1` for a beta).
 
