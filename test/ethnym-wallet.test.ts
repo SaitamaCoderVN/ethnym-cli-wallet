@@ -7,6 +7,7 @@ import type { Hex } from "viem";
 import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
 import { HDKey, hdKeyToAccount } from "viem/accounts";
 import {
+  accountRecord,
   addWalletAccount,
   canAddAccounts,
   checkWalletAccess,
@@ -19,6 +20,7 @@ import {
   importWallet,
   looksLikePrivateKey,
   nextAccountPath,
+  phraseAccounts,
   canOpenHiddenWallet,
   openHiddenWallet,
   revealWalletSecret,
@@ -367,6 +369,46 @@ describe("more accounts", () => {
     expect(decryptWalletToAccount(added, PASSWORD).address).toBe(ACCOUNT_2);
     const third = await addWalletAccount(added, [wallet.address, added.address], PASSWORD);
     expect(third.address).toBe(ACCOUNT_3);
+  });
+
+  test("other paths: Ledger Live, Ledger legacy and typed templates", () => {
+    const at = (path: string) => mnemonicToAccount(PHRASE, { path: path as `m/44'/60'/${string}` }).address;
+    // Ledger Live's first account is the standard first account.
+    expect(nextAccountPath(PHRASE, "", [], "m/44'/60'/{n}'/0/0")).toEqual({ index: 0, path: "m/44'/60'/0'/0/0", address: ADDRESS });
+    expect(nextAccountPath(PHRASE, "", [ADDRESS], "m/44'/60'/{n}'/0/0")).toEqual({
+      index: 1,
+      path: "m/44'/60'/1'/0/0",
+      address: at("m/44'/60'/1'/0/0"),
+    });
+    // A path without {n} is one account.
+    expect(nextAccountPath(PHRASE, "", [], "m/44'/60'/0'/0/9").address).toBe(at("m/44'/60'/0'/0/9"));
+    expect(() => nextAccountPath(PHRASE, "", [at("m/44'/60'/0'/0/9")], "m/44'/60'/0'/0/9")).toThrow(/already saved/);
+  });
+
+  test("browses a phrase's accounts on any template, from any number", () => {
+    expect(phraseAccounts(PHRASE, "", "m/44'/60'/0'/0/{n}", 0, 3).map((a) => a.address)).toEqual([ADDRESS, ACCOUNT_2, ACCOUNT_3]);
+    expect(phraseAccounts(PHRASE, "", "m/44'/60'/0'/0/{n}", 1, 2)).toEqual([
+      { index: 1, path: "m/44'/60'/0'/0/1", address: ACCOUNT_2 },
+      { index: 2, path: "m/44'/60'/0'/0/2", address: ACCOUNT_3 },
+    ]);
+    const legacy = phraseAccounts(PHRASE, "", "m/44'/60'/0'/{n}", 40, 2);
+    expect(legacy.map((a) => a.path)).toEqual(["m/44'/60'/0'/40", "m/44'/60'/0'/41"]);
+    expect(legacy[1]!.address).toBe(mnemonicToAccount(PHRASE, { path: "m/44'/60'/0'/41" as `m/44'/60'/${string}` }).address);
+    expect(phraseAccounts(PHRASE, "", "m/44'/60'/5'/0/9", 0, 10)).toHaveLength(1);
+  });
+
+  test("an account record for a picked path, and the next account on a scheme", async () => {
+    const wallet = quickRecord(secretPhraseMeta());
+    const picked = accountRecord(wallet, "m/44'/60'/0'/7", "0x0000000000000000000000000000000000000007") as WalletKeystore;
+    expect(picked.meta).toEqual({ ...secretPhraseMeta(), path: "m/44'/60'/0'/7" });
+    expect(picked.crypto).toEqual(wallet.crypto);
+    expect(walletLabel(picked)).toBe("Test · Ledger legacy 8");
+    expect(() => accountRecord(wallet, "m/44'/60'/x", ADDRESS)).toThrow(/isn't a derivation path/);
+    expect(() => accountRecord(quickPrivateKeyRecord(), "m/44'/60'/0'/0/1", ADDRESS)).toThrow(/saved secret phrase/);
+
+    const live = await addWalletAccount(wallet, [ADDRESS], PASSWORD, "m/44'/60'/{n}'/0/0");
+    expect(walletLabel(live)).toBe("Test · Ledger Live 2");
+    expect(decryptWalletToAccount(live as WalletKeystore, PASSWORD).address).toBe(live.address as Hex);
   });
 
   test("a hidden wallet's accounts aren't saved", async () => {

@@ -19,8 +19,11 @@ import {
   sharesSecret,
 } from '@/lib/ethnym-wallet'
 import {
+  DERIVATION_SCHEMES,
+  type DerivationScheme,
   isPasskeyWallet,
   isShamirWallet,
+  pathAccount,
   privateKeyMeta,
   secretPhraseMeta,
   upgradeWalletRecord,
@@ -311,11 +314,43 @@ function requireName(name: string) {
 
 // ── Using saved wallets ──────────────────────────────────────────────────────
 
+const SCHEME_ORDER = Object.keys(DERIVATION_SCHEMES) as DerivationScheme[]
+
+/** Where an account sorts: standard accounts by number, then each Ledger scheme's, then other paths. */
+function accountOrder(wallet: Wallet): [number, number, string] {
+  const path = walletPath(wallet) ?? ''
+  const account = pathAccount(path)
+  return account ? [SCHEME_ORDER.indexOf(account.scheme), account.index, ''] : [SCHEME_ORDER.length, 0, path]
+}
+
 /** The records that share a wallet's secret: its accounts, in order. */
 export function walletAccounts(wallet: Wallet, wallets: Wallet[]): Wallet[] {
   return wallets
     .filter((w) => sharesSecret(w, wallet))
-    .sort((a, b) => (walletAccountIndex(a) ?? 0) - (walletAccountIndex(b) ?? 0))
+    .sort((a, b) => {
+      const [x, y] = [accountOrder(a), accountOrder(b)]
+      return x[0] - y[0] || x[1] - y[1] || x[2].localeCompare(y[2])
+    })
+}
+
+/**
+ * Saves account records made with accountRecord() (src/lib/accounts.ts),
+ * skipping any whose address is already on this device, and selects the last
+ * one saved. Returns what was saved.
+ */
+export async function saveAccountRecords(records: Wallet[]): Promise<WalletSummary[]> {
+  const wallets = await loadWallets()
+  const taken = new Set(wallets.map((w) => w.address.toLowerCase()))
+  const added = records.filter((record) => {
+    const fresh = !taken.has(record.address.toLowerCase())
+    taken.add(record.address.toLowerCase())
+    return fresh
+  })
+  if (added.length === 0) return []
+  await saveWallets([...wallets, ...added])
+  const last = added[added.length - 1]!
+  await setActive(last)
+  return added.map((record) => summarize(record, last))
 }
 
 /** Saves the next account of a phrase wallet and selects it. */

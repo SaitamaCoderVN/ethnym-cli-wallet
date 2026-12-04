@@ -6,13 +6,14 @@ import type { NewWalletKind } from '@/lib/ethnym-wallet'
 import { normalizeVanityPart, type VanityPattern, vanityError } from '@/lib/vanity-address'
 import { findVanityKey } from '@/lib/vanity-search'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
+import { accountActivity, openAccounts, parseTemplate, templateName, templatePaths } from '../lib/accounts'
+import { chainNames } from '../lib/chains'
 import { WalletError } from '../lib/errors'
 import { readInput } from '../lib/input'
 import { readNewPassword, readPassword } from '../lib/password'
 import { report } from '../lib/progress'
 import { canPrompt } from '../lib/prompt'
 import {
-  addAccount,
   createPasswordWallet,
   deleteWallet,
   deselectWallet,
@@ -31,7 +32,7 @@ import {
   summarize,
   walletAccounts,
 } from '../lib/wallets'
-import { confirmOrYes, passwordFileOption, walletArg, walletSummarySchema } from './shared'
+import { chainFrom, chainOption, confirmOrYes, passwordFileOption, rpcOption, walletArg, walletSummarySchema } from './shared'
 
 export const wallet = Cli.create('wallet', {
   description: 'Create, import, pick and back up wallets. Records are shared with the ETHnym web and mobile apps.',
@@ -189,15 +190,107 @@ wallet.command('accounts', {
   },
 })
 
-wallet.command('add-account', {
-  description: 'Save the next account of a secret phrase (m/44\'/60\'/0\'/0/n) and select it',
+const pathOption = z
+  .string()
+  .optional()
+  .describe(
+    "Derivation path: standard (m/44'/60'/0'/0/{n}, MetaMask, Rabby, Trezor; the default), ledger-live (m/44'/60'/{n}'/0/0), ledger-legacy (m/44'/60'/0'/{n}), or your own with {n} for the account number",
+  )
+
+wallet.command('derive', {
+  description:
+    "Browse a secret phrase's accounts on a derivation path, with balances and transaction counts, to find the ones in use before saving them (`wallet add-account`)",
   args: z.object({ wallet: walletArg }),
-  options: z.object({ passwordFile: passwordFileOption }),
-  output: walletSummarySchema,
+  options: z.object({
+    path: pathOption,
+    from: z.number().int().min(0).default(0).describe('First account number, the {n} (0 is the first)'),
+    count: z.number().int().min(1).max(100).default(10).describe('How many accounts to show'),
+    balances: z.boolean().default(true).describe('Read balances and transaction counts. --no-balances stays off the network'),
+    chain: chainOption,
+    rpc: rpcOption,
+    passwordFile: passwordFileOption,
+  }),
+  mcp: readOnly,
+  output: z.object({
+    path: z.string().describe('The template, with {n} for the account number'),
+    scheme: z.string().describe('Standard, Ledger Live, Ledger legacy or Custom'),
+    chain: z.enum(chainNames).nullable(),
+    accounts: z.array(
+      z.object({
+        index: z.number().describe('The account number on the path, the {n}'),
+        path: z.string(),
+        address: z.string(),
+        label: z.string().describe('What it is called once saved, e.g. "Main · Ledger Live 3"'),
+        saved: z.string().nullable().describe('The label it is saved under on this device, or null'),
+        balance: z.string().nullable().describe('In the native unit; null with --no-balances'),
+        transactions: z.number().nullable().describe('Transactions sent from it; more than 0 means it has been used'),
+      }),
+    ),
+  }),
+  examples: [
+    { options: { count: 20 }, description: 'The first 20 accounts on the standard path, with balances' },
+    { options: { path: 'ledger-live' }, description: "Accounts as Ledger Live numbers them" },
+    { options: { path: "m/44'/60'/1'/0/{n}", balances: false }, description: 'A path of your own, without network requests' },
+  ],
   run: async ({ args, options }) => {
     const { wallet: target } = await resolveWallet(args.wallet)
-    const password = isPasskeyWallet(target) ? '' : await readPassword(options, walletLabel(target))
-    return addAccount(target, password)
+    const template = parseTemplate(options.path)
+    const password = await readPassword(options, walletLabel(target), target)
+    const browser = await openAccounts(target, password)
+    try {
+      const rows = await browser.page(template, options.from, options.count)
+      const chain = options.balances ? await chainFrom(options.chain) : null
+      const activity = chain ? await accountActivity(rows.map((r) => r.address), chain, options.rpc) : []
+      return {
+        path: template,
+        scheme: templateName(template),
+        chain,
+        accounts: rows.map((row, i) => ({
+          ...row,
+          balance: activity[i]?.balance ?? null,
+          transactions: activity[i]?.transactions ?? null,
+        })),
+      }
+    } finally {
+      browser.close()
+    }
+  },
+})
+
+wallet.command('add-account', {
+  description:
+    'Save more accounts of a secret phrase and select the last: the next one on the standard path by default, or picked by path and number',
+  args: z.object({ wallet: walletArg }),
+  options: z.object({
+    path: pathOption,
+    index: z.number().int().min(0).optional().describe('Account number on the path, the {n} (0 is the first). Default: the lowest one not saved yet'),
+    count: z.number().int().min(1).max(100).default(1).describe('How many: from --index on, or the next ones not saved yet'),
+    passwordFile: passwordFileOption,
+  }),
+  output: walletSummarySchema.extend({ added: z.array(walletSummarySchema).describe('Every account saved, in order; the last is selected') }),
+  examples: [
+    { description: 'The next account, as MetaMask would add it' },
+    { options: { path: 'ledger-live', count: 3 }, description: 'The next three Ledger Live accounts' },
+    { options: { index: 9 }, description: 'Account 10 on the standard path' },
+  ],
+  run: async ({ args, options }) => {
+    const { wallet: target } = await resolveWallet(args.wallet)
+    const template = parseTemplate(options.path)
+    const password = isPasskeyWallet(target) ? '' : await readPassword(options, walletLabel(target), target)
+    const browser = await openAccounts(target, password)
+    try {
+      const paths =
+        options.index === undefined
+          ? (await browser.nextFree(template, options.count)).map((row) => row.path)
+          : templatePaths(template, options.index, options.count)
+      report(`Saving ${paths.length === 1 ? 'the account' : `${paths.length} accounts`}…`)
+      const added = await browser.save(paths)
+      const last = added[added.length - 1]
+      if (!last) throw new WalletError('DUPLICATE', paths.length === 1 ? 'That account is already saved' : 'Those accounts are already saved')
+      return { ...last, added }
+    } finally {
+      browser.close()
+    }
   },
 })
 

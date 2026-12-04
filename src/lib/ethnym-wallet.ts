@@ -12,11 +12,14 @@ import type { PasskeyWallet, Wallet, WalletKeystore, WalletSecret } from "@/type
 import {
   DEFAULT_DERIVATION_PATH,
   accountPath,
+  DERIVATION_SCHEMES,
   hasPassphrase,
+  isDerivationPath,
   isPasskeyWallet,
   isShamirWallet,
   privateKeyMeta,
   secretPhraseMeta,
+  templatePath,
   walletPath,
   walletRecordStatus,
   walletSecretType,
@@ -305,7 +308,8 @@ export async function passkeyWalletAccount(wallet: PasskeyWallet, index: number)
 
 // ── More accounts ────────────────────────────────────────────────────────────
 //
-// A secret phrase has many accounts, one per path m/44'/60'/0'/0/n. Each
+// A secret phrase has many accounts: by default one per path m/44'/60'/0'/0/n,
+// and on Ledger's paths or any path the user types (see wallet-meta.ts). Each
 // account is its own record, with the same secret (the same keystore, or the
 // same passkey) and name, and the account's path and address.
 
@@ -334,45 +338,78 @@ export function sharesSecret(a: Wallet, b: Wallet): boolean {
 }
 
 /**
- * The phrase's first account whose address isn't in `taken`: the lowest index,
- * so the same accounts come back in the same order on any device.
+ * The phrase's first account on a path template (the standard one by default)
+ * whose address isn't in `taken`: the lowest index, so the same accounts come
+ * back in the same order on any device. A template without {n} is one account.
  */
-export function nextAccountPath(phrase: string, passphrase: string, taken: Iterable<string>) {
+export function nextAccountPath(
+  phrase: string,
+  passphrase: string,
+  taken: Iterable<string>,
+  template: string = DERIVATION_SCHEMES.standard.template,
+) {
   const used = new Set([...taken].map((address) => address.toLowerCase()));
   // The seed takes 2048 rounds of PBKDF2, so make it once.
   const root = HDKey.fromMasterSeed(mnemonicToSeedSync(phrase, passphrase));
-  for (let index = 0; index < MAX_ACCOUNTS; index++) {
-    const path = accountPath(index);
+  const last = template.includes("{n}") ? MAX_ACCOUNTS : 1;
+  for (let index = 0; index < last; index++) {
+    const path = templatePath(template, index);
     const account = hdKeyToAccount(root, { path: path as `m/44'/60'/${string}` });
     if (!used.has(account.address.toLowerCase())) return { index, path, address: account.address };
   }
-  throw new Error(`This wallet already has ${MAX_ACCOUNTS} accounts.`);
+  throw new Error(last === 1 ? "That account is already saved." : `This wallet already has ${MAX_ACCOUNTS} accounts on ${template}.`);
 }
 
 /**
- * Adds the next account of a saved secret-phrase wallet as a new record, with
- * the same secret and name. Opens the wallet first: its password or its
- * passkey. `taken` is every address already on this device, so no account is
- * added twice.
+ * A phrase's accounts `start` to `start + count - 1` on a path template, for
+ * browsing them. The seed is made once.
  */
-export async function addWalletAccount(wallet: Wallet, taken: Iterable<string>, password: string): Promise<Wallet> {
-  if (!canAddAccounts(wallet)) throw new Error("Only a saved secret phrase has more accounts to save.");
+export function phraseAccounts(phrase: string, passphrase: string, template: string, start: number, count: number) {
+  const root = HDKey.fromMasterSeed(mnemonicToSeedSync(phrase, passphrase));
+  const indexes = template.includes("{n}") ? Array.from({ length: count }, (_, i) => start + i) : [0];
+  return indexes.map((index) => {
+    const path = templatePath(template, index);
+    return { index, path, address: hdKeyToAccount(root, { path: path as `m/44'/60'/${string}` }).address };
+  });
+}
 
+/**
+ * A new record for a saved phrase wallet's account on `path`: the same secret
+ * (keystore or passkey), name and passphrase flag, a new id, and `address`,
+ * which the caller derived from the wallet's phrase on that path.
+ */
+export function accountRecord(wallet: Wallet, path: string, address: string): Wallet {
+  if (!canAddAccounts(wallet)) throw new Error("Only a saved secret phrase has more accounts to save.");
+  if (!isDerivationPath(path)) throw new Error(`${path} isn't a derivation path.`);
   if (isPasskeyWallet(wallet)) {
-    const secret = await revealPasskeyWalletSecret(wallet);
-    if (secret.type !== "secret-phrase") throw new Error("Only a secret phrase has more accounts.");
-    const { path, address } = nextAccountPath(secret.phrase, "", taken);
     const added: PasskeyWallet = { ...wallet, id: crypto.randomUUID(), meta: { ...wallet.meta, path }, address };
     return added;
   }
-
   const keystore = wallet as WalletKeystore;
-  const { secret } = openKeystoreWallet(keystore, password);
-  if (secret.type !== "secret-phrase") throw new Error("Only a secret phrase has more accounts.");
-  const { path, address } = nextAccountPath(secret.phrase, "", taken);
   // The same keystore, so the same password opens every account. Legacy metadata becomes current.
   const meta =
     walletRecordStatus(wallet) === "outdated" ? secretPhraseMeta({ path }) : { ...keystore.meta, path };
   const added: WalletKeystore = { ...keystore, id: crypto.randomUUID(), meta, address };
   return added;
+}
+
+/**
+ * Adds the next account of a saved secret-phrase wallet as a new record, with
+ * the same secret and name: on the standard path, or on `template`. Opens the
+ * wallet first: its password or its passkey. `taken` is every address already
+ * on this device, so no account is added twice.
+ */
+export async function addWalletAccount(
+  wallet: Wallet,
+  taken: Iterable<string>,
+  password: string,
+  template: string = DERIVATION_SCHEMES.standard.template,
+): Promise<Wallet> {
+  if (!canAddAccounts(wallet)) throw new Error("Only a saved secret phrase has more accounts to save.");
+  const secret = isPasskeyWallet(wallet)
+    ? await revealPasskeyWalletSecret(wallet)
+    : openKeystoreWallet(wallet as WalletKeystore, password).secret;
+  if (secret.type !== "secret-phrase") throw new Error("Only a secret phrase has more accounts.");
+  const { path, address } = nextAccountPath(secret.phrase, "", taken, template);
+  return accountRecord(wallet, path, address);
 }

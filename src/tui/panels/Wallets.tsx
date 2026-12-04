@@ -22,7 +22,6 @@ import type { Wallet } from '@/types/wallet'
 import { WalletError } from '../../lib/errors'
 import { qrRows } from '../../lib/qr-text'
 import {
-  addAccount,
   createPasswordWallet,
   deleteWallet,
   exportFileName,
@@ -40,6 +39,8 @@ import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
 import { BLANK_FOR_TOUCH_ID, errorText, knownPassword, passwordFor, type Status, toneColor, track } from '../util'
+import { type AccountBrowser, openAccounts } from '../../lib/accounts'
+import { AccountExplorer } from './Accounts'
 import { ShamirCreate, ShamirOpen } from './Shamir'
 
 type Mode =
@@ -54,12 +55,13 @@ type Mode =
   | 'delete'
   | 'receive'
 
-const LIST_HINT = 'enter select · n new · i import · a account · h hidden · s shares · v receive · e export (E all) · r reveal · x delete'
+const LIST_HINT = 'enter select · n new · i import · a accounts · h hidden · s shares · v receive · e export (E all) · r reveal · x delete'
 
 export function WalletsPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
   const [mode, setMode] = useState<Mode>('list')
+  const [browser, setBrowser] = useState<AccountBrowser>()
   const [cursor, setCursor] = useState(0)
   const [status, setStatus] = useState<Status>()
 
@@ -176,17 +178,33 @@ export function WalletsPanel() {
   }
   if (target && mode === 'receive') return <Receive wallet={target} onClose={cancel} />
   if (target && mode === 'add-account') {
+    if (browser) {
+      return (
+        <AccountExplorer
+          browser={browser}
+          chain={app.chain}
+          offline={app.offline}
+          onSaved={() => app.refresh()}
+          onClose={() => {
+            browser.close()
+            setBrowser(undefined)
+            done()
+          }}
+        />
+      )
+    }
     return (
       <WithPassword
         wallet={target}
-        title={`Add the next account of ${walletLabel(target)}`}
-        working="Adding the next account…"
+        title={`More accounts of ${walletLabel(target)}`}
+        note="Browse the phrase's accounts on any derivation path, with balances, and save the ones you pick."
+        working={`Decrypting ${walletLabel(target)}…`}
         onCancel={cancel}
         run={async (password) => {
-          const added = await addAccount(target, password)
-          return `Added ${added.label}: ${added.address}`
+          setBrowser(await openAccounts(target, password))
+          return ''
         }}
-        onDone={done}
+        onDone={() => {}}
       />
     )
   }

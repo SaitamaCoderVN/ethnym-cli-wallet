@@ -27,6 +27,11 @@ export async function choose<T>(message: string, options: { value: T; label: str
   return answer(await p.select<T>({ message, options: options as never, initialValue, maxItems: 12 }))
 }
 
+/** Picks any number of options (space toggles, enter confirms). */
+export async function chooseMany<T>(message: string, options: { value: T; label: string; hint?: string }[]): Promise<T[]> {
+  return answer(await p.multiselect<T>({ message, options: options as never, required: false, maxItems: 12 }))
+}
+
 export async function ask(
   message: string,
   { placeholder, initial, optional = false, validate }: { placeholder?: string; initial?: string; optional?: boolean; validate?: (v: string) => string | undefined } = {},

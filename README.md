@@ -50,6 +50,10 @@ ethnym wallet import --keystore Main-DO_NOT_DELETE.json
 ethnym wallet list                                  # full addresses, which one is selected
 ethnym wallet use "Main · Account 2"                # by label, address or id
 ethnym wallet add-account                           # next account of the phrase
+ethnym wallet derive --count 20                     # browse its accounts, with balances and sent counts
+ethnym wallet derive --path ledger-live             # ...as Ledger Live numbers them
+ethnym wallet add-account --path ledger-live --count 3
+ethnym wallet add-account --path "m/44'/60'/1'/0/{n}" --index 7
 ethnym wallet export --out ~/backups                # the web wallet's -DO_NOT_DELETE.json files
 ethnym wallet reveal                                # the phrase or key: terminal only
 ethnym wallet delete Main
@@ -57,6 +61,8 @@ ethnym keystore encrypt --name Main --out main.json # keystore tool; saves nothi
 ethnym shamir create --shares 2of3 --out-dir shares # SLIP-39 shares; saves nothing
 ethnym shamir open shares/main-share-1.txt shares/main-share-3.txt
 ```
+
+A secret phrase has accounts on any derivation path. `--path` takes `standard` (`m/44'/60'/0'/0/{n}`: MetaMask, Rabby, Trezor; the default), `ledger-live` (`m/44'/60'/{n}'/0/0`), `ledger-legacy` (`m/44'/60'/0'/{n}`, MyEtherWallet and MyCrypto too), or a path of your own with `{n}` where the account number goes. Saved accounts are named after their path ("Main · Account 2", "Main · Ledger Live 3", or the path itself), the same in the web wallet. In the app, `a` in Wallets browses the accounts page by page with balances: space picks, enter saves, `p` switches path, `c` takes your own, `g` jumps to an account.
 
 Files live in `~/.ethnym` (or `$ETHNYM_HOME`), readable only by you. Secrets are never command-line arguments: they're typed at a masked prompt, or piped with `--stdin`. Without a terminal, a password comes from `ETHNYM_PASSWORD` or `--password-file`, and commands that would show a secret refuse to run. Passkey wallets are listed and their addresses work, but only the web wallet can unlock them.
 

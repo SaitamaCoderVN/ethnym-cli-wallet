@@ -5,8 +5,15 @@ import { describe, test, expect } from "bun:test";
 import {
   WALLET_VERSION,
   DEFAULT_DERIVATION_PATH,
+  DERIVATION_SCHEMES,
   accountPath,
+  derivationTemplate,
   hasPassphrase,
+  isDerivationPath,
+  pathAccount,
+  pathLabel,
+  templateIndex,
+  templatePath,
   isShamirWallet,
   needsPassword,
   pathAccountIndex,
@@ -166,8 +173,20 @@ describe("accounts", () => {
     expect(walletLabel(record(secretPhraseMeta()))).toBe("Main");
     expect(walletLabel(record(secretPhraseMeta({ path: accountPath(1) })))).toBe("Main · Account 2");
     expect(walletLabel(record(privateKeyMeta()))).toBe("Main");
-    expect(walletLabel(record({ ...secretPhraseMeta(), path: "m/44'/60'/3'/0/0" }))).toBe("Main");
+    expect(walletLabel(record({ ...secretPhraseMeta(), path: "m/44'/60'/3'/0/0" }))).toBe("Main · Ledger Live 4");
     expect(walletLabel(LEGACY_WEB)).toBe("Main");
+  });
+
+  test("accounts on other paths name their scheme, or show the path", () => {
+    const label = (path: string) => walletLabel(record({ ...secretPhraseMeta(), path }));
+    expect(label("m/44'/60'/0'/0")).toBe("Main · Ledger legacy 1");
+    expect(label("m/44'/60'/0'/6")).toBe("Main · Ledger legacy 7");
+    expect(label("m/44'/60'/1'/0/0")).toBe("Main · Ledger Live 2");
+    expect(label("m/44'/60'/1'/0/7")).toBe("Main · m/44'/60'/1'/0/7");
+    expect(label("m/44'/1'/0'/0/0")).toBe("Main · m/44'/1'/0'/0/0");
+    expect(walletLabel(record({ ...secretPhraseMeta({ hasPassphrase: true }), path: "m/44'/60'/2'/0/0" }))).toBe(
+      "Main · Ledger Live 3 · Hidden",
+    );
   });
 
   test("a wallet's path: the record's, the default for legacy records, none for a private key", () => {
@@ -175,6 +194,50 @@ describe("accounts", () => {
     expect(walletPath(LEGACY_WEB)).toBe(DEFAULT_DERIVATION_PATH);
     expect(walletPath(record(privateKeyMeta()))).toBeUndefined();
     expect(walletAccountIndex(record(privateKeyMeta()))).toBeUndefined();
+  });
+});
+
+describe("derivation paths", () => {
+  test("a record's path is m/ then 1 to 10 indexes below 2^31, each hardened or not", () => {
+    for (const path of ["m/0", "m/44'/60'/0'/0/0", "m/44'/60'/2147483647'", "m/1/2/3/4/5/6/7/8/9/10"]) {
+      expect(isDerivationPath(path)).toBe(true);
+    }
+    for (const path of ["m", "m/", "44'/60'", "m/44'/60'/0'/0/01", "m/2147483648", "m/44h/60h", "m/1/2/3/4/5/6/7/8/9/10/11", "m/-1"]) {
+      expect(isDerivationPath(path)).toBe(false);
+    }
+  });
+
+  test("schemes put account n where those wallets do", () => {
+    expect(templatePath(DERIVATION_SCHEMES.standard.template, 3)).toBe("m/44'/60'/0'/0/3");
+    expect(templatePath(DERIVATION_SCHEMES["ledger-live"].template, 3)).toBe("m/44'/60'/3'/0/0");
+    expect(templatePath(DERIVATION_SCHEMES["ledger-legacy"].template, 3)).toBe("m/44'/60'/0'/3");
+    expect(templatePath(DERIVATION_SCHEMES.standard.template, 0)).toBe(accountPath(0));
+  });
+
+  test("a template is a scheme's name or a path with at most one {n}", () => {
+    expect(derivationTemplate("ledger-live")).toBe("m/44'/60'/{n}'/0/0");
+    expect(derivationTemplate(" m/44'/60'/1'/0/{n} ")).toBe("m/44'/60'/1'/0/{n}");
+    expect(derivationTemplate("m/44'/60'/5'/0/9")).toBe("m/44'/60'/5'/0/9");
+    expect(derivationTemplate("m/44'/60'/{n}'/0/{n}")).toBeUndefined();
+    expect(derivationTemplate("m/44'/60'/x/{n}")).toBeUndefined();
+    expect(derivationTemplate("toString")).toBeUndefined();
+  });
+
+  test("account numbers past a template's end, or not whole, are refused", () => {
+    expect(() => templatePath("m/44'/60'/{n}'/0/0", 2 ** 31)).toThrow(/past the end/);
+    expect(() => templatePath("m/44'/60'/0'/0/{n}", -1)).toThrow(/whole number/);
+    expect(() => templatePath("m/44'/60'/0'/0/{n}", 1.5)).toThrow(/whole number/);
+  });
+
+  test("a path's account number on a template, and its scheme", () => {
+    expect(templateIndex("m/44'/60'/{n}'/0/0", "m/44'/60'/12'/0/0")).toBe(12);
+    expect(templateIndex("m/44'/60'/{n}'/0/0", "m/44'/60'/12/0/0")).toBeUndefined();
+    expect(templateIndex("m/44'/60'/5'/0/9", "m/44'/60'/5'/0/9")).toBe(0);
+    expect(pathAccount("m/44'/60'/0'/0/0")).toEqual({ scheme: "standard", index: 0 });
+    expect(pathAccount("m/44'/60'/4'/0/0")).toEqual({ scheme: "ledger-live", index: 4 });
+    expect(pathAccount("m/44'/60'/0'/4")).toEqual({ scheme: "ledger-legacy", index: 4 });
+    expect(pathAccount("m/44'/60'/1'/0/1")).toBeUndefined();
+    expect(pathLabel("m/44'/60'/0'/0/0")).toBe("");
   });
 });
 

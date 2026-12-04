@@ -157,6 +157,36 @@ describe('the interactive UI', () => {
     }
   }, 30_000)
 
+  test('browses more accounts of a phrase on any path, with balances, and saves the picked ones', async () => {
+    await withAnvil()
+    const app = await renderApp(140)
+    try {
+      await app.waitFor('Anvil ✓')
+      await app.press('a')
+      await app.waitFor('More accounts of Anvil')
+      await app.press('pw', ENTER)
+      await app.waitFor("Standard m/44'/60'/0'/0/{n}")
+      // The first account has the mock chain's 1 ETH, and is already saved.
+      await app.waitFor('1 ETH · 0 sent')
+      expect(app.frame()).toMatch(/✓ Account 1 .*0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 .* saved/)
+      await app.press(DOWN, ' ', DOWN, ' ', ENTER)
+      await app.waitFor('Saved Anvil · Account 2, Anvil · Account 3')
+      expect((await loadWallets()).map((w) => w.address)).toEqual([ANVIL[0], ANVIL[1], ANVIL[2]])
+
+      await app.press('p')
+      await app.waitFor("Ledger Live m/44'/60'/{n}'/0/0")
+      await app.waitFor('Ledger Live 2')
+      await app.press('g', '7', ENTER)
+      await app.waitFor('accounts 7-16')
+      await app.press(ENTER)
+      await app.waitFor('Saved Anvil · Ledger Live 7')
+      await app.press(ESC)
+      await app.waitFor('Anvil · Ledger Live 7 ✓')
+    } finally {
+      app.done()
+    }
+  })
+
   test('opens a hidden wallet for the session only', async () => {
     await withAnvil()
     const app = await renderApp()

@@ -9,20 +9,25 @@ import { passphraseError, shareProgress } from '@/lib/slip39'
 import { normalizeVanityPart, vanityError } from '@/lib/vanity-address'
 import { findVanityKey } from '@/lib/vanity-search'
 import {
+  DERIVATION_SCHEMES,
+  derivationTemplate,
   isPasskeyWallet,
   isShamirWallet,
   needsPassword,
+  pathLabel,
   sessionWalletKind,
+  templatePath,
   walletAccountIndex,
   walletLabel,
   walletRecordStatus,
 } from '@/lib/wallet-meta'
+import type { Wallet } from '@/types/wallet'
+import { type AccountActivity, accountActivity, openAccounts, parseTemplate, SCHEME_IDS, templateName } from '../lib/accounts'
 import { WalletError } from '../lib/errors'
 import { report } from '../lib/progress'
 import { qrForTerminal } from '../lib/qr-text'
 import { describeScheme, SCHEME_PRESETS, toSlip39 } from '../lib/shamir-scheme'
 import {
-  addAccount,
   createPasswordWallet,
   deleteWallet,
   deselectWallet,
@@ -36,7 +41,7 @@ import {
   withWalletErrors,
 } from '../lib/wallets'
 import type { MenuState } from '.'
-import { ask, askFile, askSecret, Back, choose, newPassword, p, run, showPrivately, walletPassword, yes } from './kit'
+import { ask, askFile, askSecret, Back, choose, chooseMany, newPassword, p, run, showPrivately, walletPassword, yes } from './kit'
 
 type Choice =
   | 'switch'
@@ -62,7 +67,9 @@ export async function walletsMenu(state: MenuState) {
     ...(state.wallets.length ? [{ value: 'switch' as const, label: 'Switch wallet…', hint: `${state.wallets.length} saved` }] : []),
     { value: 'create', label: 'Create a wallet…', hint: 'phrase, key, dice, vanity or Shamir shares' },
     { value: 'import', label: 'Import a wallet…', hint: 'phrase, key or keystore file' },
-    ...(active && canAddAccounts(active) ? [{ value: 'account' as const, label: 'Add the next account' }] : []),
+    ...(active && canAddAccounts(active)
+      ? [{ value: 'account' as const, label: 'More accounts from this phrase…', hint: 'any derivation path, with balances' }]
+      : []),
     ...(active && canOpenHiddenWallet(active) ? [{ value: 'hidden' as const, label: 'Open a hidden wallet…', hint: 'phrase + passphrase' }] : []),
     { value: 'shamir', label: 'Open with Shamir shares…' },
     ...(shamir
@@ -94,12 +101,8 @@ export async function walletsMenu(state: MenuState) {
       return create(state)
     case 'import':
       return importWallet()
-    case 'account': {
-      const wallet = active!
-      const password = needsPassword(wallet) ? await walletPassword(wallet) : ''
-      const added = await run('Adding the next account…', () => addAccount(wallet, password))
-      return p.log.success(`Added ${added.label}: ${added.address}`)
-    }
+    case 'account':
+      return accountsMenu(active!, state)
     case 'hidden': {
       const wallet = active!
       p.log.info('Every passphrase opens a wallet, so a typo opens a different, empty one. Nothing about it is saved.')
@@ -313,3 +316,77 @@ async function openShares(state: MenuState) {
 }
 
 export { Back }
+
+const PAGE = 10
+
+/**
+ * Spawning more wallets from a phrase: pages of its accounts on a derivation
+ * path, with balances and transaction counts, and the ones picked saved.
+ */
+async function accountsMenu(wallet: Wallet, state: MenuState) {
+  const password = needsPassword(wallet) ? await walletPassword(wallet) : ''
+  const browser = await run(`Decrypting ${walletLabel(wallet)}…`, () => openAccounts(wallet, password), () => `Opened ${walletLabel(wallet)}`)
+  try {
+    let template = DERIVATION_SCHEMES.standard.template
+    let start = 0
+    for (;;) {
+      const single = !template.includes('{n}')
+      const rows = await browser.page(template, start, PAGE)
+      let activity: AccountActivity[] = []
+      if (!state.offline) {
+        activity = await run(`Reading balances on ${state.chain}…`, () => accountActivity(rows.map((r) => r.address), state.chain), () => `Balances on ${state.chain}`).catch(
+          () => [],
+        )
+      }
+      p.note(
+        rows
+          .map((row, i) => {
+            const found = activity[i]
+            const money = found ? `  ${found.balance} ${found.symbol} · ${found.transactions} sent` : ''
+            return `${row.saved ? '✓' : '○'} ${(pathLabel(row.path) || 'Account 1').padEnd(single ? 0 : 16)} ${row.address}${money}${row.saved ? (row.saved === row.label ? '  (saved)' : `  (saved as ${row.saved})`) : ''}`
+          })
+          .join('\n'),
+        `${templateName(template)} · ${template}${single ? '' : ` · accounts ${start + 1}-${start + rows.length}`}`,
+      )
+      const free = rows.filter((row) => !row.saved)
+      const action = await choose<'save' | 'next' | 'previous' | 'goto' | 'path' | 'done'>('More accounts', [
+        ...(free.length ? [{ value: 'save' as const, label: 'Save accounts from this page…' }] : []),
+        ...(single ? [] : [{ value: 'next' as const, label: `Next ${PAGE}` }]),
+        ...(!single && start > 0 ? [{ value: 'previous' as const, label: `Previous ${PAGE}` }] : []),
+        ...(single ? [] : [{ value: 'goto' as const, label: 'Go to an account number…' }]),
+        { value: 'path', label: 'Change the derivation path…', hint: templateName(template) },
+        { value: 'done', label: 'Done' },
+      ])
+      if (action === 'done') return
+      if (action === 'next') start += PAGE
+      if (action === 'previous') start = Math.max(0, start - PAGE)
+      if (action === 'goto') {
+        const number = Number.parseInt(await ask('Account number (1 is the first)', { validate: (v) => (/^[1-9][0-9]*$/.test(v.trim()) ? undefined : 'A whole number from 1') }), 10)
+        templatePath(template, number - 1)
+        start = number - 1
+      }
+      if (action === 'path') {
+        const preset = await choose<string>('Derivation path', [
+          ...SCHEME_IDS.map((id) => ({ value: DERIVATION_SCHEMES[id].template, label: DERIVATION_SCHEMES[id].name, hint: `${DERIVATION_SCHEMES[id].template} · ${DERIVATION_SCHEMES[id].usedBy}` })),
+          { value: 'custom', label: 'Your own path…', hint: "with {n} for the account number" },
+        ], template)
+        template =
+          preset === 'custom'
+            ? parseTemplate(await ask("Path, with {n} where the account number goes", { initial: template, validate: (v) => (derivationTemplate(v) ? undefined : "Like m/44'/60'/1'/0/{n}") }))
+            : preset
+        start = 0
+      }
+      if (action === 'save') {
+        const paths = await chooseMany(
+          'Which accounts? (space picks, enter saves)',
+          free.map((row) => ({ value: row.path, label: `${row.label}`, hint: row.address })),
+        )
+        if (!paths.length) continue
+        const added = await run(`Saving ${paths.length === 1 ? 'the account' : `${paths.length} accounts`}…`, () => browser.save(paths), (a) => `Saved ${a.length}`)
+        p.log.success(`${added.map((a) => `${a.label}: ${a.address}`).join('\n')}\n${added.at(-1)?.label} is selected.`)
+      }
+    }
+  } finally {
+    browser.close()
+  }
+}

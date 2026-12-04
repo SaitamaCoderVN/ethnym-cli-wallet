@@ -36,6 +36,82 @@ export function pathAccountIndex(path: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
+// ── Derivation paths ─────────────────────────────────────────────────────────
+//
+// A secret phrase has accounts on any BIP-32 path. Apps offer the standard
+// one, Ledger's two, and paths the user types, all as templates where {n} is
+// the account number counting from 0. See "Other derivation paths" in
+// docs/wallet-format.md.
+
+export type DerivationScheme = "standard" | "ledger-live" | "ledger-legacy";
+
+export const DERIVATION_SCHEMES: Record<DerivationScheme, { name: string; template: string; usedBy: string }> = {
+  standard: { name: "Standard", template: "m/44'/60'/0'/0/{n}", usedBy: "MetaMask, Rabby, Trezor and most wallets" },
+  "ledger-live": { name: "Ledger Live", template: "m/44'/60'/{n}'/0/0", usedBy: "Ledger Live" },
+  "ledger-legacy": { name: "Ledger legacy", template: "m/44'/60'/0'/{n}", usedBy: "Ledger's old Chrome app, MyEtherWallet and MyCrypto" },
+};
+
+/** BIP-32 indexes from here on are hardened; written indexes stay below it. */
+const HARDENED_OFFSET = 0x80000000;
+const PATH_SHAPE = /^m(\/(0|[1-9][0-9]*)'?)+$/;
+
+/** Whether `path` is a BIP-32 path a record can have: m/ then 1 to 10 indexes below 2^31, each hardened (') or not. */
+export function isDerivationPath(path: string): boolean {
+  if (!PATH_SHAPE.test(path)) return false;
+  const indexes = path.split("/").slice(1);
+  return indexes.length <= 10 && indexes.every((index) => Number.parseInt(index, 10) < HARDENED_OFFSET);
+}
+
+/**
+ * The template for `text`: a scheme's name ("ledger-live"), or a BIP-32 path
+ * with at most one {n} where the account number goes ("m/44'/60'/1'/0/{n}").
+ * A path without {n} is a single account. Undefined when it's neither.
+ */
+export function derivationTemplate(text: string): string | undefined {
+  const trimmed = text.trim();
+  if (Object.hasOwn(DERIVATION_SCHEMES, trimmed)) return DERIVATION_SCHEMES[trimmed as DerivationScheme].template;
+  if (trimmed.split("{n}").length > 2) return undefined;
+  return isDerivationPath(trimmed.replace("{n}", "0")) ? trimmed : undefined;
+}
+
+/** The path of account `index` on a template. */
+export function templatePath(template: string, index: number): string {
+  if (!Number.isSafeInteger(index) || index < 0) throw new Error("An account number is a whole number from 0.");
+  const path = template.replace("{n}", String(index));
+  if (!isDerivationPath(path)) throw new Error(`Account ${index} is past the end of ${template}.`);
+  return path;
+}
+
+/** The account index of `path` on a template, or undefined when the path isn't on it. */
+export function templateIndex(template: string, path: string): number | undefined {
+  const parts = template.split("{n}");
+  if (parts.length === 1) return path === template ? 0 : undefined;
+  const [before = "", after = ""] = parts;
+  if (!path.startsWith(before) || !path.endsWith(after)) return undefined;
+  const digits = path.slice(before.length, path.length - after.length);
+  return /^(0|[1-9][0-9]*)$/.test(digits) && isDerivationPath(path) ? Number(digits) : undefined;
+}
+
+/**
+ * The scheme a path is on and its account index there, or undefined for a path
+ * on none. The schemes meet at m/44'/60'/0'/0/0, the standard first account.
+ */
+export function pathAccount(path: string): { scheme: DerivationScheme; index: number } | undefined {
+  for (const scheme of Object.keys(DERIVATION_SCHEMES) as DerivationScheme[]) {
+    const index = templateIndex(DERIVATION_SCHEMES[scheme].template, path);
+    if (index !== undefined) return { scheme, index };
+  }
+  return undefined;
+}
+
+/** How a label names the account on `path`: "" for the first account, "Account 2", "Ledger Live 3", or the path itself. */
+export function pathLabel(path: string): string {
+  const account = pathAccount(path);
+  if (!account) return path;
+  if (account.scheme === "standard") return account.index === 0 ? "" : `Account ${account.index + 1}`;
+  return `${DERIVATION_SCHEMES[account.scheme].name} ${account.index + 1}`;
+}
+
 /**
  * Metadata for a new secret-phrase wallet: by default the first account (the
  * default path). Saved records never have a passphrase; `hasPassphrase` is for
@@ -124,12 +200,14 @@ export function walletAccountIndex(wallet: Wallet): number | undefined {
 
 /**
  * The wallet's name as shown: the name alone for a wallet's first account,
- * "Main · Account 2" for the accounts after it, which share the name, and
+ * "Main · Account 2" for the accounts after it, which share the name,
+ * "Main · Ledger Live 3" or the path for accounts on other paths, and
  * "· Hidden" for a hidden wallet.
  */
 export function walletLabel(wallet: Wallet): string {
-  const index = walletAccountIndex(wallet);
-  const label = index ? `${wallet.name} · Account ${index + 1}` : wallet.name;
+  const path = walletPath(wallet);
+  const account = path === undefined ? "" : pathLabel(path);
+  const label = account ? `${wallet.name} · ${account}` : wallet.name;
   return hasPassphrase(wallet) ? `${label} · Hidden` : label;
 }
 
