@@ -15,7 +15,10 @@
 #      that this repository's release workflow built it, from a release tag.
 #      $env:ETHNYM_VERIFY = 'strict' refuses to install without that check.
 #   3. Installs it to %LOCALAPPDATA%\ethnym\bin (or $env:ETHNYM_INSTALL_DIR),
-#      without admin rights, and says how to add that to PATH.
+#      without admin rights.
+#   4. Adds that folder to your user PATH, for new terminals and this one, and
+#      says so. $env:ETHNYM_NO_MODIFY_PATH = '1' changes nothing and prints the
+#      command to run instead.
 #
 # Everything is in one function, called on the last line, so a download cut
 # off partway runs nothing.
@@ -76,15 +79,22 @@ function Install-Ethnym {
     Write-Host "Installed $version to $target"
 
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    if (($userPath -split ';') -notcontains $dir) {
-      Write-Host ''
-      Write-Host "$dir isn't on your PATH. To add it for your user, run this, then open a new terminal:"
-      Write-Host ''
-      Write-Host "  [Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$dir', 'User')"
-      Write-Host ''
-      Write-Host "Or run it directly: $target"
-    } else {
+    $command = "[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$dir', 'User')"
+    if (($userPath -split ';') -contains $dir) {
       Write-Host 'Run: ethnym'
+    } elseif ($env:ETHNYM_NO_MODIFY_PATH) {
+      Write-Host ''
+      Write-Host 'To put ethnym on PATH for your user, run this, then open a new terminal:'
+      Write-Host ''
+      Write-Host "  $command"
+    } else {
+      $newPath = if ($userPath) { "$($userPath.TrimEnd(';'));$dir" } else { $dir }
+      [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
+      # This window too: the script runs in it.
+      $env:Path = "$env:Path;$dir"
+      Write-Host "Added $dir to your user PATH."
+      Write-Host ''
+      Write-Host 'Run: ethnym   (other open terminals need restarting first)'
     }
   } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

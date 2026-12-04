@@ -49,7 +49,15 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 function install(args: string[] = [], env: Record<string, string> = {}) {
   const run = Bun.spawnSync(['sh', 'install/cli.sh', ...args], {
     // A UTF-8 locale, as in most terminals: shells read some characters differently in one.
-    env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, ETHNYM_INSTALL_DIR: join(dir, 'installed'), SHELL: '/bin/zsh', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', ...env },
+    env: {
+      PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+      HOME: dir,
+      ETHNYM_INSTALL_DIR: join(dir, 'installed'),
+      SHELL: '/bin/zsh',
+      LANG: 'en_US.UTF-8',
+      LC_ALL: 'en_US.UTF-8',
+      ...env,
+    },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -73,13 +81,52 @@ describe.skipIf(process.platform === 'win32')('install/cli.sh', () => {
     expect(code).toBe(0)
     expect(out).toContain('Checksum OK.')
     expect(out).toContain('Provenance not checked')
-    expect(out).toContain(`Installed 9.9.9 to ${installed()}`)
-    expect(out).toContain('isn\'t on your PATH')
-    expect(out).toContain('~/.zshrc')
+    expect(out).toContain('Installed 9.9.9 to ~/installed/ethnym')
     expect(Bun.spawnSync([installed()]).stdout.toString()).toBe('9.9.9\n')
     // It asked where latest points, then downloaded from that tag only.
     expect(urls()[0]).toBe('https://github.com/zxstimlabs/ethnym-cli-wallet/releases/latest')
     expect(urls().slice(1).every((u) => u.startsWith('https://github.com/zxstimlabs/ethnym-cli-wallet/releases/download/v9.9.9/'))).toBe(true)
+  })
+
+  test("puts it on PATH in the shell's startup file, once, and says how to use it now", () => {
+    const { out } = install()
+    const zshrc = readFileSync(join(dir, '.zshrc'), 'utf8')
+    // Written with $HOME, so it survives the home folder moving.
+    expect(zshrc).toBe('\n# ethnym: https://install.ethnym.com\nexport PATH="$HOME/installed:$PATH"\n')
+    expect(out).toContain('Added ~/installed to PATH in ~/.zshrc')
+    expect(out).toContain('Open a new terminal to use ethnym, or run this to use it in this one:')
+    expect(out).toContain(`export PATH="${join(dir, 'installed')}:$PATH"`)
+
+    const again = install()
+    expect(again.out).toContain('~/.zshrc already puts ~/installed on PATH')
+    expect(readFileSync(join(dir, '.zshrc'), 'utf8')).toBe(zshrc)
+  })
+
+  test("each shell's own file and syntax", () => {
+    install([], { SHELL: '/bin/zsh', ZDOTDIR: join(dir, 'zdot') })
+    expect(readFileSync(join(dir, 'zdot/.zshrc'), 'utf8')).toContain('export PATH="$HOME/installed:$PATH"')
+
+    install([], { SHELL: '/bin/bash' })
+    const bashrc = process.platform === 'darwin' ? '.bash_profile' : '.bashrc'
+    expect(readFileSync(join(dir, bashrc), 'utf8')).toContain('export PATH="$HOME/installed:$PATH"')
+
+    const fish = install([], { SHELL: '/usr/local/bin/fish' })
+    expect(readFileSync(join(dir, '.config/fish/config.fish'), 'utf8')).toContain('fish_add_path "$HOME/installed"')
+    expect(fish.out).toContain(`fish_add_path "${join(dir, 'installed')}"`)
+
+    install([], { SHELL: '/bin/dash' })
+    expect(readFileSync(join(dir, '.profile'), 'utf8')).toContain('export PATH="$HOME/installed:$PATH"')
+  })
+
+  test('ETHNYM_NO_MODIFY_PATH changes no file; a folder already on PATH needs nothing', () => {
+    const manual = install([], { ETHNYM_NO_MODIFY_PATH: '1' })
+    expect(existsSync(join(dir, '.zshrc'))).toBe(false)
+    expect(manual.out).toContain('add this line to ~/.zshrc, then open a new terminal')
+    expect(manual.out).toContain('export PATH="$HOME/installed:$PATH"')
+
+    const onPath = install([], { PATH: `${bin}:${join(dir, 'installed')}:/usr/bin:/bin:/usr/sbin:/sbin` })
+    expect(onPath.out).toContain('Run: ethnym')
+    expect(existsSync(join(dir, '.zshrc'))).toBe(false)
   })
 
   test('says so when nothing is published yet', () => {

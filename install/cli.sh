@@ -16,8 +16,11 @@
 #   3. With the GitHub CLI (gh) logged in, checks the binary's build provenance:
 #      that this repository's release workflow built it, from a release tag.
 #      ETHNYM_VERIFY=strict refuses to install without that check.
-#   4. Installs it to ~/.ethnym/bin (or $ETHNYM_INSTALL_DIR), without sudo,
-#      and says how to add that to PATH. It changes no other file.
+#   4. Installs it to ~/.ethnym/bin (or $ETHNYM_INSTALL_DIR), without sudo.
+#   5. Puts that folder on PATH: appends a marked block to your shell's startup
+#      file (~/.zshrc, ~/.bashrc or ~/.bash_profile, fish's config.fish, or
+#      ~/.profile), once, and says what it changed. ETHNYM_NO_MODIFY_PATH=1
+#      changes no file and prints the line to add instead.
 #
 # Everything is in main(), called on the last line, so a download cut off
 # partway runs nothing.
@@ -140,25 +143,79 @@ main() {
   # Moved into place in one step, so a running ethnym is never half-replaced.
   mv "$tmp/$asset" "$dir/ethnym.new"
   mv -f "$dir/ethnym.new" "$dir/ethnym"
-  say "Installed $("$dir/ethnym" --version 2> /dev/null || say "$tag") to $dir/ethnym"
+  say "Installed $("$dir/ethnym" --version 2> /dev/null || say "$tag") to $(pretty "$dir/ethnym")"
 
+  add_to_path "$dir"
+}
+
+# How a path is shown: ~ for the home folder.
+pretty() {
+  case "$1" in
+    "$HOME"/*) say "~/${1#"$HOME"/}" ;;
+    *) say "$1" ;;
+  esac
+}
+
+# Puts the install folder on PATH for new terminals, and says how to use it now.
+add_to_path() {
+  dir=$1
   case ":$PATH:" in
-    *":$dir:"*) say "Run: ethnym" ;;
-    *)
-      case "$(basename "${SHELL:-sh}")" in
-        zsh) rc="~/.zshrc" line="export PATH=\"$dir:\$PATH\"" ;;
-        bash) rc="~/.bashrc" line="export PATH=\"$dir:\$PATH\"" ;;
-        fish) rc="~/.config/fish/config.fish" line="fish_add_path $dir" ;;
-        *) rc="your shell's startup file" line="export PATH=\"$dir:\$PATH\"" ;;
-      esac
-      say ""
-      say "$dir isn't on your PATH. Add this line to $rc, then open a new terminal:"
-      say ""
-      say "  $line"
-      say ""
-      say "Or run it directly: $dir/ethnym"
+    *":$dir:"*)
+      say "Run: ethnym"
+      return
       ;;
   esac
+
+  # Written with $HOME when it's under it, so the line still works if the home folder moves.
+  case "$dir" in
+    "$HOME"/*) entry="\$HOME/${dir#"$HOME"/}" ;;
+    *) entry=$dir ;;
+  esac
+  case "$(basename "${SHELL:-sh}")" in
+    zsh)
+      rc="${ZDOTDIR:-$HOME}/.zshrc"
+      line="export PATH=\"$entry:\$PATH\""
+      now="export PATH=\"$dir:\$PATH\""
+      ;;
+    bash)
+      # Terminal on macOS starts bash as a login shell, which reads ~/.bash_profile.
+      if [ "$(uname -s)" = Darwin ]; then rc="$HOME/.bash_profile"; else rc="$HOME/.bashrc"; fi
+      line="export PATH=\"$entry:\$PATH\""
+      now="export PATH=\"$dir:\$PATH\""
+      ;;
+    fish)
+      rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
+      line="fish_add_path \"$entry\""
+      now="fish_add_path \"$dir\""
+      ;;
+    *)
+      rc="$HOME/.profile"
+      line="export PATH=\"$entry:\$PATH\""
+      now="export PATH=\"$dir:\$PATH\""
+      ;;
+  esac
+
+  if [ -n "${ETHNYM_NO_MODIFY_PATH:-}" ]; then
+    say ""
+    say "To put ethnym on PATH, add this line to $(pretty "$rc"), then open a new terminal:"
+    say ""
+    say "  $line"
+    return
+  fi
+
+  if [ -f "$rc" ] && grep -Fq "$line" "$rc"; then
+    say "$(pretty "$rc") already puts $(pretty "$dir") on PATH."
+  else
+    mkdir -p "$(dirname "$rc")"
+    printf '\n# ethnym: https://install.ethnym.com\n%s\n' "$line" >> "$rc"
+    say "Added $(pretty "$dir") to PATH in $(pretty "$rc"):"
+    say ""
+    say "  $line"
+  fi
+  say ""
+  say "Open a new terminal to use ethnym, or run this to use it in this one:"
+  say ""
+  say "  $now"
 }
 
 main "$@"
