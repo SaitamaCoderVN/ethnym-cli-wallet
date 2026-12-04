@@ -1,13 +1,14 @@
 name: Release
 
 # Releases and betas, from one workflow (npm trusts this file to stage them).
+# Only tags release anything; pushing to develop or main doesn't.
 #
-# A tag that matches package.json (e.g. v0.1.0) builds every target, runs each
-# binary on its own OS, opens a draft GitHub release with the binaries and
-# SHA256SUMS (publish the draft by hand), and stages @ethnym/cli on npm.
+# v0.1.0, package.json's version on a commit in main, builds every target,
+# runs each binary on its own OS, opens a draft GitHub release with the
+# binaries and SHA256SUMS (publish the draft by hand), and stages @ethnym/cli.
 #
-# A push to develop does the same as a beta: @ethnym/cli-beta at
-# <version>-beta.<run number>, and no GitHub release.
+# v0.1.0-beta.3, package.json's version plus -beta.<n> on a commit in develop,
+# does the same as a beta: @ethnym/cli-beta, and no GitHub release.
 #
 # Nothing reaches npm until a maintainer approves it with 2FA. Every binary
 # gets a GitHub build provenance attestation, and every npm version an npm
@@ -15,15 +16,12 @@ name: Release
 on:
   push:
     tags: ['v*']
-    branches: [develop]
 
 permissions:
   contents: read
 
-# One beta at a time; a newer push supersedes one still building.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
   build:
@@ -35,6 +33,7 @@ jobs:
       attestations: write
     outputs:
       version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,17 +41,33 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      - name: Check the tag matches package.json
-        if: github.ref_type == 'tag'
-        run: test "v$(jq -r .version package.json)" = "$GITHUB_REF_NAME"
-      # A release is package.json's version; a beta adds -beta.<run number>.
-      # The binaries report it (ETHNYM_VERSION, read by build.ts).
-      - name: Version
+      # The tag says what this is: v<package.json version> is a release and
+      # must be on main; v<package.json version>-beta.<n> is a beta and must
+      # be on develop. Anything else stops here. The binaries report the
+      # version (ETHNYM_VERSION, read by build.ts).
+      - name: Version and channel
         id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(jq -r .version package.json)
-          if [ "$GITHUB_REF_TYPE" != tag ]; then version="$version-beta.$GITHUB_RUN_NUMBER"; fi
+          package=$(jq -r .version package.json)
+          version=${GITHUB_REF_NAME#v}
+          if [ "$version" = "$package" ]; then
+            channel=release branch=main
+          elif [[ "$version" =~ ^${package//./\\.}-beta\.[1-9][0-9]*$ ]]; then
+            channel=beta branch=develop
+          else
+            echo "::error::$GITHUB_REF_NAME doesn't fit package.json's $package: tag v$package (on main) or v$package-beta.<n> (on develop)"
+            exit 1
+          fi
+          # identical or behind: the tagged commit is in that branch.
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$branch...$GITHUB_SHA" --jq .status)
+          if [ "$status" != identical ] && [ "$status" != behind ]; then
+            echo "::error::$GITHUB_REF_NAME is a $channel tag, but its commit isn't on $branch"
+            exit 1
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "ETHNYM_VERSION=$version" >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
@@ -105,8 +120,8 @@ jobs:
           "dist/${{ matrix.bin }}" --llms > /dev/null
 
   release:
-    if: github.ref_type == 'tag'
-    needs: smoke
+    if: needs.build.outputs.channel == 'release'
+    needs: [build, smoke]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,8 +169,9 @@ jobs:
       - name: Lay out the packages
         env:
           VERSION: ${{ needs.build.outputs.version }}
+          CHANNEL: ${{ needs.build.outputs.channel }}
         run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
+          if [ "$CHANNEL" = release ]; then
             bun run npm:packages
           else
             bun run npm:packages --beta "$VERSION"
@@ -165,12 +181,14 @@ jobs:
         # under beta, so @ethnym/cli never sees them; @ethnym/cli-beta's own
         # latest is its newest beta. Versions already on npm are skipped, so a
         # failed run can be rerun.
+        env:
+          CHANNEL: ${{ needs.build.outputs.channel }}
         run: |
           for dir in dist/npm/cli-*/ dist/npm/cli/; do
             name=$(jq -r .name "$dir/package.json")
             version=$(jq -r .version "$dir/package.json")
             tag=latest
-            if [ "$GITHUB_REF_TYPE" != tag ] && [ "$name" != @ethnym/cli-beta ]; then tag=beta; fi
+            if [ "$CHANNEL" = beta ] && [ "$name" != @ethnym/cli-beta ]; then tag=beta; fi
             if npm view "$name@$version" version > /dev/null 2>&1; then
               echo "$name@$version is already on npm"
             else

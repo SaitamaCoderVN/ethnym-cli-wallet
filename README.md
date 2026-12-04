@@ -187,14 +187,29 @@ test/              bun test; RPC calls go to a local mock, never the network
 
 ## Releases
 
-Bump `version` in `package.json`, then push a matching tag (`v0.1.0`). The release workflow does the rest:
+Only tags release anything: pushing to `develop` or `main` doesn't. Work happens on `develop`; `main` gets it for a release.
+
+**A release:** with `version` in `package.json` at the new version, bring `main` up to `develop` and tag it:
+
+```sh
+git switch main && git merge --ff-only develop && git push origin main
+git tag -s v0.1.0 -m "ethnym v0.1.0" && git push origin v0.1.0
+```
+
+The release workflow then:
 
 1. Builds all targets on macOS, and attests each binary's build provenance.
 2. Runs each binary on its own OS after checking it against `SHA256SUMS`.
 3. Opens a **draft** GitHub release with the binaries and checksums. Publish the draft by hand.
 4. Stages the npm packages from the same binaries (the `npm` job, in the `npm` environment): `@ethnym/cli-<platform>-<arch>` for each one, then `@ethnym/cli`, which depends on all of them optionally and runs the one npm installed (`npm/ethnym.js`). Approve them on npm (below).
 
-Every push to `develop` does the same as a beta, without the GitHub release: `@ethnym/cli-beta` at `<version>-beta.<run>` (its `ethnym --version` says so too: `build.ts` stamps `ETHNYM_VERSION` in), on prerelease versions of the same platform packages (under their `beta` dist-tag, so `@ethnym/cli` never picks them up). After a release, bump `version` on `develop`, so its betas count toward the next one.
+**A beta:** tag a commit on `develop` `v<version>-beta.<n>`, with `<n>` counting up from 1. The workflow does the same, without the GitHub release: `@ethnym/cli-beta` at that version (`ethnym --version` says so too: `build.ts` stamps `ETHNYM_VERSION` in), on prerelease versions of the same platform packages, under their `beta` dist-tag so `@ethnym/cli` never picks them up.
+
+```sh
+git tag -s v0.2.0-beta.1 -m "ethnym v0.2.0-beta.1" && git push origin v0.2.0-beta.1
+```
+
+The workflow refuses any other tag: a release tag must be `package.json`'s version on a commit in `main`, and a beta's must start with it, on a commit in `develop`. After a release, bump `version` on `develop` (to `0.2.0`, say), so the betas lead to the next one.
 
 `bun run build:all && bun run npm:packages` lays the packages out in `dist/npm` locally (`--beta 0.2.0-beta.1` for a beta).
 
