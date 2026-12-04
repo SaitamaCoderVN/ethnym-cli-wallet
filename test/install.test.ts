@@ -48,7 +48,8 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
 function install(args: string[] = [], env: Record<string, string> = {}) {
   const run = Bun.spawnSync(['sh', 'install/cli.sh', ...args], {
-    env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, ETHNYM_INSTALL_DIR: join(dir, 'installed'), SHELL: '/bin/zsh', ...env },
+    // A UTF-8 locale, as in most terminals: shells read some characters differently in one.
+    env: { PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: dir, ETHNYM_INSTALL_DIR: join(dir, 'installed'), SHELL: '/bin/zsh', LANG: 'en_US.UTF-8', LC_ALL: 'en_US.UTF-8', ...env },
     stdout: 'pipe',
     stderr: 'pipe',
   })
@@ -56,6 +57,14 @@ function install(args: string[] = [], env: Record<string, string> = {}) {
 }
 const installed = () => join(dir, 'installed/ethnym')
 const urls = () => readFileSync(join(dir, 'urls'), 'utf8').trim().split('\n')
+
+test('the installers are plain ASCII: a shell can read other characters as part of a variable name', () => {
+  for (const file of ['install/cli.sh', 'install/cli.ps1']) {
+    const text = readFileSync(file, 'utf8')
+    const line = text.split('\n').findIndex((l) => /[^\x09\x20-\x7e]/.test(l))
+    expect(line === -1 ? 'ascii' : `${file}:${line + 1}`).toBe('ascii')
+  }
+})
 
 describe.skipIf(process.platform === 'win32')('install/cli.sh', () => {
   test('installs the latest release for this machine after checking the checksum', () => {

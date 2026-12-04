@@ -107,10 +107,12 @@ main() {
   dir=${ETHNYM_INSTALL_DIR:-$HOME/.ethnym/bin}
 
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT INT TERM
+  # Cleans up, keeping the exit status, so a failure never looks like success.
+  trap 'status=$?; rm -rf "$tmp"; exit $status' EXIT
+  trap 'exit 130' INT TERM
 
   base="https://github.com/$REPO/releases/download/$tag"
-  say "Downloading $asset ($tag) from github.com/$REPO…"
+  say "Downloading $asset ($tag) from github.com/${REPO}..."
   download "$base/$asset" "$tmp/$asset" || fail "couldn't download $base/$asset"
   download "$base/SHA256SUMS" "$tmp/SHA256SUMS" || fail "couldn't download $base/SHA256SUMS"
 
