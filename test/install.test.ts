@@ -72,6 +72,13 @@ describe.skipIf(process.platform === 'win32')('install/cli.sh', () => {
     expect(urls().slice(1).every((u) => u.startsWith('https://github.com/zxstimlabs/ethnym-cli-wallet/releases/download/v9.9.9/'))).toBe(true)
   })
 
+  test('says so when nothing is published yet', () => {
+    writeFileSync(join(bin, 'curl'), readFileSync(join(bin, 'curl'), 'utf8').replace('releases/tag/v9.9.9', 'releases'))
+    const { code, err } = install()
+    expect(code).not.toBe(0)
+    expect(err).toContain("there's no published release yet")
+  })
+
   test('a specific release, with or without the v', () => {
     expect(install(['0.1.0']).code).toBe(0)
     expect(urls().every((u) => u.includes('/download/v0.1.0/'))).toBe(true)

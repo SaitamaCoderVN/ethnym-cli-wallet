@@ -54,6 +54,8 @@ latest_tag() {
   tag=${url##*/}
   case "$tag" in
     v[0-9]*) say "$tag" ;;
+    # With no published release, github.com sends /releases/latest to the list.
+    releases) fail "there's no published release yet: see https://github.com/$REPO/releases" ;;
     *) fail "couldn't find the latest release (got $url)" ;;
   esac
 }

@@ -35,6 +35,8 @@ function Install-Ethnym {
     $response = Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$repo/releases/latest"
     $tag = ($response.BaseResponse.ResponseUri, $response.BaseResponse.RequestMessage.RequestUri | Where-Object { $_ } | Select-Object -First 1).Segments[-1]
   }
+  # With no published release, github.com sends /releases/latest to the list.
+  if ($tag -eq 'releases') { throw "ethnym install: there's no published release yet: see https://github.com/$repo/releases" }
   if ($tag -match '^[0-9]') { $tag = "v$tag" }
   if ($tag -notmatch '^v[0-9]') { throw "ethnym install: a release looks like v0.1.0, not $tag" }
 
