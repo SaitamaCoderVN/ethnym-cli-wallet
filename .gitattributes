@@ -1,0 +1,2 @@
+# Shell scripts run with LF line endings everywhere, including a Windows checkout.
+*.sh text eol=lf

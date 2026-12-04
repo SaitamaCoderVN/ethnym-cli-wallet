@@ -61,7 +61,8 @@ const urls = () => readFileSync(join(dir, 'urls'), 'utf8').trim().split('\n')
 test('the installers are plain ASCII: a shell can read other characters as part of a variable name', () => {
   for (const file of ['install/cli.sh', 'install/cli.ps1']) {
     const text = readFileSync(file, 'utf8')
-    const line = text.split('\n').findIndex((l) => /[^\x09\x20-\x7e]/.test(l))
+    // Windows checkouts may end lines with CR; the characters are what matter.
+    const line = text.split(/\r?\n/).findIndex((l) => /[^\x09\x20-\x7e]/.test(l))
     expect(line === -1 ? 'ascii' : `${file}:${line + 1}`).toBe('ascii')
   }
 })

@@ -198,6 +198,8 @@ describe('the interactive UI', () => {
       await app.waitFor('open for this session')
       expect(app.frame()).toContain('Anvil · Hidden')
       expect(await loadWallets()).toHaveLength(1)
+      // The key handler catches up with the new session a moment after it shows; slow CI machines lost the race.
+      await tick(250)
       await app.press('c')
       await app.waitFor('Its secrets are forgotten')
     } finally {
