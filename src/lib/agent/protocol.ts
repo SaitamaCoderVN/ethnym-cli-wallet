@@ -3,6 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Address, Hex } from 'viem'
 import type { WalletErrorCode } from '../errors'
+import type { SafeTxJson } from '../safe/safe-tx'
 import { WalletError } from '../errors'
 import { ethnymHome } from '../store'
 
@@ -31,6 +32,19 @@ export type AgentRequest =
       /** The unsigned serialized transaction. The agent parses and describes it itself. */
       transaction: Hex
       /** The token's symbol and decimals, for the dialog only. Labeled as the caller's. */
+      hint?: { symbol?: string | undefined; decimals?: number | undefined }
+    }
+  | {
+      /**
+       * An owner's signature on a Safe transaction. The agent gets the whole
+       * transaction, never a hash: it works out the hash and describes it
+       * itself, and refuses delegatecalls and gas refunds.
+       */
+      type: 'sign-safe-tx'
+      address: Address
+      chainId: number
+      safe: Address
+      tx: SafeTxJson
       hint?: { symbol?: string | undefined; decimals?: number | undefined }
     }
 

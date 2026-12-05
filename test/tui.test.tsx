@@ -5,11 +5,14 @@ import { parseEther } from 'viem'
 import { encryptSecretPhrase } from '@/lib/ethnym-wallet'
 import { forgetSessionSecrets } from '@/lib/session-secrets'
 import { createShamirBackup, openShamirWallet, shamirWalletAccount } from '@/lib/shamir-wallet'
+import { addContact } from '../src/lib/contacts'
 import { addRpc, useRpc } from '../src/lib/settings-store'
 import { writeStore } from '../src/lib/store'
+import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
+import { addSafe } from '../src/lib/safe/safes'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
 import { App } from '../src/tui/App'
-import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
 
 useTempHome()
@@ -24,9 +27,10 @@ const USDC = '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'
 const MINE = '0x1111111111111111111111111111111111111111'
 
 /** Renders the app at a fixed terminal size, with a mock chain as mainnet's RPC. */
-async function renderApp(columns = 100) {
+async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] = {}) {
   const chain = mockChain({
-    balances: { [ANVIL[0]]: parseEther('1') },
+    ...extra,
+    balances: { [ANVIL[0]]: parseEther('1'), ...extra.balances },
     tokens: {
       [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: { [ANVIL[0]]: 2_500_000n } },
       [MINE]: { name: 'Mine', symbol: 'MINE', decimals: 18, balances: {} },
@@ -142,6 +146,73 @@ describe('the interactive UI', () => {
     }
   })
 
+  test('creates a Safe, then sends from it: the first send deploys it', async () => {
+    await withAnvil()
+    await importSecretWallet({ secret: ANVIL_KEY_1, name: 'Second', password: 'pw' })
+    process.env.ETHNYM_PASSWORD = 'pw'
+    const safe = predictSafeAddress(newSafeSetup({ owners: [ANVIL[0], ANVIL[1], ANVIL[2]], threshold: 2 }))
+    const app = await renderApp(100, { safeContracts: true, balances: { [safe]: parseEther('1') } })
+    try {
+      await app.press('6')
+      await app.waitFor('No Safe accounts yet')
+      await app.press('n')
+      await app.waitFor('New Safe account')
+      await app.press('Team', ENTER, `Anvil, Second, ${ANVIL[2]}`, ENTER, '2', ENTER, ENTER, ENTER)
+      await app.waitFor('Create it?')
+      // The full address, before anything is saved.
+      expect(app.frame()).toContain('- Ethereum, available')
+      expect(app.frame()).toContain(`  ${safe}`)
+      expect(app.frame()).toContain('2 out of 3 signers')
+      await app.press(ENTER)
+      await app.waitFor('Created Team.')
+      expect(app.frame()).toContain(`  ${safe}`)
+      expect(app.frame()).toContain('Ethereum: not deployed yet')
+
+      await app.press(TAB, ENTER, ENTER, VITALIK, ENTER, '0.1', ENTER)
+      await app.waitFor('Sign and send?')
+      expect(app.frame()).toContain('Send 0.1 ETH')
+      expect(app.frame()).toContain('This also deploys the Safe on Ethereum.')
+      await app.press(ENTER)
+      await app.waitFor('Confirmed')
+      expect(app.chain.safe(safe)?.nonce).toBe(1n)
+      expect(app.chain.balanceOf(VITALIK)).toBe(parseEther('0.1'))
+    } finally {
+      app.done()
+    }
+  }, 30_000)
+
+  test('short of signers, a Safe send is proposed: approved on-chain, with a link to share, and listed under Pending', async () => {
+    await withAnvil()
+    process.env.ETHNYM_PASSWORD = 'pw'
+    const safe = predictSafeAddress(newSafeSetup({ owners: [ANVIL[0], ANVIL[1], ANVIL[2]], threshold: 2, saltNonce: 9n }))
+    await addSafe({ name: 'Team', address: safe, setup: null, networks: { ethereum: { status: 'deployed' } } })
+    const app = await renderApp(100, { safeContracts: true, balances: { [safe]: parseEther('1') }, safes: { [safe]: { owners: [ANVIL[0], ANVIL[1], ANVIL[2]], threshold: 2 } } })
+    try {
+      await app.press('6')
+      await app.waitFor('Team')
+      await app.press(TAB, ENTER, ENTER, VITALIK, ENTER, '0.1', ENTER)
+      await app.waitFor('Approve it on-chain?')
+      expect(app.frame()).toContain('This device has 1 of the 2 signatures it needs')
+      expect(app.frame()).toContain('Anvil approves it on-chain, paying up to')
+      await app.press(ENTER)
+      await app.waitFor('Proposed. Approved: 1 of 2')
+      const approval = app.chain.sent.at(-1)!
+      expect(app.frame()).toContain(`  ethereum:${approval.hash}`)
+      expect(app.chain.safe(safe)?.nonce).toBe(0n)
+
+      await app.press('x', TAB)
+      await app.waitFor('Nonce 0 · 1 of 2')
+      expect(app.frame()).toContain('waiting for approvals')
+      await app.press(ENTER)
+      await app.waitFor('a approve · r reject · c copy link · esc back')
+      expect(app.frame()).toContain('Approvals: 1 of 2 needed')
+      expect(app.frame()).toContain(`[x] Anvil  ${ANVIL[0]}`)
+      expect(app.frame()).toContain(`[ ] ${ANVIL[1]}`)
+    } finally {
+      app.done()
+    }
+  }, 30_000)
+
   test('asks for the password when nothing else unlocks the wallet', async () => {
     await withAnvil()
     const app = await renderApp()
@@ -219,6 +290,31 @@ describe('the interactive UI', () => {
       await app.waitFor('Press x again')
       await app.press('x')
       await app.waitFor('Deleted Vitalik')
+    } finally {
+      app.done()
+    }
+  })
+
+  test('the activity log: off until turned on, then lists what is done here', async () => {
+    await withAnvil()
+    const app = await renderApp()
+    try {
+      await app.press('3', TAB, TAB)
+      await app.waitFor('The activity log is off.')
+      await app.press('t')
+      await app.waitFor('The activity log is on')
+      await app.waitFor('Turned the activity log on')
+      expect(app.frame()).toContain('Anvil')
+      await addContact({ name: 'Vitalik', address: VITALIK })
+      await app.press('2', '3', TAB, TAB)
+      await app.waitFor(`Added Vitalik to the address book: ${VITALIK}`)
+      await app.press('x')
+      await app.waitFor('Delete all 2 entries? Press x again.')
+      await app.press('x')
+      await app.waitFor('Deleted 2 entries')
+      await app.waitFor('Cleared the activity log (2 entries)')
+      await app.press('t')
+      await app.waitFor('The activity log is off: nothing new is logged')
     } finally {
       app.done()
     }

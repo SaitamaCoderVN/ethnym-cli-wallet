@@ -4,6 +4,7 @@ import { backup } from './commands/backup'
 import { keystore, shamir } from './commands/backup-tools'
 import { registerSendCommands } from './commands/send'
 import { registerSettingsCommands } from './commands/settings'
+import { safe } from './commands/safe'
 import { registerUnlockCommands } from './commands/unlock'
 import { wallet } from './commands/wallet'
 import { WalletError } from './lib/errors'
@@ -53,7 +54,7 @@ for (const [name, description] of [
   })
 }
 
-cli.command(wallet).command(keystore).command(shamir).command(backup)
+cli.command(wallet).command(keystore).command(shamir).command(backup).command(safe)
 registerAssetCommands(cli)
 registerSendCommands(cli)
 registerSettingsCommands(cli)

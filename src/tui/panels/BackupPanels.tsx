@@ -151,7 +151,7 @@ export function DeviceBackupPanel() {
         const counts = await track(setBusy, 'Decrypting the backup…', async () => restoreBackup(await openBackup(json, v.password ?? '')))
         app.refresh()
         return setResult(
-          `Restored ${counts.wallets.added} wallets, ${counts.contacts.added} contacts, ${counts.activity.added} activity records (already here: ${counts.wallets.skipped} wallets)`,
+          `Restored ${counts.wallets.added} wallets, ${counts.contacts.added} contacts, ${counts.transactions.added} sent transactions (already here: ${counts.wallets.skipped} wallets)`,
         )
       }
       if (v.password !== v.confirm) throw new Error("The passwords don't match")
@@ -161,7 +161,7 @@ export function DeviceBackupPanel() {
       const { backup, counts } = await track(setBusy, 'Gathering wallets, contacts, settings and activity…', () => createBackup(v.password ?? ''))
       setBusy(`Writing ${file}…`)
       await writeFile(file, `${JSON.stringify(backup, null, 2)}\n`, { mode: 0o600 })
-      setResult(`Wrote ${file}: ${counts.wallets} wallets, ${counts.contacts} contacts, ${counts.activity} activity records`)
+      setResult(`Wrote ${file}: ${counts.wallets} wallets, ${counts.contacts} contacts, ${counts.transactions} sent transactions`)
     } catch (e) {
       setError(errorText(e))
     } finally {

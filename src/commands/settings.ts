@@ -1,6 +1,9 @@
 import { Cli, z } from 'incur'
+import { isAddress } from 'viem'
+import { ACTIVITY_ACTIONS, clearActivityLog, loadActivityLog } from '../lib/activity-log'
 import { ANSWER_TEXT, previewConfirmDialog } from '../lib/agent/preview'
 import { chainList, chainNames, chains, defaultRpcUrl } from '../lib/chains'
+import { explorerUrl } from '../lib/send'
 import {
   activeRpcFor,
   addRpc,
@@ -13,9 +16,11 @@ import {
   resetRpc,
   setDefaultChain,
   setInteractiveMode,
+  setActivityLog,
   setOfflineMode,
   useRpc,
 } from '../lib/settings-store'
+import { resolveWallet } from '../lib/wallets'
 import { chainFrom, chainOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
@@ -25,6 +30,7 @@ const settingsOutput = z.object({
   chain: z.enum(chainNames).describe('Default chain'),
   offline: z.boolean().describe('Offline mode: no network requests; sends are signed but not broadcast'),
   ui: z.enum(['app', 'menu']).describe('What \`ethnym\` opens'),
+  activityLog: z.boolean().describe('Whether the activity log is kept (`ethnym log`)'),
   rpcs: z
     .array(z.object({ chain: z.enum(chainNames), url: z.string(), custom: z.boolean() }))
     .describe('The RPC each chain uses'),
@@ -36,6 +42,7 @@ async function showSettings() {
     chain: await defaultChain(),
     offline: settings.offlineMode,
     ui: settings.ui ?? 'app',
+    activityLog: settings.activityLog === true,
     rpcs: chainNames.map((chain) => {
       const active = activeRpcFor(settings, chains[chain].id)
       return { chain, url: active?.url ?? defaultRpcUrl(chain), custom: active !== null }
@@ -44,7 +51,7 @@ async function showSettings() {
 }
 
 export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
-  const settings = Cli.create('settings', { description: 'Default chain, offline mode, and which RPC each chain uses' })
+  const settings = Cli.create('settings', { description: 'Default chain, offline mode, the activity log, and which RPC each chain uses' })
 
   settings.command('show', { description: 'Show the settings', mcp: readOnly, output: settingsOutput, run: showSettings })
 
@@ -98,6 +105,63 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
     run: async ({ args }) => {
       await setOfflineMode(args.mode === 'on')
       return showSettings()
+    },
+  })
+
+  settings.command('log', {
+    description:
+      'Turn the activity log on or off, or clear it. When on, ethnym logs what is done with it on this device (wallets, sends, Safe approvals, backups, settings, unlocking), for `ethnym log`. Off by default. It holds no secrets and never mentions hidden or Shamir wallets',
+    args: z.object({ mode: z.enum(['on', 'off', 'clear']) }),
+    output: settingsOutput.extend({ cleared: z.number().nullable().describe('Entries deleted, for clear') }),
+    run: async ({ args }) => {
+      const cleared = args.mode === 'clear' ? await clearActivityLog() : null
+      if (args.mode !== 'clear') await setActivityLog(args.mode === 'on')
+      return { ...(await showSettings()), cleared }
+    },
+  })
+
+  cli.command('log', {
+    description:
+      'The activity log: what was done with ethnym on this device, newest first (wallets created, imported, deleted or revealed; sends; Safe approvals; backups; settings; unlocking). Off by default: `ethnym settings log on`. Sent transactions alone are in `ethnym transactions`',
+    options: z.object({
+      wallet: z.string().optional().describe('Only entries involving this wallet (label or address)'),
+      limit: z.coerce.number().int().positive().default(50).describe('At most this many entries'),
+    }),
+    mcp: readOnly,
+    output: z.object({
+      on: z.boolean().describe('Whether new actions are being logged'),
+      entries: z.array(
+        z.object({
+          time: z.string().describe('ISO time'),
+          action: z.enum(ACTIVITY_ACTIONS),
+          text: z.string(),
+          via: z.enum(['cli', 'mcp', 'app', 'menu', 'agent']),
+          wallets: z.array(z.string()).describe("This device's wallets it involved"),
+          chain: z.string().nullable(),
+          txHash: z.string().nullable(),
+          explorerUrl: z.string().nullable(),
+        }),
+      ),
+    }),
+    run: async ({ options }) => {
+      const wallet = options.wallet ? (isAddress(options.wallet, { strict: false }) ? options.wallet : (await resolveWallet(options.wallet)).wallet.address) : undefined
+      const entries = await loadActivityLog({ wallet, limit: options.limit })
+      return {
+        on: (await loadSettings()).activityLog === true,
+        entries: entries.map((e) => {
+          const chainId = e.chain && e.chain in chains ? chains[e.chain as keyof typeof chains].id : undefined
+          return {
+            time: e.time,
+            action: e.action,
+            text: e.text,
+            via: e.via,
+            wallets: e.wallets ?? [],
+            chain: e.chain ?? null,
+            txHash: e.txHash ?? null,
+            explorerUrl: chainId !== undefined && e.txHash ? explorerUrl(chainId, e.txHash as `0x${string}`) : null,
+          }
+        }),
+      }
     },
   })
 

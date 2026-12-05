@@ -8,11 +8,13 @@ import { Logo } from './components/Logo'
 import { Panel } from './components/Panel'
 import { TabBar } from './components/TabBar'
 import { fitsSideBySide, PANEL_IDS, type PanelDef, type PanelId, pages } from './pages'
-import { OutgoingPanel } from './panels/Activity'
+import { ActivityLogPanel, OutgoingPanel } from './panels/Activity'
 import { DeviceBackupPanel, KeystorePanel } from './panels/BackupPanels'
 import { BalancesPanel } from './panels/Balances'
 import { ContactsPanel } from './panels/Contacts'
 import { Placeholder } from './panels/Placeholder'
+import { SafeSendPanel, SafesPanel } from './panels/Safe'
+import { SafeProposalsPanel } from './panels/SafeProposals'
 import { SendPanel } from './panels/Send'
 import { NetworkPanel, RpcPanel, UnlockPanel } from './panels/Settings'
 import { WalletsPanel } from './panels/Wallets'
@@ -108,6 +110,8 @@ function Shell() {
         return <ContactsPanel />
       case 'outgoing':
         return <OutgoingPanel />
+      case 'activity-log':
+        return <ActivityLogPanel />
       case 'keystore':
         return <KeystorePanel />
       case 'device-backup':
@@ -118,6 +122,12 @@ function Shell() {
         return <RpcPanel />
       case 'unlock':
         return <UnlockPanel />
+      case 'safes':
+        return <SafesPanel />
+      case 'safe-send':
+        return <SafeSendPanel />
+      case 'safe-pending':
+        return <SafeProposalsPanel />
       default:
         return <Placeholder about={def.about} />
     }
@@ -161,5 +171,5 @@ function hint({ help, typing, panelHint, panelCount }: { help: boolean; typing: 
   if (help) return 'esc close'
   const tab = panelCount > 1 ? 'tab next panel' : undefined
   if (typing) return ['typing', 'esc stop', tab].filter(Boolean).join(' · ')
-  return [panelHint, '1-5 pages', tab, 'o log out', '? keys', 'q quit'].filter(Boolean).join(' · ')
+  return [panelHint, `1-${pages.length} pages`, tab, 'o log out', '? keys', 'q quit'].filter(Boolean).join(' · ')
 }

@@ -16,6 +16,10 @@ if (terminal && mode) {
   await runInteractive(mode === 'default' ? ((await loadSettings()).ui ?? 'app') : mode)
 } else {
   // Over MCP, stdin carries the protocol: commands must not read secrets from it.
-  if (args.includes('--mcp')) reserveStdinForProtocol()
+  if (args.includes('--mcp')) {
+    reserveStdinForProtocol()
+    const { setActivitySource } = await import('./lib/activity-log')
+    setActivitySource('mcp')
+  }
   await cli.serve()
 }

@@ -8,10 +8,10 @@ import { passwordFileOption } from './shared'
 
 export const backup = Cli.create('backup', {
   description:
-    "Full-device backups in the web wallet's format: wallets, contacts, settings, activity, custom tokens and NFTs, encrypted with a backup password",
+    "Full-device backups in the web wallet's format: wallets, contacts, settings, sent transactions, custom tokens and NFTs, encrypted with a backup password",
 })
 
-const counts = z.object({ wallets: z.number(), contacts: z.number(), activity: z.number(), rpcs: z.number(), tokens: z.number(), nfts: z.number() })
+const counts = z.object({ wallets: z.number(), contacts: z.number(), transactions: z.number(), rpcs: z.number(), tokens: z.number(), nfts: z.number() })
 const restored = z.object({ added: z.number(), skipped: z.number() })
 
 backup.command('export', {
@@ -38,7 +38,7 @@ backup.command('restore', {
   output: z.object({
     wallets: restored,
     contacts: restored,
-    activity: restored,
+    transactions: restored,
     rpcs: restored,
     tokens: restored,
     nfts: restored,

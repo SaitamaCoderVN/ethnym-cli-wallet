@@ -45,15 +45,16 @@ Chains: `ethereum`, `arbitrum`, `base`, `sepolia`, `arbitrum-sepolia`, `base-sep
 
 ### Interactive UI
 
-`ethnym` alone opens the same five pages as the web wallet, all by keyboard: `1`–`5` switch pages, `Tab` moves between panels, `?` lists the keys, `o` logs out, `q` quits.
+`ethnym` alone opens the web wallet's five pages, plus Safe accounts, all by keyboard: `1`–`6` switch pages, `Tab` moves between panels, `?` lists the keys, `o` logs out, `q` quits.
 
 | Page | Panels |
 |---|---|
 | Home | **Wallets** (select, create with dice/vanity/Shamir, import, accounts, hidden wallets, Shamir shares, receive QR, export, reveal, delete) · **Send** (ETH, tokens, NFTs, raw JSON, with a review from the transaction itself) · **Balances** (ETH, tokens, NFTs; look up any address) |
 | Address book | Contacts: search, add (ENS resolved), delete |
-| Activity | Outgoing, with explorer links · Incoming (coming soon, as on the web) |
+| Activity | Outgoing, with explorer links · Incoming (coming soon, as on the web) · **Log**: the activity log (t turns it on or off, x clears it) |
 | Backup | Keystore tool · Local device backup and restore · Cloud sync (coming soon, as on the web) |
 | Settings | Network and offline mode · RPCs per chain · Unlocking (ethnym agent, SSH links, Touch ID) |
+| Safe | **Safe accounts** (create, add existing, details, deploy, forget) · **Send from a Safe** (ETH, tokens, NFTs: runs it, or proposes it to the other signers) · **Pending** (open a link from another signer, approve, run, reject, copy the link) |
 
 Hidden and Shamir wallets open for the session only: nothing about them is saved, and closing the UI forgets them.
 
@@ -98,7 +99,7 @@ ethnym send max alice                            # max leaves exactly the networ
 ethnym send 25 alice --token USDC --chain base --speed fast
 ethnym send-nft 0xCollection… 7 alice
 ethnym sign-tx tx.json                           # the web wallet's raw JSON form
-ethnym activity                                  # what this wallet sent, with explorer links
+ethnym transactions                              # what this wallet sent, with explorer links
 ethnym contacts add alice alice.eth              # ENS is resolved when added
 ```
 
@@ -111,6 +112,51 @@ ethnym settings offline on                       # no network at all: sends are 
 ethnym send 0.1 0x… --nonce 4 --gas 21000 --max-fee 30 --priority-fee 1 --yes
 ethnym broadcast 0x02f8…                         # later, from an online machine
 ```
+
+### Safe accounts (multisig)
+
+ethnym creates [Safe](https://safe.global) accounts the way Safe{Wallet} does, over RPC only: no Safe API, nothing sent anywhere but your RPC.
+
+```sh
+ethnym safe predict --owner Main --owner alice.eth --owner 0x… --threshold 2 --chain ethereum,base,arbitrum
+ethnym safe create --name Team --owner Main,alice.eth,0x… --threshold 2 --chain ethereum,base,arbitrum
+ethnym safe create … --deploy base               # deploy on base now; elsewhere it deploys with its first transaction
+ethnym safe list                                 # saved Safes and where each is deployed
+ethnym safe info Team                            # signers, threshold, nonce, balance, modules and guards, per network
+ethnym safe send Team 0.1 vitalik.eth --chain base
+ethnym safe send Team 25 alice --token USDC
+ethnym safe approve base:0x…                     # approve a proposal from another signer's link (runs it if that completes it)
+ethnym safe proposal https://basescan.org/tx/0x… # read one without approving: what it does, who has approved
+ethnym safe pending                              # proposals made or opened here, with their approvals
+ethnym safe execute base:0x… --wallet Gas        # run a fully approved one from any wallet
+ethnym safe reject base:0x…                      # propose an empty transaction at its nonce, so it can never run
+ethnym safe deploy Team --chain sepolia          # any network, even one it wasn't created for: the same address
+ethnym safe import 0x… --name Old                # an existing Safe (v1.3.0, v1.4.1 or v1.5.0)
+ethnym safe remove Team                          # forget it here; nothing changes on-chain
+```
+
+- **The same address on every network.** Safes are v1.5.0, set up with SafeToL2Setup as Safe{Wallet} does, so a Safe has one address on mainnet and every L2 ethnym supports. The salt nonce is the first one whose address is free on all the networks you pick. `create` shows the address on each network before saving anything, and checks that Safe's contracts are there with the exact code expected.
+- **Pay later.** Creating only reserves the address. A Safe deploys on a network with its first transaction there (one transaction deploys it and runs the send), or with `safe deploy`. Funds can be sent to the address before then. A Safe created here keeps its setup, so it can be deployed on any network later. Safes added with `import` can only be used where they already exist.
+- **Signing on one device.** When this device holds enough of the Safe's signers to meet the threshold, `safe send` has each sign the Safe transaction (EIP-712, free), then one wallet sends it and pays the fee: a signer (the selected wallet first), or any wallet you name with `--executor`.
+- **Signing from several devices, on-chain.** With fewer signers here, `safe send` proposes the transaction: each signer here approves it on-chain right away with the Safe's own `approveHash`, paying for their own approval. Each approval also carries the whole Safe transaction, after `approveHash`'s argument (the Safe ignores the extra bytes), so the approval is the proposal: no Safe service, no server, nothing that can go down or refuse it. ethnym prints a link to send the other signers any way you like: `base:0x…`, or the same transaction on the explorer. Whoever opens it reads the transaction from the chain, checks it hashes to what was approved and was proposed by a signer, and sees who has approved (the Safe's own state). The signer whose approval completes the threshold runs it instead of approving, in one transaction. Approvals can't be withdrawn; to cancel, `safe reject` proposes an empty transaction at the same nonce, as Safe{Wallet} does. On a network where the Safe isn't deployed yet, proposing deploys it first, since approvals need it there. The Safe can't list pending proposals by itself, which is why the link is passed around: `safe pending` lists the ones made or opened on this device.
+- **The agent.** The ethnym agent signs Safe transactions and approvals after showing what they do, worked out from the bytes it signs. It refuses delegatecalls, gas refunds, and approvals that don't carry the transaction they approve.
+- **Warnings.** 1-out-of-n and n-out-of-n thresholds are flagged, as in Safe{Wallet}. `info` and every send note modules (they can move funds without the signers), guards and unknown fallback handlers.
+- **Saved here only.** Safes are kept in `~/.ethnym/safes.json`, and proposals in `safe-proposals.json`. Device backups don't include them yet, and the web wallet doesn't show them yet. Before you forget a Safe that isn't deployed everywhere, note its signers (in order), threshold and salt nonce: they recreate the same address.
+
+### Activity log
+
+Off by default. When on, ethnym keeps a log of what you do with it on this device, to look back on: wallets created, imported, deleted or revealed, sends and offline signatures, broadcasts, Safe approvals and runs, backups, contacts and tokens, settings, Touch ID and SSH links, and unlocking for agents.
+
+```sh
+ethnym settings log on                           # start logging (off, clear)
+ethnym log                                       # newest first; --wallet Main, --limit 20
+```
+
+- **On this device only.** It's `~/.ethnym/activity.jsonl`, one JSON entry per line, appended so the app, the CLI and the agent can all write at once. Device backups leave it out.
+- **No secrets.** No passwords, keys or phrases, and RPCs by host only (their paths often carry an API key). Each entry says what happened in words, with full addresses, and where it came from: the CLI, MCP, the app, the menus or the agent.
+- **No hidden or Shamir wallets.** An entry that involves one is dropped, as is a broadcast or unlock for an address that isn't saved here, so nothing on the device shows those wallets exist.
+- **Gaps show.** Turning it on is its first entry and turning it off its last; clearing leaves a note.
+- **Sent transactions** are also kept apart, in the web wallet's format: `ethnym transactions` lists them from `~/.ethnym/transactions-history.json`, and device backups include them.
 
 ### Backups and receiving
 
@@ -183,6 +229,7 @@ src/
   cli.ts           the incur CLI; mounts the command groups in commands/
   commands/        incur commands (args, options, output schemas)
   lib/             wallet logic shared by the CLI and the UI
+  lib/safe/        Safe accounts over RPC: deployments, setup and address prediction, Safe transactions, reading a Safe, on-chain approvals (proposals.ts)
   types/           wallet record types, shared with the web wallet
   menu/            menu mode (@clack/prompts): one question at a time
   tui/             Ink app: App.tsx (shell and keys), state.tsx, pages.ts, panels/, components/ (Form, ScrollList…)

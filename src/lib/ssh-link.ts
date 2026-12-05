@@ -3,6 +3,7 @@ import { fromBase64, toBase64 } from '@/lib/crypto'
 import { checkWalletAccess } from '@/lib/ethnym-wallet'
 import { isPasskeyWallet, isShamirWallet, walletLabel } from '@/lib/wallet-meta'
 import type { Wallet, WalletKeystore } from '@/types/wallet'
+import { logActivity } from './activity-log'
 import { WalletError } from './errors'
 import { report, reportBeforeBlocking } from './progress'
 import { listSshIdentities, type SshIdentity, sshAgentSocket, sshSign } from './ssh-agent'
@@ -123,6 +124,7 @@ export async function linkSshKey(wallet: Wallet, password: string, key: SshIdent
     createdAt: new Date().toISOString(),
   }
   await writeStore('ssh-links.json', [...(await loadLinks()).filter((l) => l.keystore !== id), link])
+  await logActivity({ action: 'ssh.link', text: `Linked ${link.label} to the ssh-agent key ${key.fingerprint}: ${wallet.address}`, wallets: [wallet] })
   return summarizeLink(link)
 }
 
@@ -131,6 +133,7 @@ export async function unlinkSshKey(wallet: Wallet): Promise<boolean> {
   const links = await loadLinks()
   const rest = links.filter((l) => l.keystore !== id)
   await writeStore('ssh-links.json', rest)
+  if (rest.length !== links.length) await logActivity({ action: 'ssh.unlink', text: `Unlinked ${walletLabel(wallet)} from its ssh-agent key: ${wallet.address}`, wallets: [wallet] })
   return rest.length !== links.length
 }
 

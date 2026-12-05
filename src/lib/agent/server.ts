@@ -2,10 +2,12 @@ import { rm } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { type Address, bytesToHex, getAddress, hexToBytes, parseTransaction } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
+import { logActivity } from '../activity-log'
 import { WalletError } from '../errors'
 import { agentRequest } from './client'
 import { type ConfirmAnswer, CONFIRM_TIMEOUT_SECONDS, confirmOnDesktop } from './confirm'
-import { describeTransaction } from './describe'
+import { safeTxFromJson, safeTxTypedData } from '../safe/safe-tx'
+import { approvalProblems, describeSafeTx, describeTransaction } from './describe'
 import { type AgentKey, type AgentRequest, type AgentResponse, agentSocketPath, secureSocketDir } from './protocol'
 
 type HeldKey = AgentKey & { key: Uint8Array; timer?: ReturnType<typeof setTimeout> }
@@ -38,6 +40,10 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
   // One dialog at a time: a queue, so prompts never stack.
   let confirmQueue: Promise<unknown> = Promise.resolve()
 
+  /** Logs a key being locked: the activity log drops it when the wallet isn't saved here (a hidden wallet). */
+  const logLock = (held: HeldKey, why: string) =>
+    logActivity({ action: 'agent.lock', text: `${why} ${held.label} in the agent: ${held.address}`, wallets: [held.address], via: 'agent' })
+
   const forget = (address: string) => {
     const held = keys.get(address.toLowerCase())
     if (!held) return
@@ -66,43 +72,83 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
           confirm: request.confirm,
           key,
         }
-        if (request.lifetimeSeconds) held.timer = setTimeout(() => forget(address), request.lifetimeSeconds * 1000)
+        if (request.lifetimeSeconds) {
+          held.timer = setTimeout(() => {
+            void logLock(held, 'The unlock expired: locked')
+            forget(address)
+          }, request.lifetimeSeconds * 1000)
+        }
         keys.set(address.toLowerCase(), held)
         clearTimeout(firstKeyTimer)
+        await logActivity({
+          action: 'agent.unlock',
+          text: `Unlocked ${held.label} for agents, ${request.lifetimeSeconds ? `for ${lifetimeText(request.lifetimeSeconds)}` : 'until locked'}${held.confirm ? ', asking at the desktop before each signature' : ''}: ${address}`,
+          wallets: [address],
+          via: 'agent',
+        })
         return { ok: true }
       }
-      case 'remove':
+      case 'remove': {
+        const held = keys.get(request.address.toLowerCase())
+        if (held) await logLock(held, 'Locked')
         forget(request.address)
         return { ok: true }
+      }
       case 'remove-all':
-        for (const address of [...keys.keys()]) forget(address)
+        for (const [address, held] of [...keys.entries()]) {
+          await logLock(held, 'Locked')
+          forget(address)
+        }
         return { ok: true }
       case 'sign-transaction': {
         const held = keys.get(request.address.toLowerCase())
         if (!held) return { ok: false, code: 'PASSWORD_REQUIRED', message: `${request.address} isn't unlocked in the agent` }
         const transaction = parseTransaction(request.transaction)
+        const problems = approvalProblems(transaction)
+        if (problems.length) return { ok: false, code: 'UNSAFE_TRANSACTION', message: `The agent won't sign this Safe approval: ${problems.join('; ')}` }
         if (held.confirm) {
           const lines = [`From: ${held.label}`, `       ${held.address}`, ...describeTransaction(transaction, request.hint)]
-          const approved = confirmQueue.then(() => confirm('ethnym: sign this transaction?', lines))
-          confirmQueue = approved.catch(() => undefined)
-          let answer: ConfirmAnswer
-          try {
-            answer = await approved
-          } catch (error) {
-            const e = error as WalletError
-            return { ok: false, code: e.code ?? 'CONFIRM_UNAVAILABLE', message: e.message }
-          }
-          if (answer === 'deny') return { ok: false, code: 'CONFIRM_DENIED', message: 'Refused at the desktop: Deny or Cancel was clicked' }
-          if (answer === 'timeout') {
-            return { ok: false, code: 'CONFIRM_TIMEOUT', message: `Nobody answered the desktop dialog within ${CONFIRM_TIMEOUT_SECONDS / 60} minutes` }
-          }
-          // The key may have been locked while the dialog was open.
-          if (!keys.has(request.address.toLowerCase())) return { ok: false, code: 'PASSWORD_REQUIRED', message: 'The wallet was locked' }
+          const refused = await askAtDesktop(held, 'ethnym: sign this transaction?', lines)
+          if (refused) return refused
         }
         const signed = await privateKeyToAccount(bytesToHex(held.key)).signTransaction(transaction)
         return { ok: true, signed }
       }
+      case 'sign-safe-tx': {
+        const held = keys.get(request.address.toLowerCase())
+        if (!held) return { ok: false, code: 'PASSWORD_REQUIRED', message: `${request.address} isn't unlocked in the agent` }
+        const tx = safeTxFromJson(request.tx)
+        const safe = getAddress(request.safe)
+        const { lines, problems } = describeSafeTx(request.chainId, safe, tx, request.hint)
+        if (problems.length) return { ok: false, code: 'UNSAFE_TRANSACTION', message: `The agent won't sign this Safe transaction: ${problems.join('; ')}` }
+        if (held.confirm) {
+          const refused = await askAtDesktop(held, 'ethnym: sign this Safe transaction?', [`Signer: ${held.label}`, `       ${held.address}`, ...lines])
+          if (refused) return refused
+        }
+        const signed = await privateKeyToAccount(bytesToHex(held.key)).signTypedData(safeTxTypedData(safe, request.chainId, tx))
+        return { ok: true, signed }
+      }
     }
+  }
+
+  /** Asks at the desktop, one dialog at a time. Undefined when approved; otherwise the refusal to send back. */
+  async function askAtDesktop(held: HeldKey, title: string, lines: string[]): Promise<AgentResponse | undefined> {
+    const approved = confirmQueue.then(() => confirm(title, lines))
+    confirmQueue = approved.catch(() => undefined)
+    let answer: ConfirmAnswer
+    try {
+      answer = await approved
+    } catch (error) {
+      const e = error as WalletError
+      return { ok: false, code: e.code ?? 'CONFIRM_UNAVAILABLE', message: e.message }
+    }
+    if (answer === 'deny') return { ok: false, code: 'CONFIRM_DENIED', message: 'Refused at the desktop: Deny or Cancel was clicked' }
+    if (answer === 'timeout') {
+      return { ok: false, code: 'CONFIRM_TIMEOUT', message: `Nobody answered the desktop dialog within ${CONFIRM_TIMEOUT_SECONDS / 60} minutes` }
+    }
+    // The key may have been locked while the dialog was open.
+    if (!keys.has(held.address.toLowerCase())) return { ok: false, code: 'PASSWORD_REQUIRED', message: 'The wallet was locked' }
+    return undefined
   }
 
   const server = createServer((socket: Socket) => {
@@ -142,6 +188,12 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
     server.listen(socketPath, () => resolve())
   })
   return server
+}
+
+/** "90 minutes", "2 hours", "1 day". */
+function lifetimeText(seconds: number): string {
+  const [n, unit] = seconds % 86_400 === 0 ? [seconds / 86_400, 'day'] : seconds % 3600 === 0 ? [seconds / 3600, 'hour'] : seconds % 60 === 0 ? [seconds / 60, 'minute'] : [seconds, 'second']
+  return `${n} ${unit}${n === 1 ? '' : 's'}`
 }
 
 /** For tests: the address type the agent keys by. */

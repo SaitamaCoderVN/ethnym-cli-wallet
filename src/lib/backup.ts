@@ -2,7 +2,8 @@ import { decrypt, encrypt, KDF_ITERATIONS } from '@/lib/crypto'
 import type { ActivityRecord } from '@/types/activity'
 import type { Contact } from '@/types/contact'
 import type { Wallet } from '@/types/wallet'
-import { loadActivity } from './activity'
+import { loadTransactions } from './transactions'
+import { logActivity } from './activity-log'
 import { customNfts, customTokens, type NftCollection, type TokenListToken } from './assets'
 import { loadContacts } from './contacts'
 import { WalletError } from './errors'
@@ -52,7 +53,7 @@ export async function createBackup(password: string): Promise<{ backup: WalletBa
     activeWalletAddress: state.activeWallet?.address ?? null,
     contacts: await loadContacts(),
     settings: await loadSettings(),
-    activity: await loadActivity(),
+    activity: await loadTransactions(),
     customTokens: await customTokens(),
     customNfts: await customNfts(),
   }
@@ -65,7 +66,9 @@ export async function createBackup(password: string): Promise<{ backup: WalletBa
     encryption: { kdf: 'PBKDF2', kdfHash: 'SHA-256', kdfIterations: KDF_ITERATIONS, kdfSalt, algorithm: 'AES-GCM-256', iv },
     data,
   }
-  return { backup, counts: countsOf(contents) }
+  const counts = countsOf(contents)
+  await logActivity({ action: 'backup.create', text: `Made a device backup: ${counts.wallets} wallets, ${counts.contacts} contacts, ${counts.transactions} sent transactions` })
+  return { backup, counts }
 }
 
 /** The file name, like the web wallet's ethnym-web-wallet-backup-YYYY-MM-DD.json. */
@@ -77,7 +80,7 @@ function countsOf(contents: BackupContents) {
   return {
     wallets: contents.wallets.length,
     contacts: contents.contacts.length,
-    activity: contents.activity.length,
+    transactions: contents.activity.length,
     rpcs: contents.settings.rpcList?.length ?? 0,
     tokens: contents.customTokens?.length ?? 0,
     nfts: contents.customNfts?.length ?? 0,
@@ -124,7 +127,7 @@ export async function openBackup(json: unknown, password: string): Promise<Backu
   }
 }
 
-export type RestoreCounts = Record<'wallets' | 'contacts' | 'activity' | 'rpcs' | 'tokens' | 'nfts', { added: number; skipped: number }>
+export type RestoreCounts = Record<'wallets' | 'contacts' | 'transactions' | 'rpcs' | 'tokens' | 'nfts', { added: number; skipped: number }>
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
@@ -153,7 +156,7 @@ export async function restoreBackup(contents: BackupContents): Promise<RestoreCo
   report('Merging it into this device…')
   const wallets = merge(await loadWallets(), contents.wallets, (w) => w.address.toLowerCase())
   const contacts = merge(await loadContacts(), contents.contacts, (c) => c.address.toLowerCase())
-  const activity = merge(await loadActivity(), contents.activity, (a) => `${a.chainId}:${a.txHash.toLowerCase()}`)
+  const activity = merge(await loadTransactions(), contents.activity, (a) => `${a.chainId}:${a.txHash.toLowerCase()}`)
   const settings = await loadSettings()
   const rpcs = merge(settings.rpcList, contents.settings.rpcList, (r) => `${r.chainId}:${r.url}`)
   const tokens = merge(await customTokens(), contents.customTokens, (t) => `${t.chainId}:${t.address.toLowerCase()}`)
@@ -161,7 +164,7 @@ export async function restoreBackup(contents: BackupContents): Promise<RestoreCo
 
   await writeStore('wallets.json', wallets.merged)
   await writeStore('address-book.json', contacts.merged)
-  await writeStore('activity.json', activity.merged)
+  await writeStore('transactions-history.json', activity.merged)
   await writeStore('settings.json', { ...(await readStore('settings.json', {})), rpcList: rpcs.merged })
   await writeStore('custom-tokens.json', tokens.merged)
   await writeStore('custom-nfts.json', nfts.merged)
@@ -171,10 +174,14 @@ export async function restoreBackup(contents: BackupContents): Promise<RestoreCo
   if (!state.activeWallet && selectable) await selectWallet(selectable.address)
 
   const count = ({ added, skipped }: { added: number; skipped: number }) => ({ added, skipped })
+  await logActivity({
+    action: 'backup.restore',
+    text: `Restored a device backup: ${wallets.added} wallets, ${contacts.added} contacts and ${activity.added} sent transactions added (${wallets.skipped} wallets were already here)`,
+  })
   return {
     wallets: count(wallets),
     contacts: count(contacts),
-    activity: count(activity),
+    transactions: count(activity),
     rpcs: count(rpcs),
     tokens: count(tokens),
     nfts: count(nfts),

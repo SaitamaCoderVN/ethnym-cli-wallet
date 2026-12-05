@@ -12,6 +12,11 @@ export type WalletErrorCode =
   | 'NOT_OWNER'
   | 'TX_REVERTED'
   | 'TX_TIMEOUT'
+  // Safe accounts
+  | 'SAFE_UNSUPPORTED'
+  | 'SAFE_THRESHOLD_NOT_MET'
+  | 'UNSAFE_TRANSACTION'
+  | 'SAFE_NONCE_USED'
   // Wallets
   | 'NO_WALLETS'
   | 'NO_WALLET_SELECTED'

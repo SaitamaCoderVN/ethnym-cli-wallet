@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { Cli, z } from 'incur'
 import { formatUnits, type Hex, parseGwei } from 'viem'
 import { walletLabel } from '@/lib/wallet-meta'
-import { outgoingActivity } from '../lib/activity'
+import { sentTransactions } from '../lib/transactions'
 import { findToken } from '../lib/assets'
 import { chainList, chains } from '../lib/chains'
 import { addContact, removeContact, searchContacts } from '../lib/contacts'
@@ -172,7 +172,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
       const { wallet } = await resolveWallet(options.wallet)
       const prepared = await prepareRawSend(wallet, parseRawTransaction(json), options.rpc)
       await confirmSend(prepared, options.yes)
-      // Like the web wallet, raw transactions aren't recorded as activity.
+      // Like the web wallet, raw transactions aren't kept in the transaction history.
       const result = await executeSend(prepared, { passwordFile: options.passwordFile }, { wait: options.wait, record: false })
       return { ...result, from: wallet.address, to: prepared.recipient.address, ensName: prepared.recipient.ensName, chain: prepared.chain }
     },
@@ -192,8 +192,8 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
     run: async ({ args, options }) => broadcast(args.signedTransaction.trim() as Hex, { rpcUrl: options.rpc, wait: options.wait }),
   })
 
-  cli.command('activity', {
-    description: 'List transactions sent from a wallet with ethnym, newest first',
+  cli.command('transactions', {
+    description: 'List transactions sent from a wallet with ethnym, newest first. Everything else done with ethnym is in the activity log: `ethnym log`',
     args: z.object({ target: z.string().optional().describe('Wallet label or address (default: the selected wallet)') }),
     options: z.object({ chain: chainOption.describe('Only this chain (default: every chain)') }),
     mcp: readOnly,
@@ -214,7 +214,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
     }),
     run: async ({ args, options }) => {
       const owner = await ownerAddress(args.target, 'ethereum')
-      const records = await outgoingActivity(owner.address, options.chain ? chains[options.chain].id : undefined)
+      const records = await sentTransactions(owner.address, options.chain ? chains[options.chain].id : undefined)
       return {
         address: owner.address,
         transactions: records.map((r) => {

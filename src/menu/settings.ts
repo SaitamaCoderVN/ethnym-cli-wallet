@@ -18,6 +18,7 @@ import {
   loadSettings,
   removeRpc,
   resetRpc,
+  setActivityLog,
   setDefaultChain,
   setInteractiveMode,
   setOfflineMode,
@@ -44,14 +45,14 @@ export async function backupMenu() {
     const isDir = await stat(out).then((s) => s.isDirectory(), () => false)
     const file = resolve(isDir ? join(out, backupFileName()) : out)
     const { counts } = await run(
-      'Gathering wallets, contacts, settings and activity…',
+      'Gathering wallets, contacts, settings and sent transactions…',
       async () => {
         const made = await createBackup(password)
         report(`Writing ${file}…`)
         await writeFile(file, `${JSON.stringify(made.backup, null, 2)}\n`, { mode: 0o600 })
         return made
       },
-      (made) => `Wrote ${file}: ${made.counts.wallets} wallets, ${made.counts.contacts} contacts, ${made.counts.activity} activity records`,
+      (made) => `Wrote ${file}: ${made.counts.wallets} wallets, ${made.counts.contacts} contacts, ${made.counts.transactions} sent transactions`,
     )
     return void counts
   }
@@ -60,7 +61,7 @@ export async function backupMenu() {
     const json = JSON.parse(await readFile(path, 'utf8').catch(() => '"unreadable"'))
     const password = await askSecret('Backup password')
     await run('Decrypting the backup…', async () => restoreBackup(await openBackup(json, password)), (c) =>
-      `Restored ${c.wallets.added} wallets, ${c.contacts.added} contacts, ${c.activity.added} activity records (${c.wallets.skipped} wallets were already here)`,
+      `Restored ${c.wallets.added} wallets, ${c.contacts.added} contacts, ${c.transactions.added} sent transactions (${c.wallets.skipped} wallets were already here)`,
     )
     return
   }
@@ -98,6 +99,7 @@ export async function settingsMenu(state: MenuState) {
     { value: 'chain', label: 'Default chain', hint: state.chain },
     { value: 'rpc', label: 'RPCs…', hint: activeRpcFor(settings, chains[state.chain].id)?.url ?? defaultRpcUrl(state.chain) },
     { value: 'offline', label: `Offline mode: ${settings.offlineMode ? 'on' : 'off'}`, hint: 'no network; sends are signed, not sent' },
+    { value: 'log', label: `Activity log: ${settings.activityLog ? 'on' : 'off'}`, hint: 'what you do here, to look back on (under Activity)' },
     { value: 'unlock', label: 'Unlocking…', hint: process.platform === 'darwin' ? 'ethnym agent, SSH keys, Touch ID' : 'ethnym agent, SSH keys' },
     {
       value: 'confirm',
@@ -117,6 +119,10 @@ export async function settingsMenu(state: MenuState) {
   if (action === 'offline') {
     await setOfflineMode(!settings.offlineMode)
     return p.log.success(`Offline mode is ${settings.offlineMode ? 'off' : 'on'}`)
+  }
+  if (action === 'log') {
+    await setActivityLog(!settings.activityLog)
+    return p.log.success(settings.activityLog ? 'The activity log is off. What it logged is kept until you clear it, under Activity.' : 'The activity log is on. See it under Activity.')
   }
   if (action === 'mode') {
     const ui = await choose<'app' | 'menu'>('Running `ethnym` with no arguments opens', [

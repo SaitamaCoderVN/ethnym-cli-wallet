@@ -1,8 +1,9 @@
 import { Box, Text } from 'ink'
+import { pages } from '../pages'
 import { Panel } from './Panel'
 
 const keys: [string, string][] = [
-  ['1-5', 'switch page'],
+  [`1-${pages.length}`, 'switch page'],
   ['tab', 'next panel (shift+tab: previous)'],
   ['↑↓  j k', 'move in a list'],
   ['enter', 'select, or start typing in a field'],

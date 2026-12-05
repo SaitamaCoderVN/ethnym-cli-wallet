@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { encrypt } from '@/lib/crypto'
-import { loadActivity, recordActivity } from '../src/lib/activity'
+import { loadTransactions, recordTransaction } from '../src/lib/transactions'
 import { backupFileName, createBackup, openBackup, restoreBackup } from '../src/lib/backup'
 import { addContact, loadContacts } from '../src/lib/contacts'
 import { qrRows } from '../src/lib/qr-text'
@@ -19,10 +19,10 @@ function newDevice() {
 test('a backup restores wallets, contacts and activity on another device', async () => {
   await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
   await addContact({ name: 'Vitalik', address: VITALIK })
-  await recordActivity({ txHash: '0xabc', from: ANVIL[0], to: VITALIK, chainId: 1, type: 'native', nativeValue: '1' })
+  await recordTransaction({ txHash: '0xabc', from: ANVIL[0], to: VITALIK, chainId: 1, type: 'native', nativeValue: '1' })
   const { backup, counts } = await createBackup('backup pw')
   expect(backup).toMatchObject({ format: 'wallet-backup', version: 1, encryption: { kdf: 'PBKDF2', kdfIterations: 600_000, algorithm: 'AES-GCM-256' } })
-  expect(counts).toMatchObject({ wallets: 1, contacts: 1, activity: 1 })
+  expect(counts).toMatchObject({ wallets: 1, contacts: 1, transactions: 1 })
   expect(JSON.stringify(backup)).not.toContain(ANVIL[0])
 
   newDevice()
@@ -33,7 +33,7 @@ test('a backup restores wallets, contacts and activity on another device', async
   expect(restored.wallets).toEqual({ added: 1, skipped: 0 })
   expect((await listWallets()).map((w) => w.label)).toEqual(['Here', 'Anvil'])
   expect((await loadContacts())[0]?.address).toBe(VITALIK)
-  expect((await loadActivity())[0]?.txHash).toBe('0xabc')
+  expect((await loadTransactions())[0]?.txHash).toBe('0xabc')
   // Restoring again adds nothing; the device's own selection stays.
   expect((await restoreBackup(await openBackup(backup, 'backup pw'))).wallets).toEqual({ added: 0, skipped: 1 })
   expect((await loadState()).activeWallet?.address).toBe(ANVIL[1])
@@ -62,4 +62,17 @@ test('QR codes have a quiet zone and two modules per character', () => {
   expect(rows).toHaveLength(17)
   expect(rows[0]!.trim()).toBe('')
   expect(rows.join('')).toMatch(/^[ █▀▄]+$/)
+})
+
+test('moves the old activity.json to transactions-history.json the first time it reads it', async () => {
+  const { mkdirSync, writeFileSync, existsSync } = await import('node:fs')
+  mkdirSync(home.path(), { recursive: true })
+  const old = [{ id: 1, txHash: `0x${'aa'.repeat(32)}`, from: ANVIL[0], to: VITALIK, chainId: 1, type: 'native', nativeValue: '1', timestamp: 1 }]
+  writeFileSync(join(home.path(), 'activity.json'), JSON.stringify(old))
+  expect(await loadTransactions()).toEqual(old as never)
+  expect(existsSync(join(home.path(), 'activity.json'))).toBe(false)
+  expect(existsSync(join(home.path(), 'transactions-history.json'))).toBe(true)
+  // New records go to the new file, after the old ones.
+  await recordTransaction({ txHash: `0x${'bb'.repeat(32)}`, from: ANVIL[0], to: VITALIK, chainId: 1, type: 'native', nativeValue: '2' })
+  expect((await loadTransactions()).map((r) => r.id)).toEqual([1, 2])
 })

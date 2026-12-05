@@ -4,6 +4,7 @@ import { unlockWallet } from '@/lib/ethnym-wallet'
 import { isPasskeyWallet, needsPassword, walletLabel } from '@/lib/wallet-meta'
 import type { Wallet } from '@/types/wallet'
 import { agentRequest, unwrap } from './agent/client'
+import { type SafeTx, safeTxToJson } from './safe/safe-tx'
 import { WalletError } from './errors'
 import { type PasswordSource, readPassword } from './password'
 import { report, reportBeforeBlocking } from './progress'
@@ -52,7 +53,31 @@ function agentAccount(address: Address, hint: SignerOptions['hint'], confirm: bo
   return toAccount({
     address,
     signMessage: unsupported,
-    signTypedData: unsupported,
+    // Only a Safe transaction, sent as its fields: the agent describes it and works out the hash itself.
+    async signTypedData(typed) {
+      const domain = typed.domain as { chainId?: number | bigint; verifyingContract?: Address } | undefined
+      const keys = Object.keys(domain ?? {}).sort().join(',')
+      if (typed.primaryType !== 'SafeTx' || keys !== 'chainId,verifyingContract' || !domain?.verifyingContract) return unsupported()
+      report(
+        !confirm
+          ? 'Signing the Safe transaction with the ethnym agent…'
+          : (await confirmPrefs()).style === 'touchid'
+            ? 'Waiting for you to approve the Safe transaction with Touch ID…'
+            : 'Waiting for you to approve the Safe transaction in the desktop dialog…',
+      )
+      const response = await agentRequest(
+        {
+          type: 'sign-safe-tx',
+          address,
+          chainId: Number(domain.chainId),
+          safe: domain.verifyingContract,
+          tx: safeTxToJson(typed.message as unknown as SafeTx),
+          hint,
+        },
+        { timeoutMs: AGENT_SIGN_TIMEOUT_MS },
+      )
+      return unwrap(response).signed as `0x${string}`
+    },
     async signTransaction(transaction) {
       report(
         !confirm

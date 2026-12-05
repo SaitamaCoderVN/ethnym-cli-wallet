@@ -34,6 +34,7 @@ import {
   walletType,
 } from '@/lib/wallet-meta'
 import type { Wallet, WalletKeystore } from '@/types/wallet'
+import { logActivity } from './activity-log'
 import { WalletError } from './errors'
 import { reportBeforeBlocking } from './progress'
 import { readStore, updateStore, writeStore } from './store'
@@ -208,7 +209,10 @@ export async function createPasswordWallet({ kind, name, password, dice, vanityK
     if (dice) return createWalletFromDice(kind, dice.die, dice.rolls, password, name)
     return createWallet(kind, password, name)
   })
-  return addRecord(record)
+  const added = await addRecord(record)
+  const how = vanityKey ? 'a vanity private key' : kind === 'private-key' ? 'a new private key' : `a new ${kind.replace('-words', '-word')} secret phrase`
+  await logActivity({ action: 'wallet.create', text: `Created the wallet ${added.label} (${how}${dice ? ', from dice rolls' : ''}): ${added.address}`, wallets: [record] })
+  return added
 }
 
 /**
@@ -238,7 +242,10 @@ export async function importSecretWallet({ secret, name, password }: { secret: s
   requireName(name)
   const normalized = normalizeSecret(secret)
   await reportBeforeBlocking('Encrypting it with your password…')
-  return addRecord(withWalletErrors(() => importWallet(normalized.secret, password, name)))
+  const record = withWalletErrors(() => importWallet(normalized.secret, password, name))
+  const added = await addRecord(record)
+  await logActivity({ action: 'wallet.import', text: `Imported the wallet ${added.label} from a ${normalized.type === 'private-key' ? 'private key' : 'secret phrase'}: ${added.address}`, wallets: [record] })
+  return added
 }
 
 export type KeystoreImport = { imported: WalletSummary[]; skipped: { address: string; reason: string }[] }
@@ -258,7 +265,9 @@ export async function importKeystores(
   for (const item of items) {
     const record = await toWalletRecord(item, { name, password })
     try {
-      result.imported.push(await addRecord(record))
+      const added = await addRecord(record)
+      result.imported.push(added)
+      await logActivity({ action: 'wallet.import', text: `Imported the wallet ${added.label} from a keystore file: ${added.address}`, wallets: [record] })
     } catch (error) {
       if (!(error instanceof WalletError) || error.code !== 'DUPLICATE') throw error
       result.skipped.push({ address: record.address, reason: error.message })
@@ -350,6 +359,7 @@ export async function saveAccountRecords(records: Wallet[]): Promise<WalletSumma
   await saveWallets([...wallets, ...added])
   const last = added[added.length - 1]!
   await setActive(last)
+  for (const record of added) await logActivity({ action: 'wallet.add-account', text: `Added the account ${walletLabel(record)}: ${record.address}`, wallets: [record] })
   return added.map((record) => summarize(record, last))
 }
 
@@ -366,6 +376,7 @@ export async function addAccount(wallet: Wallet, password: string): Promise<Wall
   )
   await saveWallets([...wallets, added])
   await setActive(added)
+  await logActivity({ action: 'wallet.add-account', text: `Added the account ${walletLabel(added)}: ${added.address}`, wallets: [added] })
   return summarize(added, added)
 }
 
@@ -382,13 +393,16 @@ export async function deleteWallet(wallet: Wallet, password: string): Promise<vo
   await saveWallets(wallets.filter((w) => !isRecord(w, wallet)))
   const state = await loadState()
   if (state.activeWallet && isRecord(wallet, state.activeWallet as Wallet)) await setActive(null)
+  await logActivity({ action: 'wallet.delete', text: `Deleted the wallet ${walletLabel(wallet)} from this device: ${wallet.address}`, wallets: [wallet] })
 }
 
 /** The secret phrase or private key, for backup. A hidden wallet's passphrase isn't part of it. */
 export async function revealSecret(wallet: Wallet, password: string): Promise<string> {
   if (isShamirWallet(wallet)) throw new WalletError('INVALID_INPUT', "A Shamir wallet's backup is its shares")
   await reportBeforeBlocking('Decrypting…')
-  return secretToString(await withWalletErrors(() => revealWalletSecret(wallet, password)))
+  const secret = await withWalletErrors(() => revealWalletSecret(wallet, password))
+  await logActivity({ action: 'wallet.reveal-secret', text: `Revealed the ${secret.type === 'private-key' ? 'private key' : 'secret phrase'} of ${walletLabel(wallet)}: ${wallet.address}`, wallets: [wallet] })
+  return secretToString(secret)
 }
 
 /** The file name the web wallet gives an export: "Main-DO_NOT_DELETE.json", "Main-account-2-DO_NOT_DELETE.json". */

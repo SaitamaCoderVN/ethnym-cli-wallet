@@ -14,10 +14,11 @@ import {
   type TransactionReceipt,
   type TransactionSerializableEIP1559,
 } from 'viem'
-import { hasPassphrase, isShamirWallet } from '@/lib/wallet-meta'
+import { hasPassphrase, isShamirWallet, walletLabel } from '@/lib/wallet-meta'
 import type { ActivityRecord } from '@/types/activity'
 import type { Wallet } from '@/types/wallet'
-import { recordActivity } from './activity'
+import { recordTransaction } from './transactions'
+import { logActivity } from './activity-log'
 import { describeTransaction } from './agent/describe'
 import type { TokenListToken } from './assets'
 import { type ChainName, chainList, chains } from './chains'
@@ -77,11 +78,11 @@ export type PreparedSend = {
 }
 
 /** Wallet labels, then contact names, where an address goes. */
-async function findNamed(label: string) {
+export async function findNamed(label: string) {
   return (await findWalletByLabel(label)) ?? (await contactAddress(label))
 }
 
-function parseAmount(amount: string | undefined, decimals: number): bigint {
+export function parseAmount(amount: string | undefined, decimals: number): bigint {
   const text = amount?.trim() ?? ''
   if (!/^\d+(\.\d+)?$/.test(text)) {
     throw new WalletError('INVALID_INPUT', `"${amount ?? ''}" isn't an amount: write it like 0.5, or max`)
@@ -94,7 +95,7 @@ function parseAmount(amount: string | undefined, decimals: number): bigint {
 }
 
 /** Gas estimates fail when the transaction would revert: say so, with the reason. */
-async function estimate<T>(fn: () => Promise<T>): Promise<T> {
+export async function estimate<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn()
   } catch (error) {
@@ -193,7 +194,60 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
   return { wallet: input.wallet, chain: input.chain, recipient, asset, value, transaction, description: describe(transaction, asset), network }
 }
 
-function transferData(to: Address, amount: bigint): Hex {
+/**
+ * Builds and checks a contract call from a wallet, such as deploying a Safe or
+ * executing a Safe transaction: network fees, the nonce, a gas estimate (which
+ * fails with the reason when the call would revert), and the wallet's balance
+ * for the value and the fee. Online only.
+ */
+export async function prepareCall({
+  wallet,
+  chain,
+  rpcUrl,
+  network: given,
+  call,
+  speed = 'normal',
+}: {
+  wallet: Wallet
+  chain: ChainName
+  rpcUrl?: string | undefined
+  network?: Network | undefined
+  call: { to: Address; value: bigint; data: Hex }
+  speed?: Speed | undefined
+}): Promise<PreparedSend> {
+  const network = given ?? (await connect(chain, rpcUrl))
+  const { client } = network
+  const from = getAddress(wallet.address)
+  report('Reading network fees, the nonce and the balance for the fee…')
+  const [fees, nonce, balance] = await rpc(() =>
+    Promise.all([client.estimateFeesPerGas(), client.getTransactionCount({ address: from, blockTag: 'pending' }), client.getBalance({ address: from })]),
+  )
+  const maxFeePerGas = (fees.maxFeePerGas * SPEED_PERCENT[speed]) / 100n
+  const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas * SPEED_PERCENT[speed]) / 100n
+  report('Estimating gas…')
+  // A little headroom: Safe execution spends gas the estimate can't always see.
+  const gas = ((await estimate(() => client.estimateGas({ account: from, ...call }))) * 120n) / 100n
+  const symbol = chains[chain].nativeCurrency.symbol
+  if (call.value + gas * maxFeePerGas > balance) {
+    throw new WalletError(
+      'INSUFFICIENT_FUNDS',
+      `${walletLabel(wallet)} needs up to ${formatUnits(call.value + gas * maxFeePerGas, 18)} ${symbol} for this, and has ${formatUnits(balance, 18)}`,
+    )
+  }
+  const transaction = { chainId: chains[chain].id, type: 'eip1559' as const, ...call, nonce, gas, maxFeePerGas, maxPriorityFeePerGas }
+  return {
+    wallet,
+    chain,
+    recipient: { address: getAddress(call.to), ensName: null, walletLabel: null },
+    asset: { kind: 'native' },
+    value: call.value,
+    transaction,
+    description: describeTransaction(transaction),
+    network,
+  }
+}
+
+export function transferData(to: Address, amount: bigint): Hex {
   return encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to, amount] })
 }
 
@@ -221,13 +275,27 @@ export type SendResult = {
 export async function executeSend(
   prepared: PreparedSend,
   signerOptions: SignerOptions = {},
-  { wait = true, record = true }: { wait?: boolean; record?: boolean } = {},
+  {
+    wait = true,
+    record = true,
+    log = true,
+    signer: unlocked,
+  }: {
+    wait?: boolean
+    /** Add it to transactions-history.json (successful native, token and NFT sends). */
+    record?: boolean
+    /** Add it to the activity log. False when the caller logs it in its own words (Safe actions). */
+    log?: boolean
+    signer?: Awaited<ReturnType<typeof walletSigner>> | undefined
+  } = {},
 ): Promise<SendResult> {
   const { asset } = prepared
-  const signer = await walletSigner(prepared.wallet, {
-    ...signerOptions,
-    hint: asset.kind === 'erc20' ? { symbol: asset.token.symbol, decimals: asset.token.decimals } : undefined,
-  })
+  const signer =
+    unlocked ??
+    (await walletSigner(prepared.wallet, {
+      ...signerOptions,
+      hint: asset.kind === 'erc20' ? { symbol: asset.token.symbol, decimals: asset.token.decimals } : undefined,
+    }))
   if (signer.address.toLowerCase() !== prepared.wallet.address.toLowerCase()) {
     throw new WalletError('INVALID_SECRET', "The unlocked key isn't this wallet's")
   }
@@ -235,17 +303,48 @@ export async function executeSend(
   const signedTransaction = await signer.signTransaction(prepared.transaction)
   const hash = keccak256(signedTransaction)
   const base = { hash, signedTransaction, signedWith: signer.via, explorerUrl: explorerUrl(prepared.transaction.chainId, hash) }
-  if (!prepared.network) return { ...base, broadcast: false, status: null, explorerUrl: null }
+  if (!prepared.network) {
+    if (log) {
+      await logActivity({ action: 'sign', text: `Signed, offline and not sent: ${sendText(prepared)}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
+    }
+    return { ...base, broadcast: false, status: null, explorerUrl: null }
+  }
 
   await broadcastRaw(prepared.network, signedTransaction)
   const receipt = wait ? await waitForReceipt(prepared.network, hash) : null
   if (record && receipt?.status !== 'reverted' && !isSessionWallet(prepared.wallet)) {
-    await recordActivity(activityRecord(prepared, hash, receipt))
+    await recordTransaction(activityRecord(prepared, hash, receipt))
+  }
+  if (log) {
+    const outcome = receipt?.status === 'reverted' ? ' (it reverted)' : receipt ? '' : ' (not waited for)'
+    await logActivity({ action: 'send', text: `Sent ${sendText(prepared)}${outcome}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
   }
   if (receipt?.status === 'reverted') {
     throw new WalletError('TX_REVERTED', `The transaction was mined but reverted: ${hash}`, { hint: base.explorerUrl ?? undefined })
   }
   return { ...base, broadcast: true, status: receipt ? receipt.status : null }
+}
+
+/** What's sent, in words: "0.1 ETH", "25 USDC", "the NFT #7 of 0x…". */
+export function amountText(asset: Asset, value: bigint, chain: ChainName): string {
+  if (asset.kind === 'erc20') return `${formatUnits(value, asset.token.decimals)} ${asset.token.symbol}`
+  if (asset.kind === 'erc721') return `the NFT #${asset.tokenId} of ${getAddress(asset.contract)}`
+  return `${formatUnits(value, 18)} ${chains[chain].nativeCurrency.symbol}`
+}
+
+/** A recipient with its full address: "0x… (vitalik.eth)". */
+export function targetText(target: Target): string {
+  return `${target.address}${target.ensName ? ` (${target.ensName})` : ''}`
+}
+
+/** A send in words, for the activity log: "0.1 ETH from Main to 0x… (vitalik.eth)". */
+function sendText(prepared: PreparedSend): string {
+  const { asset, recipient, value, transaction } = prepared
+  const from = `from ${walletLabel(prepared.wallet)}`
+  if (asset.kind === 'native' && transaction.data && transaction.data !== '0x') {
+    return `a transaction ${from} to the contract ${targetText(recipient)}${value > 0n ? `, with ${amountText(asset, value, prepared.chain)}` : ''}`
+  }
+  return `${amountText(asset, value, prepared.chain)} ${from} to ${targetText(recipient)}`
 }
 
 function isSessionWallet(wallet: Wallet) {
@@ -408,10 +507,19 @@ export async function broadcast(signedTransaction: Hex, { rpcUrl, wait = true }:
   const receipt = wait ? await waitForReceipt(network, hash) : null
 
   const wallet = (await loadWallets()).find((w) => w.address.toLowerCase() === from.toLowerCase())
+  // Logged only when it's from a wallet saved here: a hidden wallet's never is.
+  const outcome = receipt?.status === 'reverted' ? ' (it reverted)' : receipt ? '' : ' (not waited for)'
+  await logActivity({
+    action: 'broadcast',
+    text: `Broadcast a transaction signed elsewhere, from ${from}${parsed.to ? ` to ${getAddress(parsed.to)}` : ''}${outcome}`,
+    wallets: [from],
+    chain,
+    txHash: hash,
+  })
   // Native sends are recorded; for others the token's details aren't in the transaction.
   if (wallet && receipt?.status === 'success' && parsed.to) {
     if (!parsed.data || parsed.data === '0x') {
-      await recordActivity({
+      await recordTransaction({
         txHash: hash,
         from,
         to: getAddress(parsed.to),

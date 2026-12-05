@@ -8,6 +8,7 @@ import { loadState, loadWallets, selectedWallet } from '../lib/wallets'
 import { errorText } from '../tui/util'
 import { activityMenu, balancesMenu, contactsMenu, receive, sendMenu } from './funds'
 import { Back, choose, p, Shown } from './kit'
+import { safeMenu } from './safe'
 import { backupMenu, settingsMenu } from './settings'
 import { walletsMenu } from './wallets'
 import { logoLine } from '../tui/logo'
@@ -38,7 +39,7 @@ async function load(): Promise<MenuState> {
   return { wallets, stored, session, active: session ?? stored, chain, offline: settings.offlineMode, openSession }
 }
 
-type Action = 'balances' | 'send' | 'receive' | 'wallets' | 'contacts' | 'activity' | 'backup' | 'settings' | 'app' | 'quit'
+type Action = 'balances' | 'send' | 'receive' | 'wallets' | 'safe' | 'contacts' | 'activity' | 'backup' | 'settings' | 'app' | 'quit'
 
 /**
  * Menu mode: one question at a time, with selectors and submenus. Esc goes back
@@ -61,6 +62,7 @@ export async function runMenu(): Promise<'quit' | 'app'> {
           { value: 'send', label: 'Send', hint: 'ETH, a token, an NFT or a raw transaction' },
           { value: 'receive', label: 'Receive', hint: 'address and QR code' },
           { value: 'wallets', label: 'Wallets…', hint: 'switch, create, import, accounts, backup of a wallet' },
+          { value: 'safe', label: 'Safe accounts…', hint: 'multisig: create, send, approve' },
           { value: 'contacts', label: 'Address book…' },
           { value: 'activity', label: 'Activity' },
           { value: 'backup', label: 'Backup…', hint: 'device backup, keystore tool' },
@@ -94,6 +96,7 @@ const actions: Record<Exclude<Action, 'app' | 'quit'>, (state: MenuState) => Pro
   send: sendMenu,
   receive,
   wallets: walletsMenu,
+  safe: safeMenu,
   contacts: contactsMenu,
   activity: activityMenu,
   backup: backupMenu,

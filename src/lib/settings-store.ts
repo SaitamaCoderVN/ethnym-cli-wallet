@@ -3,6 +3,7 @@ import type { RpcEntry, WalletSettings } from '@/types/setting'
 import { type ChainName, chainList, chainNames, chains, defaultRpcUrl } from './chains'
 import { WalletError } from './errors'
 import { hostOf, report } from './progress'
+import { logActivity } from './activity-log'
 import { readStore, writeStore } from './store'
 
 /**
@@ -20,6 +21,8 @@ export type Settings = WalletSettings & {
   ui?: InteractiveMode
   /** How the ethnym agent's confirmation dialog (unlock --confirm) looks and behaves. */
   confirm?: Partial<ConfirmPrefs>
+  /** Whether the activity log (activity-log.ts) is kept. Off unless turned on. */
+  activityLog?: boolean
 }
 
 export type InteractiveMode = 'app' | 'menu'
@@ -54,6 +57,7 @@ export async function setConfirmPrefs(update: Partial<ConfirmPrefs>): Promise<Co
   const settings = await loadSettings()
   const confirm = { ...DEFAULT_CONFIRM, ...settings.confirm, ...update }
   await saveSettings({ ...settings, confirm })
+  await logActivity({ action: 'settings.change', text: `Set the agent's confirmation dialog: ${confirm.style}, enter presses ${confirm.defaultButton === 'sign' ? 'Sign' : 'Deny'}` })
   return confirm
 }
 
@@ -74,15 +78,34 @@ export async function defaultChain(): Promise<ChainName> {
 }
 
 export async function setDefaultChain(chain: ChainName): Promise<Settings> {
-  return saveSettings({ ...(await loadSettings()), chain })
+  const saved = await saveSettings({ ...(await loadSettings()), chain })
+  await logActivity({ action: 'settings.change', text: `Set the default chain to ${chain}` })
+  return saved
 }
 
 export async function setInteractiveMode(ui: InteractiveMode): Promise<Settings> {
-  return saveSettings({ ...(await loadSettings()), ui })
+  const saved = await saveSettings({ ...(await loadSettings()), ui })
+  await logActivity({ action: 'settings.change', text: `Set \`ethnym\` to open the ${ui === 'app' ? 'full-screen app' : 'menus'}` })
+  return saved
 }
 
 export async function setOfflineMode(offlineMode: boolean): Promise<Settings> {
-  return saveSettings({ ...(await loadSettings()), offlineMode })
+  const saved = await saveSettings({ ...(await loadSettings()), offlineMode })
+  await logActivity({ action: 'settings.change', text: `Turned offline mode ${offlineMode ? 'on' : 'off'}` })
+  return saved
+}
+
+/**
+ * Turns the activity log on or off. Each switch is logged, so a gap in the log
+ * shows: "on" is its first entry after turning it on, "off" its last before.
+ */
+export async function setActivityLog(on: boolean): Promise<Settings> {
+  const settings = await loadSettings()
+  if (Boolean(settings.activityLog) === on) return settings
+  if (!on) await logActivity({ action: 'log.off', text: 'Turned the activity log off' })
+  const saved = await saveSettings({ ...settings, activityLog: on })
+  if (on) await logActivity({ action: 'log.on', text: 'Turned the activity log on' })
+  return saved
 }
 
 /**
@@ -152,6 +175,7 @@ export async function addRpc({ url, name, chain }: { url: string; name?: string 
   }
   const entry: RpcEntry = { id: crypto.randomUUID(), ...(name?.trim() ? { name: name.trim() } : {}), url: url.trim(), chainId }
   await saveSettings({ ...settings, rpcList: [...settings.rpcList, entry] })
+  await logActivity({ action: 'settings.change', text: `Added an RPC for ${chain}: ${hostOf(entry.url)}`, chain })
   return entry
 }
 
@@ -164,6 +188,8 @@ export async function useRpc(query: string): Promise<RpcEntry> {
       ? { ...settings, activeRpc: entry }
       : { ...settings, activeRpcs: { ...settings.activeRpcs, [String(entry.chainId)]: entry } },
   )
+  const chain = chainList.find((c) => c.id === entry.chainId)?.name ?? `chain ${entry.chainId}`
+  await logActivity({ action: 'settings.change', text: `Switched ${chain} to the RPC ${hostOf(entry.url)}` })
   return entry
 }
 
@@ -173,6 +199,7 @@ export async function resetRpc(chain: ChainName): Promise<void> {
   const chainId = chains[chain].id
   const { [String(chainId)]: _removed, ...activeRpcs } = settings.activeRpcs ?? {}
   await saveSettings({ ...settings, activeRpc: chainId === 1 ? null : settings.activeRpc, activeRpcs })
+  await logActivity({ action: 'settings.change', text: `Switched ${chain} back to the default RPC`, chain })
 }
 
 /** Deletes a saved RPC, and stops using it if it was active. */
@@ -186,5 +213,6 @@ export async function removeRpc(query: string): Promise<RpcEntry> {
     activeRpc: settings.activeRpc?.id === entry.id ? null : settings.activeRpc,
     activeRpcs,
   })
+  await logActivity({ action: 'settings.change', text: `Removed the RPC ${hostOf(entry.url)}` })
   return entry
 }

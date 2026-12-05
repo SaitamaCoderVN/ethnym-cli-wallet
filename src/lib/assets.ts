@@ -1,6 +1,7 @@
 import { type Address, erc20Abi, erc721Abi, formatUnits, getAddress, isAddress, parseAbi } from 'viem'
 import nftList from '../data/nft-list.json'
 import tokenList from '../data/token-list.json'
+import { logActivity } from './activity-log'
 import { type ChainName, chains } from './chains'
 import { WalletError } from './errors'
 import { connect, rpc } from './network'
@@ -111,6 +112,7 @@ export async function addCustomToken(chain: ChainName, address: string, rpcUrl?:
     throw new WalletError('DUPLICATE', `${token.symbol} is already added on ${chain}`)
   }
   await writeStore('custom-tokens.json', [...tokens, token])
+  await logActivity({ action: 'token.add', text: `Added the token ${token.symbol} on ${chain}: ${token.address}`, chain })
   return token
 }
 
@@ -120,6 +122,7 @@ export async function removeCustomToken(chain: ChainName, address: string): Prom
   const token = tokens.find((t) => t.chainId === chainId && same(t.address, address.trim()))
   if (!token) throw new WalletError('NOT_FOUND', `No added token has the address ${address} on ${chain}`)
   await writeStore('custom-tokens.json', tokens.filter((t) => t !== token))
+  await logActivity({ action: 'token.remove', text: `Removed the token ${token.symbol} on ${chain}: ${token.address}`, chain })
   return token
 }
 
@@ -142,6 +145,7 @@ export async function addCustomNft(chain: ChainName, address: string, rpcUrl?: s
     throw new WalletError('DUPLICATE', `${collection.name} is already added on ${chain}`)
   }
   await writeStore('custom-nfts.json', [...nfts, collection])
+  await logActivity({ action: 'nft.add', text: `Added the NFT collection ${collection.name} on ${chain}: ${collection.address}`, chain })
   return collection
 }
 
@@ -151,6 +155,7 @@ export async function removeCustomNft(chain: ChainName, address: string): Promis
   const collection = nfts.find((c) => c.chainId === chainId && same(c.address, address.trim()))
   if (!collection) throw new WalletError('NOT_FOUND', `No added collection has the address ${address} on ${chain}`)
   await writeStore('custom-nfts.json', nfts.filter((c) => c !== collection))
+  await logActivity({ action: 'nft.remove', text: `Removed the NFT collection ${collection.name} on ${chain}: ${collection.address}`, chain })
   return collection
 }
 

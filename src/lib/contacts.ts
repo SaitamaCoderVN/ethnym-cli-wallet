@@ -1,5 +1,6 @@
 import { getAddress, isAddress } from 'viem'
 import type { Contact } from '@/types/contact'
+import { logActivity } from './activity-log'
 import { WalletError } from './errors'
 import { resolveTarget } from './network'
 import { readStore, writeStore } from './store'
@@ -40,6 +41,7 @@ export async function addContact(input: NewContact): Promise<Contact> {
     metadata: { tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean), version: '0.0.1', note },
   }
   await writeStore('address-book.json', [...contacts, contact])
+  await logActivity({ action: 'contact.add', text: `Added ${name} to the address book: ${address}${ensName ? ` (${ensName})` : ''}` })
   return contact
 }
 
@@ -61,6 +63,7 @@ export async function removeContact(query: string): Promise<Contact> {
     'address-book.json',
     (await loadContacts()).filter((c) => c.id !== contact.id),
   )
+  await logActivity({ action: 'contact.remove', text: `Removed ${contact.name} from the address book: ${contact.address}` })
   return contact
 }
 

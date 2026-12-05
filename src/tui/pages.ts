@@ -10,12 +10,16 @@ export type PanelId =
   | 'address-book'
   | 'outgoing'
   | 'incoming'
+  | 'activity-log'
   | 'keystore'
   | 'device-backup'
   | 'cloud-sync'
   | 'network'
   | 'rpc'
   | 'unlock'
+  | 'safes'
+  | 'safe-send'
+  | 'safe-pending'
 
 export type PanelDef = {
   id: PanelId
@@ -41,6 +45,7 @@ export const pages: [PageDef, ...PageDef[]] = [
     panels: [
       { id: 'outgoing', title: 'Outgoing' },
       { id: 'incoming', title: 'Incoming', about: 'Transfers received by this wallet. Coming soon, as in the web wallet.' },
+      { id: 'activity-log', title: 'Log' },
     ],
   },
   {
@@ -57,6 +62,15 @@ export const pages: [PageDef, ...PageDef[]] = [
       { id: 'network', title: 'Network' },
       { id: 'rpc', title: 'RPC' },
       { id: 'unlock', title: 'Unlocking for agents' },
+    ],
+  },
+  // Not in the web wallet yet: last, so the pages before keep their numbers.
+  {
+    label: 'Safe',
+    panels: [
+      { id: 'safes', title: 'Safe accounts' },
+      { id: 'safe-send', title: 'Send from a Safe' },
+      { id: 'safe-pending', title: 'Pending' },
     ],
   },
 ]

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { formatEther, parseEther, parseGwei } from 'viem'
 import cli from '../src/cli'
-import { loadActivity } from '../src/lib/activity'
+import { loadTransactions } from '../src/lib/transactions'
 import { agentRequest, unwrap } from '../src/lib/agent/client'
 import { serveAgent } from '../src/lib/agent/server'
 import { findToken } from '../src/lib/assets'
@@ -49,7 +49,7 @@ describe('sending', () => {
       expect(result).toMatchObject({ broadcast: true, status: 'success', signedWith: 'password' })
       expect(result.explorerUrl).toBe(`https://etherscan.io/tx/${result.hash}`)
       expect(chain.sent[0]).toMatchObject({ from: ANVIL[0], to: VITALIK, value: parseEther('0.1') })
-      expect(await loadActivity()).toMatchObject([{ txHash: result.hash, type: 'native', nativeValue: parseEther('0.1').toString(), to: VITALIK }])
+      expect(await loadTransactions()).toMatchObject([{ txHash: result.hash, type: 'native', nativeValue: parseEther('0.1').toString(), to: VITALIK }])
     } finally {
       chain.stop()
     }
@@ -126,7 +126,7 @@ describe('sending', () => {
       const prepared = await prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc20', token }, amount: '25.5' })
       expect(prepared.description).toContain('Token transfer: 25.5 USDC (decimals as reported by the caller)')
       await executeSend(prepared)
-      expect((await loadActivity())[0]).toMatchObject({ type: 'erc20', tokenValue: '25500000', tokenSymbol: 'USDC', tokenDecimals: 6, to: VITALIK })
+      expect((await loadTransactions())[0]).toMatchObject({ type: 'erc20', tokenValue: '25500000', tokenSymbol: 'USDC', tokenDecimals: 6, to: VITALIK })
     } finally {
       chain.stop()
     }
@@ -137,7 +137,7 @@ describe('sending', () => {
     try {
       expect(await code(prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc721', contract: NOUNS, tokenId: 8n } }))).toBe('NOT_OWNER')
       await executeSend(await prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc721', contract: NOUNS, tokenId: 7n } }))
-      expect((await loadActivity())[0]).toMatchObject({ type: 'erc721', nftId: '7', tokenAddress: NOUNS })
+      expect((await loadTransactions())[0]).toMatchObject({ type: 'erc721', nftId: '7', tokenAddress: NOUNS })
     } finally {
       chain.stop()
     }
@@ -170,7 +170,7 @@ describe('sending', () => {
       await setOfflineMode(false)
       const sent = await broadcast(signed.signedTransaction, { rpcUrl: chain.url })
       expect(sent).toMatchObject({ hash: signed.hash, from: ANVIL[0], status: 'success' })
-      expect((await loadActivity())[0]).toMatchObject({ txHash: signed.hash, type: 'native' })
+      expect((await loadTransactions())[0]).toMatchObject({ txHash: signed.hash, type: 'native' })
     } finally {
       chain.stop()
     }
@@ -185,7 +185,7 @@ describe('sending', () => {
       expect(formatEther(prepared.transaction.value!)).toBe('0.1')
       await executeSend(prepared, {}, { record: false })
       expect(chain.sent).toHaveLength(1)
-      expect(await loadActivity()).toEqual([])
+      expect(await loadTransactions()).toEqual([])
     } finally {
       chain.stop()
     }
@@ -222,8 +222,8 @@ describe('ethnym send, as an agent', () => {
       const { exit, data } = await run(['send', '0.1', VITALIK, '--rpc', chain.url, '--yes'])
       expect(exit).toBe(0)
       expect(data).toMatchObject({ status: 'success', amount: '0.1', symbol: 'ETH', to: VITALIK, from: ANVIL[0] })
-      const { data: activity } = await run(['activity'])
-      expect(activity.transactions).toMatchObject([{ amount: '0.1 ETH', to: VITALIK, chain: 'Ethereum' }])
+      const { data: history } = await run(['transactions'])
+      expect(history.transactions).toMatchObject([{ amount: '0.1 ETH', to: VITALIK, chain: 'Ethereum' }])
     } finally {
       chain.stop()
     }

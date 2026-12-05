@@ -1,6 +1,7 @@
 import { formatUnits, parseGwei } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
-import { outgoingActivity } from '../lib/activity'
+import { sentTransactions } from '../lib/transactions'
+import { activityLine, clearActivityLog, loadActivityLog } from '../lib/activity-log'
 import { addCustomNft, addCustomToken, findToken, getNftHoldings, getTokenBalances } from '../lib/assets'
 import { getBalance } from '../lib/balance'
 import { chainList, chains } from '../lib/chains'
@@ -17,6 +18,7 @@ import {
   prepareSend,
   type Speed,
 } from '../lib/send'
+import { loadSettings, setActivityLog } from '../lib/settings-store'
 import { signsWithoutPassword } from '../lib/signer'
 import type { MenuState } from '.'
 import { ask, askSecret, choose, p, run, showQr, touchIdFailed, yes } from './kit'
@@ -171,8 +173,54 @@ export async function sendMenu(state: MenuState) {
 }
 
 export async function activityMenu(state: MenuState) {
+  const on = (await loadSettings()).activityLog === true
+  const action = await choose('Activity', [
+    { value: 'sent' as const, label: state.active ? `Sent from ${walletLabel(state.active)}` : 'Sent transactions', hint: 'with ethnym' },
+    { value: 'log' as const, label: `Activity log${on ? '' : ' (off)'}`, hint: 'everything done here, to look back on' },
+  ])
+  if (action === 'log') return activityLogMenu()
+  return sentMenu(state)
+}
+
+/** The activity log: what was done with ethnym here. Off until turned on. */
+async function activityLogMenu() {
+  if ((await loadSettings()).activityLog !== true) {
+    p.note(
+      [
+        'When on, ethnym keeps a log of what you do with it on this device: wallets',
+        'created, imported, deleted or revealed, sends, Safe approvals, backups,',
+        'settings, unlocking. It stays on this device and holds no secrets.',
+        'Hidden and Shamir wallets are never in it.',
+      ].join('\n'),
+      'The activity log is off',
+    )
+    if (await yes('Turn it on?', false)) {
+      await setActivityLog(true)
+      p.log.success('The activity log is on')
+    }
+    return
+  }
+  const entries = await loadActivityLog({ limit: 30 })
+  if (entries.length) p.note(entries.map((e) => `${activityLine(e)}${e.txHash ? `\n  ${e.txHash}` : ''}`).join('\n'), `Activity log${entries.length === 30 ? ' (latest 30)' : ''}`)
+  else p.log.info('Nothing logged yet.')
+  const next = await choose('Activity log', [
+    { value: 'back' as const, label: 'Back' },
+    { value: 'off' as const, label: 'Turn the activity log off', hint: 'keeps what is logged' },
+    { value: 'clear' as const, label: 'Clear the activity log', hint: 'deletes every entry' },
+  ])
+  if (next === 'off') {
+    await setActivityLog(false)
+    p.log.success('The activity log is off. What it logged is kept until you clear it.')
+  }
+  if (next === 'clear' && (await yes('Delete every entry in the activity log?', false))) {
+    const count = await clearActivityLog()
+    p.log.success(`Deleted ${count} ${count === 1 ? 'entry' : 'entries'}`)
+  }
+}
+
+async function sentMenu(state: MenuState) {
   const wallet = needWallet(state)
-  const records = await outgoingActivity(wallet.address)
+  const records = await sentTransactions(wallet.address)
   if (!records.length) return p.log.info('Nothing sent from this wallet with ethnym yet.')
   p.note(
     records
@@ -185,7 +233,7 @@ export async function activityMenu(state: MenuState) {
             : r.type === 'erc20'
               ? `${formatUnits(BigInt(r.tokenValue ?? '0'), r.tokenDecimals ?? 18)} ${r.tokenSymbol ?? ''}`
               : `${formatUnits(BigInt(r.nativeValue ?? '0'), 18)} ${chain?.nativeCurrency.symbol ?? 'ETH'}`
-        return `${new Date(r.timestamp).toLocaleString()}  ${amount} to ${r.ensName ?? r.to}\n  ${explorerUrl(r.chainId, r.txHash) ?? r.txHash}`
+        return `${new Date(r.timestamp).toLocaleString()}  ${amount} to ${r.to}${r.ensName ? ` (${r.ensName})` : ''}\n  ${explorerUrl(r.chainId, r.txHash) ?? r.txHash}`
       })
       .join('\n'),
     `Sent from ${walletLabel(wallet)}${records.length > 20 ? ' (latest 20)' : ''}`,

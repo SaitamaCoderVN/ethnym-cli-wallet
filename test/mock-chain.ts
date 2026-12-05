@@ -1,3 +1,4 @@
+import { Secp256k1, Signature } from 'ox'
 import {
   type Address,
   decodeFunctionData,
@@ -5,15 +6,26 @@ import {
   erc20Abi,
   erc721Abi,
   getAddress,
+  hashTypedData,
   type Hex,
+  hexToNumber,
   keccak256,
   multicall3Abi,
   parseAbi,
   parseGwei,
   parseTransaction,
+  pad,
   recoverTransactionAddress,
+  size,
+  slice,
   toHex,
+  zeroAddress,
 } from 'viem'
+import fixture from './fixtures/safe-1.5.0-code.json'
+import { factoryAbi, SAFE_SLOTS, SENTINEL, safeAbi } from '../src/lib/safe/abi'
+import { SAFE_1_5_0 } from '../src/lib/safe/deployments'
+import { decodeMultiSend } from '../src/lib/safe/safe-tx'
+import { predictSafeAddress } from '../src/lib/safe/setup'
 
 // A tiny in-memory chain behind a JSON-RPC server: enough for viem to read
 // balances, estimate fees and gas, call contracts (directly and through
@@ -22,6 +34,27 @@ import {
 
 const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11'
 const enumerableAbi = parseAbi(['function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)'])
+
+/** A Safe already deployed on the mock chain. */
+export type MockSafe = { owners: string[]; threshold: number; nonce?: bigint; modules?: string[]; guard?: string; singleton?: string; fallbackHandler?: string }
+
+/** The start of a real Safe proxy's code: any non-empty code reads as deployed. */
+const PROXY_CODE = '0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e' as Hex
+
+const SAFE_TX_TYPES = {
+  SafeTx: [
+    { name: 'to', type: 'address' },
+    { name: 'value', type: 'uint256' },
+    { name: 'data', type: 'bytes' },
+    { name: 'operation', type: 'uint8' },
+    { name: 'safeTxGas', type: 'uint256' },
+    { name: 'baseGas', type: 'uint256' },
+    { name: 'gasPrice', type: 'uint256' },
+    { name: 'gasToken', type: 'address' },
+    { name: 'refundReceiver', type: 'address' },
+    { name: 'nonce', type: 'uint256' },
+  ],
+} as const
 
 export type MockToken = { name: string; symbol: string; decimals: number; balances: Record<string, bigint> }
 export type MockNft = { name: string; symbol: string; owners: Record<string, string>; enumerable?: boolean }
@@ -32,24 +65,198 @@ export function mockChain({
   tokens = {},
   nfts = {},
   revertOnEstimate = false,
+  safeContracts = false,
+  safes = {},
 }: {
   chainId?: number
   balances?: Record<string, bigint>
   tokens?: Record<string, MockToken>
   nfts?: Record<string, MockNft>
   revertOnEstimate?: boolean
+  /** Safe's v1.5.0 contracts, with their real code: a factory that deploys Safes, Safes that check signatures, and MultiSendCallOnly. */
+  safeContracts?: boolean
+  /** Safes already deployed, by address. */
+  safes?: Record<string, MockSafe>
 }) {
   const lower = (a: string) => a.toLowerCase()
   const eth = new Map(Object.entries(balances).map(([a, v]) => [lower(a), v]))
   const nonces = new Map<string, number>()
   const tokenMap = new Map(Object.entries(tokens).map(([a, t]) => [lower(a), { ...t, balances: new Map(Object.entries(t.balances).map(([o, v]) => [lower(o), v])) }]))
   const nftMap = new Map(Object.entries(nfts).map(([a, n]) => [lower(a), { ...n, owners: new Map(Object.entries(n.owners).map(([id, o]) => [id, lower(o)])) }]))
-  const sent: { hash: Hex; from: Address; to: Address | undefined; value: bigint; data: Hex | undefined; maxFeePerGas: bigint }[] = []
+  const sent: { hash: Hex; from: Address; to: Address | undefined; value: bigint; data: Hex | undefined; maxFeePerGas: bigint; status?: 'success' | 'reverted' }[] = []
   let block = 100n
   const baseFee = parseGwei('10')
 
-  /** One contract call: returns the encoded result, or throws to revert. */
-  function call(to: string, data: Hex, from?: string): Hex {
+  // Safe's contracts and the Safes on this chain.
+  const code = new Map<string, Hex>(safeContracts ? Object.entries(fixture as Record<string, Hex>).map(([a, c]) => [lower(a), c]) : [])
+  const storage = new Map<string, Map<string, Hex>>()
+  type SafeState = { owners: string[]; threshold: number; nonce: bigint; modules: string[]; approved: Set<string> }
+  const safeMap = new Map<string, SafeState>()
+  const word = (address: string | undefined) => pad((address ?? zeroAddress) as Hex)
+  function deploySafe(address: string, safe: MockSafe) {
+    code.set(lower(address), PROXY_CODE)
+    const slots = new Map<string, Hex>()
+    slots.set(SAFE_SLOTS.singleton, word(safe.singleton ?? (chainId === 1 ? SAFE_1_5_0.singleton.address : SAFE_1_5_0.singletonL2.address)))
+    slots.set(SAFE_SLOTS.fallbackHandler, word(safe.fallbackHandler ?? SAFE_1_5_0.fallbackHandler.address))
+    if (safe.guard) slots.set(SAFE_SLOTS.guard, word(safe.guard))
+    storage.set(lower(address), slots)
+    safeMap.set(lower(address), { owners: safe.owners.map(lower), threshold: safe.threshold, nonce: safe.nonce ?? 0n, modules: (safe.modules ?? []).map(lower), approved: new Set() })
+  }
+  for (const [address, safe] of Object.entries(safes)) deploySafe(address, safe)
+
+  /** Everything a call can change, to put back after eth_call and eth_estimateGas. */
+  function snapshot() {
+    const copy = {
+      eth: new Map(eth),
+      tokens: new Map([...tokenMap].map(([a, t]) => [a, new Map(t.balances)])),
+      nfts: new Map([...nftMap].map(([a, n]) => [a, new Map(n.owners)])),
+      code: new Map(code),
+      storage: new Map([...storage].map(([a, m]) => [a, new Map(m)])),
+      safes: new Map([...safeMap].map(([a, s]) => [a, { ...s, approved: new Set(s.approved) }])),
+    }
+    return () => {
+      for (const [m, c] of [
+        [eth, copy.eth],
+        [code, copy.code],
+        [storage, copy.storage],
+        [safeMap, copy.safes],
+      ] as [Map<string, unknown>, Map<string, unknown>][]) {
+        m.clear()
+        for (const [k, v] of c) m.set(k, v)
+      }
+      for (const [a, b] of copy.tokens) tokenMap.get(a)!.balances = b
+      for (const [a, o] of copy.nfts) nftMap.get(a)!.owners = o
+    }
+  }
+
+  /** Moves value and runs a call from a contract (a Safe), changing state. Throws to revert. */
+  function move(from: string, to: string, value: bigint, data: Hex) {
+    const have = eth.get(lower(from)) ?? 0n
+    if (value > have) throw new Error('not enough ETH')
+    eth.set(lower(from), have - value)
+    eth.set(lower(to), (eth.get(lower(to)) ?? 0n) + value)
+    if (data === '0x') return
+    const token = tokenMap.get(lower(to))
+    if (token) {
+      const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data })
+      if (functionName !== 'transfer') throw new Error(`mock token: ${functionName} not supported`)
+      const [recipient, amount] = args
+      const held = token.balances.get(lower(from)) ?? 0n
+      if (amount > held) throw new Error('ERC20: transfer amount exceeds balance')
+      token.balances.set(lower(from), held - amount)
+      token.balances.set(lower(recipient), (token.balances.get(lower(recipient)) ?? 0n) + amount)
+      return
+    }
+    const nft = nftMap.get(lower(to))
+    if (nft) {
+      const { args } = decodeFunctionData({ abi: erc721Abi, data })
+      if (nft.owners.get(String(args[2])) !== lower(from)) throw new Error('ERC721: caller is not token owner')
+      nft.owners.set(String(args[2]), lower(args[1] as string))
+      return
+    }
+    call(to, data, from, value)
+  }
+
+  /**
+   * Safe's checkSignatures: enough signatures from owners, sorted ascending.
+   * ECDSA ones, and approved-hash ones (v = 1), which count when that owner
+   * approved the hash on-chain or is the sender. Same error codes.
+   */
+  function checkSignatures(safe: SafeState, hash: Hex, signatures: Hex, sender: string | undefined) {
+    if (size(signatures) < safe.threshold * 65) throw new Error('GS020')
+    let last = 0n
+    for (let i = 0; i < safe.threshold; i++) {
+      const part = slice(signatures, i * 65, i * 65 + 65)
+      const v = hexToNumber(slice(part, 64, 65))
+      let signer: string
+      if (v === 1) {
+        signer = getAddress(slice(part, 12, 32))
+        if (lower(signer) !== lower(sender ?? '') && !safe.approved.has(`${lower(signer)}:${hash}`)) throw new Error('GS025')
+      } else if (v === 27 || v === 28) {
+        signer = Secp256k1.recoverAddress({ payload: hash, signature: Signature.fromHex(part) })
+      } else throw new Error(`mock Safe: signature type ${v} not supported`)
+      const n = BigInt(signer)
+      if (n <= last || !safe.owners.includes(lower(signer))) throw new Error('GS026')
+      last = n
+    }
+  }
+
+  /** One contract call: returns the encoded result, or throws to revert. Safe calls change state; eth_call puts it back. */
+  function call(to: string, data: Hex, from?: string, value = 0n): Hex {
+    if (lower(to) === lower(SAFE_1_5_0.factory.address) && code.has(lower(to))) {
+      const { functionName, args } = decodeFunctionData({ abi: factoryAbi, data })
+      if (functionName !== 'createProxyWithNonce') throw new Error(`mock factory: ${functionName} not supported`)
+      const [singleton, initializer, saltNonce] = args
+      const setup = decodeFunctionData({ abi: safeAbi, data: initializer })
+      if (setup.functionName !== 'setup') throw new Error('mock factory: not a setup call')
+      const [owners, threshold, setupTo, , fallbackHandler, paymentToken, payment, paymentReceiver] = setup.args
+      const address = predictSafeAddress({
+        version: '1.5.0',
+        factory: SAFE_1_5_0.factory.address,
+        singleton,
+        owners: [...owners],
+        threshold: Number(threshold),
+        to: setupTo,
+        data: setup.args[3],
+        fallbackHandler,
+        paymentToken,
+        payment: payment.toString(),
+        paymentReceiver,
+        saltNonce: saltNonce.toString(),
+      })
+      if (code.has(lower(address))) throw new Error('Create2 call failed')
+      const toL2 = lower(setupTo) === lower(SAFE_1_5_0.safeToL2Setup.address) && chainId !== 1
+      deploySafe(address, { owners: [...owners], threshold: Number(threshold), singleton: toL2 ? SAFE_1_5_0.singletonL2.address : singleton, fallbackHandler })
+      return encodeFunctionResult({ abi: factoryAbi, functionName, result: address })
+    }
+    if (lower(to) === lower(SAFE_1_5_0.multiSendCallOnly.address) && code.has(lower(to))) {
+      const calls = decodeMultiSend(data)
+      if (!calls) throw new Error('mock MultiSendCallOnly: bad data')
+      for (const c of calls) {
+        if (c.operation !== 0) throw new Error('MultiSendCallOnly: no delegatecall')
+        move(to, c.to, c.value, c.data)
+      }
+      return '0x'
+    }
+    const safe = safeMap.get(lower(to))
+    if (safe) {
+      const { functionName, args } = decodeFunctionData({ abi: safeAbi, data })
+      if (functionName === 'getOwners') return encodeFunctionResult({ abi: safeAbi, functionName, result: safe.owners.map((o) => getAddress(o)) })
+      if (functionName === 'getThreshold') return encodeFunctionResult({ abi: safeAbi, functionName, result: BigInt(safe.threshold) })
+      if (functionName === 'nonce') return encodeFunctionResult({ abi: safeAbi, functionName, result: safe.nonce })
+      if (functionName === 'VERSION') return encodeFunctionResult({ abi: safeAbi, functionName, result: '1.5.0' })
+      if (functionName === 'approveHash') {
+        if (!safe.owners.includes(lower(from ?? ''))) throw new Error('GS030')
+        safe.approved.add(`${lower(from!)}:${args[0].toLowerCase()}`)
+        return '0x'
+      }
+      if (functionName === 'approvedHashes') {
+        return encodeFunctionResult({ abi: safeAbi, functionName, result: safe.approved.has(`${lower(args[0])}:${args[1].toLowerCase()}`) ? 1n : 0n })
+      }
+      if (functionName === 'getModulesPaginated') {
+        return encodeFunctionResult({ abi: safeAbi, functionName, result: [safe.modules.map((m) => getAddress(m)), SENTINEL] })
+      }
+      if (functionName === 'execTransaction') {
+        const [txTo, txValue, txData, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, signatures] = args
+        const hash = hashTypedData({
+          domain: { chainId, verifyingContract: getAddress(to) },
+          types: SAFE_TX_TYPES,
+          primaryType: 'SafeTx',
+          message: { to: txTo, value: txValue, data: txData, operation, safeTxGas, baseGas, gasPrice, gasToken, refundReceiver, nonce: safe.nonce },
+        })
+        checkSignatures(safe, hash, signatures, from)
+        safe.nonce++
+        if (operation !== 0) throw new Error('mock Safe: delegatecall not supported')
+        try {
+          move(to, txTo, txValue, txData)
+        } catch {
+          // With safeTxGas and gasPrice 0, a failed call reverts the whole transaction.
+          throw new Error('GS013')
+        }
+        return encodeFunctionResult({ abi: safeAbi, functionName, result: true })
+      }
+      throw new Error(`mock Safe: ${functionName} not supported`)
+    }
     const token = tokenMap.get(lower(to))
     if (token) {
       const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data })
@@ -103,6 +310,19 @@ export function mockChain({
   function apply(tx: (typeof sent)[number]) {
     const from = lower(tx.from)
     nonces.set(from, (nonces.get(from) ?? 0) + 1)
+    if (tx.to && code.has(lower(tx.to))) {
+      // A Safe, the factory or MultiSendCallOnly: runs for real, or reverts and changes nothing but the fee.
+      eth.set(from, (eth.get(from) ?? 0n) - 21000n * tx.maxFeePerGas)
+      const restore = snapshot()
+      try {
+        move(from, tx.to, tx.value, tx.data ?? '0x')
+        tx.status = 'success'
+      } catch {
+        restore()
+        tx.status = 'reverted'
+      }
+      return
+    }
     eth.set(from, (eth.get(from) ?? 0n) - tx.value - 21000n * tx.maxFeePerGas)
     if (tx.to) eth.set(lower(tx.to), (eth.get(lower(tx.to)) ?? 0n) + tx.value)
     const token = tx.to && tokenMap.get(lower(tx.to))
@@ -157,25 +377,36 @@ export function mockChain({
         return toHex(parseGwei('1'))
       case 'eth_gasPrice':
         return toHex(baseFee)
+      case 'eth_getCode':
+        return code.get(lower(params[0])) ?? '0x'
+      case 'eth_getStorageAt':
+        return storage.get(lower(params[0]))?.get(pad(params[1] as Hex)) ?? pad('0x0')
       case 'eth_estimateGas': {
         const tx = params[0]
         if (revertOnEstimate) throw { code: 3, message: 'execution reverted: nope' }
         if (tx.data && tx.data !== '0x') {
+          const restore = snapshot()
           try {
-            call(tx.to, tx.data, tx.from)
+            call(tx.to, tx.data, tx.from, tx.value ? BigInt(tx.value) : 0n)
           } catch (error) {
             throw { code: 3, message: `execution reverted: ${(error as Error).message}` }
+          } finally {
+            restore()
           }
           return toHex(60_000)
         }
         return toHex(21_000)
       }
-      case 'eth_call':
+      case 'eth_call': {
+        const restore = snapshot()
         try {
-          return call(params[0].to, params[0].data, params[0].from)
+          return call(params[0].to, params[0].data, params[0].from, params[0].value ? BigInt(params[0].value) : 0n)
         } catch (error) {
           throw { code: 3, message: `execution reverted: ${(error as Error).message}` }
+        } finally {
+          restore()
         }
+      }
       case 'eth_sendRawTransaction': {
         const raw = params[0] as Hex
         const parsed = parseTransaction(raw)
@@ -191,6 +422,11 @@ export function mockChain({
         apply(tx)
         block++
         return tx.hash
+      }
+      case 'eth_getTransactionByHash': {
+        const tx = sent.find((t) => t.hash === params[0])
+        if (!tx) return null
+        return { hash: tx.hash, from: tx.from, to: tx.to ?? null, input: tx.data ?? '0x', value: toHex(tx.value), blockNumber: toHex(block), nonce: '0x0', type: '0x2' }
       }
       case 'eth_getTransactionReceipt': {
         const tx = sent.find((t) => t.hash === params[0])
@@ -208,7 +444,7 @@ export function mockChain({
           contractAddress: null,
           logs: [],
           logsBloom: `0x${'0'.repeat(512)}`,
-          status: '0x1',
+          status: tx.status === 'reverted' ? '0x0' : '0x1',
           type: '0x2',
         }
       }
@@ -231,5 +467,14 @@ export function mockChain({
       return Response.json(Array.isArray(body) ? await Promise.all(body.map(one)) : await one(body))
     },
   })
-  return { url: server.url.href, sent, balanceOf: (a: string) => eth.get(lower(a)) ?? 0n, stop: () => server.stop(true) }
+  return {
+    url: server.url.href,
+    sent,
+    balanceOf: (a: string) => eth.get(lower(a)) ?? 0n,
+    tokenBalanceOf: (token: string, a: string) => tokenMap.get(lower(token))?.balances.get(lower(a)) ?? 0n,
+    safe: (a: string) => safeMap.get(lower(a)),
+    /** Changes a contract's code, as a broken or wrong network would have it. */
+    setCode: (a: string, c: Hex) => code.set(lower(a), c),
+    stop: () => server.stop(true),
+  }
 }

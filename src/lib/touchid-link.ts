@@ -2,6 +2,7 @@ import { fromBase64, toBase64 } from '@/lib/crypto'
 import { checkWalletAccess } from '@/lib/ethnym-wallet'
 import { isPasskeyWallet, isShamirWallet, walletLabel } from '@/lib/wallet-meta'
 import type { Wallet } from '@/types/wallet'
+import { logActivity } from './activity-log'
 import { WalletError } from './errors'
 import { report, reportBeforeBlocking } from './progress'
 import { keystoreId } from './ssh-link'
@@ -108,6 +109,7 @@ export async function linkTouchId(wallet: Wallet, password: string, { allowMacPa
     createdAt: new Date().toISOString(),
   }
   await writeStore(FILE, [...(await loadLinks()).filter((l) => l.keystore !== id), link])
+  await logActivity({ action: 'touchid.link', text: `Linked ${label} to Touch ID${allowMacPassword ? ' (the Mac password works too)' : ''}: ${wallet.address}`, wallets: [wallet] })
   return summarizeLink(link)
 }
 
@@ -117,6 +119,7 @@ export async function unlinkTouchId(wallet: Wallet): Promise<boolean> {
   const links = await loadLinks()
   const rest = links.filter((l) => l.keystore !== id)
   await writeStore(FILE, rest)
+  if (rest.length !== links.length) await logActivity({ action: 'touchid.unlink', text: `Unlinked ${walletLabel(wallet)} from Touch ID: ${wallet.address}`, wallets: [wallet] })
   return rest.length !== links.length
 }
 
