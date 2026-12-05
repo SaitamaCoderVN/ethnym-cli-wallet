@@ -10,6 +10,7 @@ import { setLogs } from '../../lib/settings-store'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { type Status, toneColor } from '../util'
+import { quoted } from '../../lib/message'
 
 function amount(r: ActivityRecord): string {
   if (r.type === 'erc721') return `Token ID: ${r.nftId}`
@@ -61,6 +62,7 @@ export function OutgoingPanel() {
           ),
         }))}
       />
+      {selected?.message && <Text wrap="wrap">Message: {quoted(selected.message)}</Text>}
       {selected && <Text dimColor>{explorerUrl(selected.chainId, selected.txHash) ?? selected.txHash}</Text>}
     </Box>
   )

@@ -130,12 +130,18 @@ export function mockChain({
   }
 
   /** Moves value and runs a call from a contract (a Safe), changing state. Throws to revert. */
+  /** Whether anything runs at `address`: data sent to anything else (a message) is just stored. */
+  function isContract(address: string) {
+    const a = lower(address)
+    return code.has(a) || tokenMap.has(a) || nftMap.has(a) || safeMap.has(a) || a === MULTICALL3
+  }
+
   function move(from: string, to: string, value: bigint, data: Hex) {
     const have = eth.get(lower(from)) ?? 0n
     if (value > have) throw new Error('not enough ETH')
     eth.set(lower(from), have - value)
     eth.set(lower(to), (eth.get(lower(to)) ?? 0n) + value)
-    if (data === '0x') return
+    if (data === '0x' || !isContract(to)) return
     const token = tokenMap.get(lower(to))
     if (token) {
       const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data })
@@ -384,6 +390,12 @@ export function mockChain({
       case 'eth_estimateGas': {
         const tx = params[0]
         if (revertOnEstimate) throw { code: 3, message: 'execution reverted: nope' }
+        if (tx.data && tx.data !== '0x' && tx.to && !isContract(tx.to)) {
+          // Data to an address without code: 21,000 plus the calldata floor (EIP-7623).
+          let gas = 21_000
+          for (let i = 2; i < tx.data.length; i += 2) gas += tx.data.slice(i, i + 2) === '00' ? 10 : 40
+          return toHex(gas)
+        }
         if (tx.data && tx.data !== '0x') {
           const restore = snapshot()
           try {

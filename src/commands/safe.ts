@@ -40,7 +40,8 @@ import { executeSafeSend, prepareSafeSend, safeSendReviewLines } from '../lib/sa
 import { findSafe, loadSafes, removeSafe, setSafeNetwork } from '../lib/safe/safes'
 import { type Asset, explorerUrl } from '../lib/send'
 import { loadWallets, resolveWallet } from '../lib/wallets'
-import { chainFrom, confirmOrYes, passwordFileOption } from './shared'
+import { PUBLIC_MESSAGE } from '../lib/message'
+import { chainFrom, confirmOrYes, messageOption, passwordFileOption } from './shared'
 
 export const safe = Cli.create('safe', {
   description:
@@ -355,11 +356,12 @@ safe.command('send', {
     chain: z.enum(chainNames).optional().describe('Network (default: your default chain)'),
     executor: z.string().optional().describe('Wallet that sends it and pays the fee (default: one of the signers, the selected wallet first). Proposing, it pays for deploying the Safe when needed'),
     speed: z.enum(['slow', 'normal', 'fast']).default('normal'),
+    message: messageOption,
     yes: z.boolean().optional().describe("Don't ask before signing and sending. Required without a terminal"),
     wait: z.boolean().default(true).describe('Wait until it is mined'),
     passwordFile: passwordFileOption,
   }),
-  alias: { chain: 'c', yes: 'y' },
+  alias: { chain: 'c', yes: 'y', message: 'm' },
   output: z.object({
     mode: z.enum(['executed', 'proposed']).describe('executed: it ran. proposed: the signers here approved it on-chain, and the others approve from `share`'),
     hash: z.string().nullable().describe('The transaction that ran it, when executed'),
@@ -378,17 +380,18 @@ safe.command('send', {
     to: z.string(),
     amount: z.string(),
     symbol: z.string(),
+    message: z.string().nullable().describe('The message sent with it, or null'),
   }),
   run: async ({ args, options }) => {
     const s = await findSafe(args.safe)
     const chain = await chainFrom(options.chain)
     const asset: Asset = options.token ? { kind: 'erc20', token: await findToken(chain, options.token) } : { kind: 'native' }
     const executor = options.executor ? (await resolveWallet(options.executor)).wallet : undefined
-    const prepared = await prepareSafeSend({ safe: s, chain, to: args.to, asset, amount: args.amount, executor, speed: options.speed })
+    const prepared = await prepareSafeSend({ safe: s, chain, to: args.to, asset, amount: args.amount, message: options.message, executor, speed: options.speed })
     const threshold = prepared.state.threshold
     if (!options.yes) {
       if (!canPrompt()) throw new WalletError('TTY_REQUIRED', 'Sending needs confirmation', { hint: 'Pass --yes to send without a prompt.' })
-      const lines = [`From the Safe ${s.name}`, ...prepared.description, ...safeSendReviewLines(prepared)]
+      const lines = [`From the Safe ${s.name}`, ...prepared.description, ...(prepared.message ? [PUBLIC_MESSAGE] : []), ...safeSendReviewLines(prepared)]
       process.stderr.write(`\n${lines.join('\n')}\n\n`)
       if (!(await confirm(prepared.mode === 'execute' ? 'Sign and send?' : 'Approve it on-chain?'))) throw new WalletError('INVALID_INPUT', 'Cancelled')
     }
@@ -402,6 +405,7 @@ safe.command('send', {
       to: prepared.recipient.address,
       amount: asset.kind === 'erc20' ? formatUnits(prepared.value, asset.token.decimals) : formatUnits(prepared.value, 18),
       symbol: asset.kind === 'erc20' ? asset.token.symbol : chains[chain].nativeCurrency.symbol,
+      message: prepared.message ?? null,
     }
     if (result.mode === 'proposed') {
       if (canPrompt()) process.stderr.write(`\n${[`Approved: ${result.approvedBy.length} of ${threshold}.`, ...shareLines(result.share)].join('\n')}\n\n`)

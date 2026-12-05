@@ -42,6 +42,7 @@ import type { Asset } from '../lib/send'
 import { signsWithoutPassword } from '../lib/signer'
 import type { MenuState } from '.'
 import { ask, choose, chooseMany, p, run, walletPassword, yes } from './kit'
+import { PUBLIC_MESSAGE } from '../lib/message'
 
 // Safe accounts in menu mode: the same steps as `ethnym safe`, one question at a time.
 
@@ -215,14 +216,21 @@ async function sendFromSafe(state: MenuState, safes: SafeRecord[]) {
           placeholder: 'max for everything the Safe holds',
           validate: (v) => (/^(max|\d+(\.\d+)?)$/i.test(v.trim()) ? undefined : 'A number like 0.5, or max'),
         })
+  const message = asset.kind === 'native' ? await ask('Message (optional; anyone can read it, on-chain, for good)', { optional: true, placeholder: 'enter to skip' }) : undefined
   const prepared = await run(
     `Checking the send from ${safe.name}…`,
-    () => prepareSafeSend({ safe, chain, to, asset, amount, wallets: allWallets(state), executor: state.active && !isPasskeyWallet(state.active) ? state.active : undefined }),
+    () => prepareSafeSend({ safe, chain, to, asset, amount, message, wallets: allWallets(state), executor: state.active && !isPasskeyWallet(state.active) ? state.active : undefined }),
     () => 'Ready to review',
   )
   const known = prepared.recipient.ensName ?? prepared.recipient.walletLabel
   p.note(
-    [`From the Safe ${safe.name}`, ...prepared.description, ...(known ? [`(${known} is ${prepared.recipient.address})`] : []), ...safeSendReviewLines(prepared)].join('\n'),
+    [
+      `From the Safe ${safe.name}`,
+      ...prepared.description,
+      ...(known ? [`(${known} is ${prepared.recipient.address})`] : []),
+      ...(prepared.message ? [PUBLIC_MESSAGE] : []),
+      ...safeSendReviewLines(prepared),
+    ].join('\n'),
     'Review',
   )
   if (!(await yes(prepared.mode === 'execute' ? 'Sign and send it?' : 'Approve it on-chain?', false))) return

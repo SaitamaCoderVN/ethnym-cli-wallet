@@ -1,16 +1,19 @@
 import {
   type Address,
   decodeFunctionData,
+  encodeFunctionData,
   erc20Abi,
   erc721Abi,
   formatUnits,
   getAddress,
   type Hex,
   isAddressEqual,
+  size,
   type TransactionSerializable,
   zeroAddress,
 } from 'viem'
 import { chainList } from '../chains'
+import { decodeMessage, quoted } from '../message'
 import { KNOWN_MULTI_SEND_CALL_ONLY, SAFE_1_5_0 } from '../safe/deployments'
 import { decodeApproval, decodeExecTransaction, decodeMultiSend, type SafeTx, safeTxHashes } from '../safe/safe-tx'
 import { decodeSafeDeployment, isStandardSetup, predictSafeAddress } from '../safe/setup'
@@ -51,14 +54,22 @@ export function describeCall(chainId: number | undefined, call: { to: Address | 
     return lines
   }
   const known = decodeKnownCall(data)
+  const message = known ? undefined : decodeMessage(data)
   if (known?.kind === 'erc20') {
     const amount =
       hint?.decimals !== undefined
         ? `${formatUnits(known.amount, hint.decimals)} ${hint.symbol ?? ''} (decimals as reported by the caller)`.trim()
         : `${known.amount} token units`
     lines.push(`Token transfer: ${amount}`, `To: ${known.to}`, `Token contract: ${to}`)
+    describeExtra(known.extra, 'token contract', lines)
   } else if (known?.kind === 'erc721') {
     lines.push(`NFT transfer: token #${known.tokenId}`, `To: ${known.to}`, `Collection: ${to}`)
+    if (known.data) lines.push(`Data for the recipient: ${known.data.slice(0, 10)}… (${size(known.data)} bytes)`)
+    describeExtra(known.extra, 'collection', lines)
+  } else if (message !== undefined) {
+    // Text where a call would be: a message (message.ts). A contract would read it as a call; ethnym only sends these to addresses without code.
+    lines.push(`Send ${formatUnits(call.value, 18)} ${native}`, `To: ${to ?? '(contract creation)'}`, `Message: ${quoted(message)}`)
+    return lines
   } else if (to && describeSafeDeployment(to, data, lines)) {
     // Described.
   } else if (to && describeExec(chainId, to, data, lines)) {
@@ -200,18 +211,35 @@ export function describeSafeTx(chainId: number, safe: Address, tx: SafeTx, hint?
   }
 }
 
-type KnownCall = { kind: 'erc20'; to: Address; amount: bigint } | { kind: 'erc721'; to: Address; tokenId: bigint }
+/** Bytes after a transfer call: decoding ignores them, but the contract gets them too. */
+function describeExtra(extra: Hex | undefined, contract: string, lines: string[]) {
+  if (extra) lines.push(`WARNING: ${size(extra)} more bytes after the transfer, which the ${contract} gets too: ${extra.slice(0, 10)}…`)
+}
 
-function decodeKnownCall(data: `0x${string}`): KnownCall | undefined {
+/** A token or NFT transfer. `extra`: bytes after the call (decoding ignores them). `data`: safeTransferFrom's data argument. */
+type KnownCall =
+  | { kind: 'erc20'; to: Address; amount: bigint; extra?: Hex }
+  | { kind: 'erc721'; to: Address; tokenId: bigint; data?: Hex; extra?: Hex }
+
+function decodeKnownCall(data: Hex): KnownCall | undefined {
   try {
     const call = decodeFunctionData({ abi: erc20Abi, data })
-    if (call.functionName === 'transfer') return { kind: 'erc20', to: getAddress(call.args[0]), amount: call.args[1] }
+    if (call.functionName === 'transfer') {
+      return { kind: 'erc20', to: getAddress(call.args[0]), amount: call.args[1], ...extraBytes(data, encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: call.args })) }
+    }
   } catch {}
   try {
     const call = decodeFunctionData({ abi: erc721Abi, data })
     if (call.functionName === 'safeTransferFrom' || call.functionName === 'transferFrom') {
-      return { kind: 'erc721', to: getAddress(call.args[1]), tokenId: call.args[2] }
+      const canonical = encodeFunctionData({ abi: erc721Abi, functionName: call.functionName, args: call.args } as never)
+      const argument = call.args.length === 4 && call.args[3] !== '0x' ? { data: call.args[3] } : {}
+      return { kind: 'erc721', to: getAddress(call.args[1]), tokenId: call.args[2], ...argument, ...extraBytes(data, canonical) }
     }
   } catch {}
   return undefined
+}
+
+/** What `data` has after the call's own encoding, if anything. */
+function extraBytes(data: Hex, canonical: Hex): { extra?: Hex } {
+  return data.length > canonical.length ? { extra: `0x${data.slice(canonical.length)}` } : {}
 }

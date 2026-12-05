@@ -11,6 +11,7 @@ import {
   type OfflineFees,
   type PreparedSend,
   parseRawTransaction,
+  prepareMessage,
   prepareRawSend,
   prepareSend,
   type SendResult,
@@ -21,6 +22,7 @@ import { Form, type FormValues } from '../components/Form'
 import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
 import { errorText, isTouchIdFailure, track } from '../util'
+import { PUBLIC_MESSAGE } from '../../lib/message'
 
 type Step =
   | { kind: 'form'; values: FormValues }
@@ -99,6 +101,7 @@ export function SendPanel() {
             <Text key={line}>{line}</Text>
           ))}
           {to && <Text dimColor>({to} is {prepared.recipient.address})</Text>}
+          {prepared.message && <Text color="yellow">{PUBLIC_MESSAGE}</Text>}
           {!prepared.network && <Text color="yellow">Offline: it will be signed, not sent.</Text>}
         </Box>
         {/* Keyed: the edit form sits in the same place, and React would reuse its state. */}
@@ -130,6 +133,7 @@ export function SendPanel() {
           { label: symbol, value: 'native' },
           { label: 'Token', value: 'erc20' },
           { label: 'NFT', value: 'erc721' },
+          { label: 'Message', value: 'message' },
           { label: 'Raw JSON', value: 'raw' },
         ],
       },
@@ -144,6 +148,9 @@ export function SendPanel() {
         ? [{ key: 'json', label: 'Transaction JSON: to, chainId, value, data… (paste)', kind: 'text' as const }]
         : [{ key: 'to', label: 'To (address, ENS name, wallet or contact)', kind: 'text' as const }]),
       ...(what === 'native' || what === 'erc20' ? [{ key: 'amount', label: 'Amount (or max)', kind: 'text' as const }] : []),
+      ...(what === 'native' || what === 'message'
+        ? [{ key: 'message', label: 'Message (public on-chain, for good)', kind: 'text' as const, optional: what === 'native' }]
+        : []),
       ...(what === 'raw'
         ? []
         : [
@@ -177,6 +184,15 @@ export function SendPanel() {
       let prepared: PreparedSend
       if (v.what === 'raw') {
         prepared = await prepareRawSend(wallet, parseRawTransaction(v.json ?? ''))
+      } else if (v.what === 'message') {
+        prepared = await prepareMessage({
+          wallet,
+          chain: app.chain,
+          to: v.to ?? '',
+          message: v.message ?? '',
+          speed: (v.speed as Speed) ?? 'normal',
+          offline: app.offline ? offlineFees(v) : undefined,
+        })
       } else {
         const asset: Asset =
           v.what === 'erc20'
@@ -190,6 +206,7 @@ export function SendPanel() {
           to: v.to ?? '',
           asset,
           amount: v.amount,
+          message: asset.kind === 'native' ? v.message : undefined,
           speed: (v.speed as Speed) ?? 'normal',
           offline: app.offline ? offlineFees(v) : undefined,
         })

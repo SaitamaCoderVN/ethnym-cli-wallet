@@ -15,6 +15,7 @@ import {
   type PreparedSend,
   parseRawTransaction,
   prepareRawSend,
+  prepareMessage,
   prepareSend,
   type Speed,
 } from '../lib/send'
@@ -22,6 +23,7 @@ import { loadSettings, setLogs } from '../lib/settings-store'
 import { signsWithoutPassword } from '../lib/signer'
 import type { MenuState } from '.'
 import { ask, askSecret, choose, p, run, showQr, touchIdFailed, yes } from './kit'
+import { PUBLIC_MESSAGE, quoted } from '../lib/message'
 
 function needWallet(state: MenuState) {
   if (!state.active) throw new WalletError('NO_WALLET_SELECTED', 'Select or create a wallet first, in Wallets')
@@ -101,6 +103,7 @@ export async function sendMenu(state: MenuState) {
     { value: 'native', label: symbol },
     { value: 'erc20', label: 'A token' },
     { value: 'erc721', label: 'An NFT' },
+    { value: 'message', label: 'A message', hint: `0 ${symbol}, with text anyone can read` },
     { value: 'raw', label: 'A raw transaction (JSON)' },
   ])
 
@@ -127,14 +130,20 @@ export async function sendMenu(state: MenuState) {
       const [contract, id] = pick ? pick.split(':') : [await ask('Collection contract address'), await ask('Token id', { validate: (v) => (/^\d+$/.test(v.trim()) ? undefined : 'A whole number') })]
       asset = { kind: 'erc721', contract: contract as `0x${string}`, tokenId: BigInt(id!) }
     }
+    const onlyMessage = kind === 'message'
     const to = await pickRecipient(state)
     const amount =
-      asset.kind === 'erc721'
+      asset.kind === 'erc721' || onlyMessage
         ? undefined
         : await ask(`Amount${asset.kind === 'erc20' ? ` of ${asset.token.symbol}` : ` of ${symbol}`}`, {
             placeholder: 'max for everything',
             validate: (v) => (/^(max|\d+(\.\d+)?)$/i.test(v.trim()) ? undefined : 'A number like 0.5, or max'),
           })
+    const message = onlyMessage
+      ? await ask('Message (anyone can read it, on-chain, for good)')
+      : asset.kind === 'native'
+        ? await ask('Message (optional; anyone can read it, on-chain, for good)', { optional: true, placeholder: 'enter to skip' })
+        : undefined
     const speed = await choose<Speed>('Speed', [
       { value: 'normal', label: 'Normal' },
       { value: 'fast', label: 'Fast', hint: '1.1× the fee' },
@@ -148,12 +157,23 @@ export async function sendMenu(state: MenuState) {
           maxPriorityFeePerGas: parseGwei(await ask('Priority fee, gwei (offline)')),
         }
       : undefined
-    prepared = await run(`Checking the send to ${to}…`, () => prepareSend({ wallet, chain: state.chain, to, asset, amount, speed, offline }), () => 'Ready to review')
+    const common = { wallet, chain: state.chain, to, speed, offline }
+    prepared = await run(
+      `Checking the send to ${to}…`,
+      () => (onlyMessage ? prepareMessage({ ...common, message: message ?? '' }) : prepareSend({ ...common, asset, amount, message })),
+      () => 'Ready to review',
+    )
   }
 
   const known = prepared.recipient.ensName ?? prepared.recipient.walletLabel
   p.note(
-    [`From: ${walletLabel(wallet)}`, `      ${wallet.address}`, ...prepared.description, ...(known ? [`(${known} is ${prepared.recipient.address})`] : [])].join('\n'),
+    [
+      `From: ${walletLabel(wallet)}`,
+      `      ${wallet.address}`,
+      ...prepared.description,
+      ...(known ? [`(${known} is ${prepared.recipient.address})`] : []),
+      ...(prepared.message ? [PUBLIC_MESSAGE] : []),
+    ].join('\n'),
     'Review',
   )
   if (!(await yes(prepared.network ? 'Sign and send it?' : 'Sign it (offline, not sent)?', false))) return
@@ -233,7 +253,8 @@ async function sentMenu(state: MenuState) {
             : r.type === 'erc20'
               ? `${formatUnits(BigInt(r.tokenValue ?? '0'), r.tokenDecimals ?? 18)} ${r.tokenSymbol ?? ''}`
               : `${formatUnits(BigInt(r.nativeValue ?? '0'), 18)} ${chain?.nativeCurrency.symbol ?? 'ETH'}`
-        return `${new Date(r.timestamp).toLocaleString()}  ${amount} to ${r.to}${r.ensName ? ` (${r.ensName})` : ''}\n  ${explorerUrl(r.chainId, r.txHash) ?? r.txHash}`
+        const message = r.message ? `\n  Message: ${quoted(r.message)}` : ''
+        return `${new Date(r.timestamp).toLocaleString()}  ${amount} to ${r.to}${r.ensName ? ` (${r.ensName})` : ''}${message}\n  ${explorerUrl(r.chainId, r.txHash) ?? r.txHash}`
       })
       .join('\n'),
     `Sent from ${walletLabel(wallet)}${records.length > 20 ? ' (latest 20)' : ''}`,

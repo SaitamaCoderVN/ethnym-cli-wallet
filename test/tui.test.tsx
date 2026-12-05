@@ -20,6 +20,7 @@ useTempHome()
 const tick = (ms = 60) => new Promise((resolve) => setTimeout(resolve, ms))
 const ENTER = '\r'
 const DOWN = '\u001B[B'
+const RIGHT = '\u001B[C'
 const ESC = '\u001B'
 const TAB = '\t'
 const SHIFT_TAB = '\u001B[Z'
@@ -134,13 +135,35 @@ describe('the interactive UI', () => {
     try {
       await app.press(TAB)
       await app.waitFor('From Anvil on ethereum')
-      await app.press(ENTER, VITALIK, ENTER, '0.1', ENTER, ENTER)
+      await app.press(ENTER, VITALIK, ENTER, '0.1', ENTER, 'gm', ENTER, ENTER)
       await app.waitFor('Review')
       expect(app.frame()).toContain('Send 0.1 ETH')
       expect(app.frame()).toContain(`To: ${VITALIK}`)
+      expect(app.frame()).toContain('Message: "gm"')
+      expect(app.frame()).toContain('Anyone can read the message, on-chain, for good.')
       await app.press(ENTER)
       await app.waitFor('Confirmed')
       expect(app.chain.sent).toHaveLength(1)
+    } finally {
+      app.done()
+    }
+  })
+
+  test('sends a message on its own: 0 ETH with the text', async () => {
+    await withAnvil()
+    process.env.ETHNYM_PASSWORD = 'pw'
+    const app = await renderApp()
+    try {
+      await app.press(TAB)
+      await app.waitFor('From Anvil on ethereum')
+      // ETH, Token, NFT, Message: three to the right.
+      await app.press(RIGHT, RIGHT, RIGHT, ENTER, VITALIK, ENTER, 'gm', ENTER, ENTER)
+      await app.waitFor('Review')
+      expect(app.frame()).toContain('Send 0 ETH')
+      expect(app.frame()).toContain('Message: "gm"')
+      await app.press(ENTER)
+      await app.waitFor('Confirmed')
+      expect(app.chain.sent[0]).toMatchObject({ to: VITALIK, value: 0n })
     } finally {
       app.done()
     }
@@ -168,7 +191,7 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain(`  ${safe}`)
       expect(app.frame()).toContain('Ethereum: not deployed yet')
 
-      await app.press(TAB, ENTER, ENTER, VITALIK, ENTER, '0.1', ENTER)
+      await app.press(TAB, ENTER, ENTER, VITALIK, ENTER, '0.1', ENTER, ENTER)
       await app.waitFor('Sign and send?')
       expect(app.frame()).toContain('Send 0.1 ETH')
       expect(app.frame()).toContain('This also deploys the Safe on Ethereum.')
@@ -190,7 +213,7 @@ describe('the interactive UI', () => {
     try {
       await app.press('6')
       await app.waitFor('Team')
-      await app.press(TAB, ENTER, ENTER, VITALIK, ENTER, '0.1', ENTER)
+      await app.press(TAB, ENTER, ENTER, VITALIK, ENTER, '0.1', ENTER, ENTER)
       await app.waitFor('Approve it on-chain?')
       expect(app.frame()).toContain('This device has 1 of the 2 signatures it needs')
       expect(app.frame()).toContain('Anvil approves it on-chain, paying up to')
@@ -217,7 +240,7 @@ describe('the interactive UI', () => {
     await withAnvil()
     const app = await renderApp()
     try {
-      await app.press(TAB, ENTER, VITALIK, ENTER, '0.1', ENTER, ENTER)
+      await app.press(TAB, ENTER, VITALIK, ENTER, '0.1', ENTER, ENTER, ENTER)
       await app.waitFor('Password for Anvil')
       await app.press('nope', ENTER)
       // A wrong password costs the keystore's full key derivation.

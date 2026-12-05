@@ -137,7 +137,7 @@ describe('signing from several devices, on-chain', () => {
     await setLogs(true)
     await run(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
 
-    const proposed = await run(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--yes'])
+    const proposed = await run(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--message', 'Rent, May', '--yes'])
     expect(proposed.exit).toBe(0)
     const approval = eth.sent.at(-1)!
     // Alice's logs: the import, then her approval, logged once.
@@ -168,13 +168,15 @@ describe('signing from several devices, on-chain', () => {
     expect(read.data).toMatchObject({ chain: 'ethereum', safe: SAFE, status: 'waiting', proposedBy: ANVIL[0], approvedBy: [ANVIL[0]] })
     expect(read.data.description).toContain('Send 0.1 ETH')
     expect(read.data.description).toContain(`To: ${VITALIK}`)
+    // The message travels in the approval, so the link shows it.
+    expect(read.data.description).toContain('Message: "Rent, May"')
 
     const before = eth.balanceOf(VITALIK)
     const ran = await run(['safe', 'approve', `ethereum:${approval.hash}`, '--yes'])
     expect(ran.data).toMatchObject({ mode: 'execute', status: 'success', executor: ANVIL[1], approvedBy: [ANVIL[0], ANVIL[1]], share: null })
     expect(eth.safe(SAFE)!.nonce).toBe(1n)
     expect(eth.balanceOf(VITALIK) - before).toBe(parseEther('0.1'))
-    expect((await loadTransactions()).at(-1)).toMatchObject({ txHash: ran.data.hash, from: SAFE, to: VITALIK, type: 'native', nativeValue: parseEther('0.1').toString() })
+    expect((await loadTransactions()).at(-1)).toMatchObject({ txHash: ran.data.hash, from: SAFE, to: VITALIK, type: 'native', nativeValue: parseEther('0.1').toString(), message: 'Rent, May' })
     expect((await loadLogs()).map((e) => e.action)).toEqual(['safe.execute', 'logs.on'])
     expect((await loadLogs())[0]).toMatchObject({ text: `Ran nonce 0 of the Safe ${SAFE}, paid by Bob: Send 0.1 ETH to ${VITALIK}`, txHash: ran.data.hash })
 

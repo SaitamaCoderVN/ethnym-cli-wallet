@@ -15,5 +15,6 @@ export interface ActivityRecord {
   tokenDecimals?: number;  // decimals for ERC20
   gasPrice?: string;       // gas price in wei at time of send
   ensName?: string;        // ENS name if recipient was entered as .eth
+  message?: string;        // text sent in the transaction's data, public on-chain
   timestamp: number;       // Date.now() at confirmation
 }

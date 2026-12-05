@@ -5,6 +5,7 @@ import type { Wallet } from '@/types/wallet'
 import { recordTransaction } from '../transactions'
 import { addLog } from '../logs'
 import { describeSafeTx, isRejection } from '../agent/describe'
+import { decodeMessage } from '../message'
 import { type ChainName, chainNames, chains } from '../chains'
 import { WalletError } from '../errors'
 import { connect, type Network, rpc } from '../network'
@@ -556,7 +557,11 @@ export function safeTxSummary(description: string[]): string {
 async function recordSafeTransaction(network: Network, safe: Address, tx: SafeTx, hint: Hint | undefined, hash: Hex, gasPrice: bigint) {
   if (tx.operation !== 0 || isRejection(safe, tx)) return
   const common = { txHash: hash, from: safe, chainId: network.chainId, gasPrice: gasPrice.toString() }
-  if (tx.data === '0x') return void (await recordTransaction({ ...common, to: tx.to, type: 'native', nativeValue: tx.value.toString() }))
+  // A native send's data is its message, if it has one.
+  const message = tx.data === '0x' ? undefined : decodeMessage(tx.data)
+  if (tx.data === '0x' || message !== undefined) {
+    return void (await recordTransaction({ ...common, to: tx.to, type: 'native', nativeValue: tx.value.toString(), ...(message !== undefined ? { message } : {}) }))
+  }
   try {
     const call = decodeFunctionData({ abi: erc20Abi, data: tx.data })
     if (call.functionName === 'transfer' && hint?.symbol && hint.decimals !== undefined) {

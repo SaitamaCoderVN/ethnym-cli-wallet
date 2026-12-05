@@ -17,11 +17,13 @@ import {
   type OfflineFees,
   type PreparedSend,
   parseRawTransaction,
+  prepareMessage,
   prepareRawSend,
   prepareSend,
 } from '../lib/send'
+import { MESSAGE_MAX_BYTES, PUBLIC_MESSAGE } from '../lib/message'
 import { resolveWallet } from '../lib/wallets'
-import { chainFrom, chainOption, ownerAddress, passwordFileOption, rpcOption } from './shared'
+import { chainFrom, chainOption, messageOption, ownerAddress, passwordFileOption, rpcOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
 
@@ -52,6 +54,7 @@ const sendOutput = z.object({
   chain: z.string(),
   amount: z.string().describe('Decimal amount sent, or the token id for an NFT'),
   symbol: z.string(),
+  message: z.string().nullable().describe('The message sent with it, or null'),
 })
 
 const sendOptionsSchema = z.object(sendOptions)
@@ -81,24 +84,28 @@ async function confirmSend(prepared: PreparedSend, yes: boolean | undefined): Pr
   }
   const from = `From: ${walletLabel(prepared.wallet)}  ${prepared.wallet.address}`
   const to = prepared.recipient.ensName ?? prepared.recipient.walletLabel
-  process.stderr.write(`\n${[from, ...prepared.description, ...(to ? [`(${to} is ${prepared.recipient.address})`] : [])].join('\n')}\n\n`)
+  const lines = [from, ...prepared.description, ...(to ? [`(${to} is ${prepared.recipient.address})`] : []), ...(prepared.message ? [PUBLIC_MESSAGE] : [])]
+  process.stderr.write(`\n${lines.join('\n')}\n\n`)
   if (!(await confirm(prepared.network ? 'Sign and send?' : 'Sign (offline, not sent)?'))) {
     throw new WalletError('INVALID_INPUT', 'Cancelled')
   }
 }
 
-async function send(asset: Asset, to: string, amount: string | undefined, options: SendOptions) {
+async function send(asset: Asset | 'message', to: string, amount: string | undefined, options: SendOptions & { message?: string | undefined }) {
   const { wallet } = await resolveWallet(options.wallet)
   const chain = await chainFrom(options.chain)
-  const prepared = await prepareSend({ wallet, chain, rpcUrl: options.rpc, to, asset, amount, speed: options.speed, offline: offlineFees(options) })
+  const common = { wallet, chain, rpcUrl: options.rpc, to, speed: options.speed, offline: offlineFees(options) }
+  const prepared =
+    asset === 'message' ? await prepareMessage({ ...common, message: options.message ?? '' }) : await prepareSend({ ...common, asset, amount, message: options.message })
   await confirmSend(prepared, options.yes)
   const result = await executeSend(prepared, { passwordFile: options.passwordFile }, { wait: options.wait })
+  const sent = prepared.asset
   const shown =
-    asset.kind === 'native'
+    sent.kind === 'native'
       ? { amount: formatUnits(prepared.value, 18), symbol: chains[chain].nativeCurrency.symbol }
-      : asset.kind === 'erc20'
-        ? { amount: formatUnits(prepared.value, asset.token.decimals), symbol: asset.token.symbol }
-        : { amount: asset.tokenId.toString(), symbol: 'NFT' }
+      : sent.kind === 'erc20'
+        ? { amount: formatUnits(prepared.value, sent.token.decimals), symbol: sent.token.symbol }
+        : { amount: sent.tokenId.toString(), symbol: 'NFT' }
   return {
     ...result,
     from: wallet.address,
@@ -106,6 +113,7 @@ async function send(asset: Asset, to: string, amount: string | undefined, option
     ensName: prepared.recipient.ensName,
     chain,
     ...shown,
+    message: prepared.message ?? null,
   }
 }
 
@@ -117,18 +125,33 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
       amount: z.string().describe('Decimal amount, e.g. 0.05, or max (for ETH, leaves the network fee)'),
       to: z.string().describe('Recipient: 0x address, ENS name, wallet label or contact name'),
     }),
-    options: z.object({ token: z.string().optional().describe('Token symbol or contract address (default: the native currency)'), ...sendOptions }),
-    alias: { chain: 'c', yes: 'y' },
+    options: z.object({ token: z.string().optional().describe('Token symbol or contract address (default: the native currency)'), message: messageOption, ...sendOptions }),
+    alias: { chain: 'c', yes: 'y', message: 'm' },
     output: sendOutput,
     examples: [
       { args: { amount: '0.01', to: 'vitalik.eth' }, description: 'Send ETH on your default chain' },
       { args: { amount: '25', to: 'alice' }, options: { token: 'USDC', chain: 'base' }, description: 'Send USDC to a contact on Base' },
+      { args: { amount: '0.01', to: 'alice' }, options: { message: 'gm' }, description: 'Send ETH with a message' },
     ],
     run: async ({ args, options }) => {
       const chain = await chainFrom(options.chain)
       const asset: Asset = options.token ? { kind: 'erc20', token: await findToken(chain, options.token) } : { kind: 'native' }
       return send(asset, args.to, args.amount, options)
     },
+  })
+
+  cli.command('message', {
+    description:
+      "Send a message: a transaction of 0 ETH (the native currency) whose data is the text, so it costs only the network fee. Anyone can read it on-chain, for good. It can't go to a contract. To send ETH with a message, use `ethnym send --message`",
+    args: z.object({
+      to: z.string().describe('Recipient: 0x address, ENS name, wallet label or contact name'),
+      text: z.string().describe(`The message: text, up to ${MESSAGE_MAX_BYTES} bytes`),
+    }),
+    options: sendOptionsSchema,
+    alias: { chain: 'c', yes: 'y' },
+    output: sendOutput,
+    examples: [{ args: { to: 'alice', text: 'gm' }, description: 'Send alice a message on your default chain' }],
+    run: async ({ args, options }) => send('message', args.to, undefined, { ...options, message: args.text }),
   })
 
   cli.command('send-nft', {
@@ -162,7 +185,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
       passwordFile: passwordFileOption,
     }),
     alias: { yes: 'y' },
-    output: sendOutput.omit({ amount: true, symbol: true }),
+    output: sendOutput.omit({ amount: true, symbol: true, message: true }),
     run: async ({ args, options }) => {
       const json = args.file
         ? await readFile(args.file, 'utf8').catch(() => {
@@ -207,6 +230,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
           ensName: z.string().nullable(),
           type: z.enum(['native', 'erc20', 'erc721', 'raw']),
           amount: z.string().describe('"0.5 ETH", "25 USDC" or "Token ID: 7"'),
+          message: z.string().nullable().describe('The message sent with it, or null'),
           time: z.string().describe('ISO time it was confirmed'),
           explorerUrl: z.string().nullable(),
         }),
@@ -231,6 +255,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
                 : r.type === 'erc20'
                   ? `${formatUnits(BigInt(r.tokenValue ?? '0'), r.tokenDecimals ?? 18)} ${r.tokenSymbol ?? ''}`.trim()
                   : `${formatUnits(BigInt(r.nativeValue ?? '0'), 18)} ${chain?.nativeCurrency.symbol ?? 'ETH'}`,
+            message: r.message ?? null,
             time: new Date(r.timestamp).toISOString(),
             explorerUrl: explorerUrl(r.chainId, r.txHash),
           }

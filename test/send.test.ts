@@ -1,14 +1,17 @@
 import { describe, expect, test } from 'bun:test'
-import { formatEther, parseEther, parseGwei } from 'viem'
+import { concatHex, formatEther, parseEther, parseGwei, stringToHex } from 'viem'
 import cli from '../src/cli'
 import { loadTransactions } from '../src/lib/transactions'
 import { agentRequest, unwrap } from '../src/lib/agent/client'
 import { serveAgent } from '../src/lib/agent/server'
 import { findToken } from '../src/lib/assets'
 import { addContact } from '../src/lib/contacts'
-import { broadcast, executeSend, parseRawTransaction, prepareRawSend, prepareSend } from '../src/lib/send'
+import { describeTransaction } from '../src/lib/agent/describe'
+import { decodeMessage, encodeMessage, messageSendGas } from '../src/lib/message'
+import { loadLogs } from '../src/lib/logs'
+import { type Asset, broadcast, executeSend, parseRawTransaction, prepareMessage, prepareRawSend, prepareSend, transferData } from '../src/lib/send'
 import { withProgress } from '../src/lib/progress'
-import { setOfflineMode } from '../src/lib/settings-store'
+import { setLogs, setOfflineMode } from '../src/lib/settings-store'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
 import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
@@ -227,5 +230,166 @@ describe('ethnym send, as an agent', () => {
     } finally {
       chain.stop()
     }
+  })
+
+  test('ethnym message: 0 ETH with the text, asked for at a terminal, --yes without one', async () => {
+    const { chain } = await setup()
+    try {
+      expect((await run(['message', VITALIK, 'gm', '--rpc', chain.url])).data).toMatchObject({ code: 'TTY_REQUIRED' })
+      const { exit, data } = await run(['message', VITALIK, 'gm', '--rpc', chain.url, '--yes'])
+      expect(exit).toBe(0)
+      expect(data).toMatchObject({ status: 'success', amount: '0', symbol: 'ETH', to: VITALIK, message: 'gm' })
+      expect(chain.sent[0]).toMatchObject({ to: VITALIK, value: 0n, data: stringToHex('gm') })
+      expect((await run(['transactions'])).data.transactions).toMatchObject([{ amount: '0 ETH', message: 'gm' }])
+      expect((await run(['message', VITALIK, ' ', '--rpc', chain.url, '--yes'])).data).toMatchObject({ code: 'INVALID_INPUT', message: 'Write a message to send' })
+    } finally {
+      chain.stop()
+    }
+  })
+
+  test('--message sends one, and the history shows it', async () => {
+    const { chain } = await setup()
+    try {
+      const { exit, data } = await run(['send', '0.1', VITALIK, '--rpc', chain.url, '-m', 'gm', '--yes'])
+      expect(exit).toBe(0)
+      expect(data).toMatchObject({ status: 'success', message: 'gm' })
+      expect(chain.sent[0]!.data).toBe(stringToHex('gm'))
+      expect((await run(['transactions'])).data.transactions).toMatchObject([{ amount: '0.1 ETH', message: 'gm' }])
+      expect((await run(['send', '0.1', VITALIK, '--rpc', chain.url, '--yes'])).data.message).toBeNull()
+      expect((await run(['send', '0.1', VITALIK, '--rpc', chain.url, '--message', 'x'.repeat(1025), '--yes'])).data).toMatchObject({
+        code: 'INVALID_INPUT',
+        message: 'The message is 1025 bytes, and the most is 1024',
+      })
+    } finally {
+      chain.stop()
+    }
+  })
+})
+
+describe('messages', () => {
+  const NOTE = 'Thanks for lunch 🍜'
+  const NOTE_HEX = stringToHex(NOTE)
+  const RLO = String.fromCharCode(0x202e)
+
+  test('a message is UTF-8 text, at most 1024 bytes, without control or reordering characters', () => {
+    expect(encodeMessage(undefined)).toBeUndefined()
+    expect(encodeMessage('  ')).toBeUndefined()
+    expect(encodeMessage('two\nlines\tand a tab')).toBe(stringToHex('two\nlines\tand a tab'))
+    expect(() => encodeMessage(`beep${String.fromCharCode(7)}`)).toThrow('control characters')
+    expect(() => encodeMessage(`pay ${RLO}evil`)).toThrow('reorder')
+    expect(() => encodeMessage('x'.repeat(1025))).toThrow('1025 bytes')
+    expect(encodeMessage('é'.repeat(512))).toBeDefined()
+    expect(decodeMessage(NOTE_HEX)).toBe(NOTE)
+    expect(decodeMessage('0xff00')).toBeUndefined()
+    expect(decodeMessage(stringToHex(`${String.fromCharCode(27)}[31mred`))).toBeUndefined()
+    // 21,000 plus 40 a byte: the calldata floor.
+    expect(messageSendGas(stringToHex('hi'))).toBe(21_080n)
+  })
+
+  test('sends ETH with the message as its data, and keeps it in the history', async () => {
+    const { chain, base } = await setup()
+    try {
+      const prepared = await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', message: `  ${NOTE}\n` })
+      expect(prepared.message).toBe(NOTE)
+      expect(prepared.transaction).toMatchObject({ data: NOTE_HEX, gas: messageSendGas(NOTE_HEX) })
+      expect(prepared.description).toEqual(expect.arrayContaining(['Send 0.1 ETH', `To: ${VITALIK}`, `Message: ${JSON.stringify(NOTE)}`]))
+      const result = await executeSend(prepared)
+      expect(chain.sent[0]).toMatchObject({ to: VITALIK, value: parseEther('0.1'), data: NOTE_HEX })
+      expect((await loadTransactions())[0]).toMatchObject({ txHash: result.hash, type: 'native', message: NOTE })
+      // A blank message is none.
+      expect((await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', message: ' ' })).transaction.data).toBeUndefined()
+    } finally {
+      chain.stop()
+    }
+  })
+
+  test('a message on its own is a 0 ETH send, which only costs the fee', async () => {
+    const { chain, base } = await setup()
+    try {
+      await setLogs(true)
+      await expect(prepareMessage({ ...base, to: VITALIK, message: '  ' })).rejects.toMatchObject({ code: 'INVALID_INPUT', message: 'Write a message to send' })
+      const prepared = await prepareMessage({ ...base, to: VITALIK, message: NOTE })
+      expect(prepared.transaction).toMatchObject({ to: VITALIK, value: 0n, data: NOTE_HEX, gas: messageSendGas(NOTE_HEX) })
+      expect(prepared.description).toEqual(expect.arrayContaining(['Send 0 ETH', `To: ${VITALIK}`, `Message: ${JSON.stringify(NOTE)}`]))
+      const result = await executeSend(prepared)
+      expect(chain.balanceOf(VITALIK)).toBe(0n)
+      expect((await loadTransactions())[0]).toMatchObject({ txHash: result.hash, type: 'native', nativeValue: '0', message: NOTE })
+      expect((await loadLogs())[0]).toMatchObject({ action: 'send', text: `Sent a message from Anvil to ${VITALIK}` })
+      // Like any message, not to a contract.
+      chain.setCode(VITALIK, '0x6080604052')
+      await expect(prepareMessage({ ...base, to: VITALIK, message: NOTE })).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    } finally {
+      chain.stop()
+    }
+  })
+
+  test('only ETH sends carry a message, not tokens or NFTs', async () => {
+    const { chain, base } = await setup()
+    try {
+      const token = await findToken('ethereum', 'USDC')
+      for (const asset of [{ kind: 'erc20', token }, { kind: 'erc721', contract: NOUNS, tokenId: 7n }] as Asset[]) {
+        await expect(prepareSend({ ...base, to: VITALIK, asset, amount: '1', message: NOTE })).rejects.toMatchObject({
+          code: 'INVALID_INPUT',
+          message: 'Only ETH sends carry a message',
+        })
+      }
+      // A blank message is none, so it's fine.
+      expect((await prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc20', token }, amount: '1', message: ' ' })).transaction.data).toBe(transferData(VITALIK, 1_000_000n))
+    } finally {
+      chain.stop()
+    }
+  })
+
+  test("messages don't go to contracts, or to accounts delegating to one", async () => {
+    const { chain, base } = await setup()
+    try {
+      chain.setCode(VITALIK, '0x6080604052')
+      const send = () => prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', message: NOTE })
+      await expect(send()).rejects.toMatchObject({ code: 'INVALID_INPUT', message: `${VITALIK} is a contract, which would read the message as a call` })
+      // Without a message, a send to a contract is as before.
+      expect((await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' })).transaction.data).toBeUndefined()
+      chain.setCode(VITALIK, concatHex(['0xef0100', USDC]))
+      await expect(send()).rejects.toMatchObject({ message: expect.stringContaining('EIP-7702') })
+    } finally {
+      chain.stop()
+    }
+  })
+
+  test('offline: the gas limit must cover the message, and the recipient goes unchecked; broadcasting records it', async () => {
+    const { chain, base } = await setup()
+    try {
+      await setOfflineMode(true)
+      const fees = { nonce: 0, gas: 21000n, maxFeePerGas: parseGwei('20'), maxPriorityFeePerGas: parseGwei('1') }
+      const input = { ...base, to: VITALIK, asset: { kind: 'native' } as const, amount: '0.1', message: NOTE }
+      await expect(prepareSend({ ...input, offline: fees })).rejects.toMatchObject({
+        code: 'INVALID_INPUT',
+        message: `With this message, the gas limit must be at least ${messageSendGas(NOTE_HEX)}`,
+      })
+      const prepared = await prepareSend({ ...input, offline: { ...fees, gas: messageSendGas(NOTE_HEX) } })
+      expect(prepared.description.at(-1)).toContain(`can't check that ${VITALIK} isn't a contract`)
+      const signed = await executeSend(prepared)
+      await setOfflineMode(false)
+      await broadcast(signed.signedTransaction, { rpcUrl: chain.url })
+      expect((await loadTransactions())[0]).toMatchObject({ txHash: signed.hash, type: 'native', message: NOTE })
+    } finally {
+      chain.stop()
+    }
+  })
+
+  test('the agent and every review read the message from the transaction itself', () => {
+    expect(describeTransaction({ chainId: 1, to: VITALIK, value: parseEther('0.1'), data: NOTE_HEX })).toEqual([
+      'Network: Ethereum (chain 1)',
+      'Send 0.1 ETH',
+      `To: ${VITALIK}`,
+      `Message: ${JSON.stringify(NOTE)}`,
+    ])
+    // Bytes after a transfer are flagged, text or not (before, they went unmentioned).
+    const hidden = concatHex([transferData(VITALIK, 1n), '0xdeadbeef'])
+    expect(describeTransaction({ chainId: 1, to: USDC, value: 0n, data: hidden })).toContain('WARNING: 4 more bytes after the transfer, which the token contract gets too: 0xdeadbeef…')
+    expect(describeTransaction({ chainId: 1, to: USDC, value: 0n, data: concatHex([transferData(VITALIK, 1n), stringToHex('hi')]) })).toContain(
+      'WARNING: 2 more bytes after the transfer, which the token contract gets too: 0x6869…',
+    )
+    // Text that could read differently from what it is isn't shown as a message.
+    expect(describeTransaction({ chainId: 1, to: VITALIK, value: 0n, data: stringToHex(`pay ${RLO}evil`) }).join('\n')).toContain('Contract call to')
   })
 })

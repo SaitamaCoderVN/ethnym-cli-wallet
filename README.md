@@ -109,6 +109,8 @@ ethnym token add 0x…                             # name, symbol and decimals c
 ethnym send 0.05 vitalik.eth                     # recipient: address, ENS, wallet label or contact name
 ethnym send max alice                            # max leaves exactly the network fee
 ethnym send 25 alice --token USDC --chain base --speed fast
+ethnym send 0.01 alice --message "Thanks for lunch"
+ethnym message alice "gm"                        # 0 ETH with the text: costs only the fee
 ethnym send-nft 0xCollection… 7 alice
 ethnym sign-tx tx.json                           # the web wallet's raw JSON form
 ethnym transactions                              # what this wallet sent, with explorer links
@@ -116,6 +118,8 @@ ethnym contacts add alice alice.eth              # ENS is resolved when added
 ```
 
 Every send is EIP-1559, estimated and checked against the balance (or NFT ownership) before signing, and shown for confirmation at a terminal. Without a terminal it needs `--yes`.
+
+**Messages.** `ethnym send --message` (`-m`) sends up to 1024 bytes of text with ETH (the native currency), from a wallet or a Safe; `ethnym message` sends the text on its own, as 0 ETH. The app and the menus have both (a Message field when sending ETH, and Message as a kind of send). It's the transaction's data, so anyone can read it on-chain, for good: explorers show it as the input data (on Etherscan, "View Input As" UTF-8). Token and NFT sends don't carry one. A contract would read the message as a call, so messages go only to addresses without code: a contract, or an account delegating to one (EIP-7702), is refused before anything is signed. In offline mode that can't be checked, and the gas limit must cover the message: 21,000 plus 40 per byte. Messages can't contain control characters, or characters that reorder text, so the review shows exactly what's sent. `ethnym transactions` lists them.
 
 ```sh
 ethnym settings chain base                       # default chain

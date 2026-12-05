@@ -132,6 +132,20 @@ describe('ethnym safe', () => {
     expect((await run(['safe', 'send', 'Team', '10', VITALIK, '--chain', 'ethereum', '--yes'])).data).toMatchObject({ code: 'INSUFFICIENT_FUNDS' })
   })
 
+  test('a Safe send carries a message, but not to a contract', async () => {
+    const { eth } = await setup()
+    await run(['safe', 'create', '--name', 'Team', ...owners, '--threshold', '2', '--chain', 'ethereum', '--yes'])
+    const sent = await run(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--message', 'Rent, May', '--yes'])
+    expect(sent).toMatchObject({ exit: 0, data: { status: 'success', message: 'Rent, May' } })
+    expect(eth.balanceOf(VITALIK)).toBe(parseEther('0.1'))
+    expect((await loadTransactions())[0]).toMatchObject({ from: SAFE, type: 'native', message: 'Rent, May' })
+    eth.setCode(VITALIK, '0x6080604052')
+    expect((await run(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--message', 'hi', '--yes'])).data).toMatchObject({
+      code: 'INVALID_INPUT',
+      message: `${VITALIK} is a contract, which would read the message as a call`,
+    })
+  })
+
   test('deploys on any network, reads it back, and forgets it', async () => {
     const { base } = await setup()
     await run(['safe', 'create', '--name', 'Team', ...owners, '--threshold', '2', '--chain', 'ethereum', '--yes'])

@@ -7,6 +7,7 @@ import { defaultChain } from '../lib/settings-store'
 import { findWalletByLabel, resolveWallet } from '../lib/wallets'
 import { WalletError } from '../lib/errors'
 import { canPrompt, confirm } from '../lib/prompt'
+import { MESSAGE_MAX_BYTES } from '../lib/message'
 
 /** What every command says about a wallet. */
 export const walletSummarySchema = z.object({
@@ -46,6 +47,13 @@ export async function confirmOrYes(question: string, yes: boolean | undefined): 
 
 export const chainOption = z.enum(chainNames).optional().describe('Chain (default: the one set with `ethnym settings chain`, else ethereum)')
 export const rpcOption = z.url().optional().describe("RPC URL for the chain (default: the chain's custom RPC, else rpc.zxstim.com)")
+
+export const messageOption = z
+  .string()
+  .optional()
+  .describe(
+    `A message to send with the ETH (the native currency), as the transaction's data: public on-chain, for good. Text up to ${MESSAGE_MAX_BYTES} bytes. Not with a token, and not to a contract`,
+  )
 
 /** The --chain option, or the default chain from settings. */
 export async function chainFrom(option: ChainName | undefined): Promise<ChainName> {

@@ -1,4 +1,4 @@
-import { type Address, encodeFunctionData, erc20Abi, erc721Abi, formatUnits, getAddress, type Hex, isAddressEqual } from 'viem'
+import { type Address, erc20Abi, erc721Abi, formatUnits, getAddress, type Hex, isAddressEqual } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import type { SafeRecord } from '@/types/safe'
 import type { Wallet } from '@/types/wallet'
@@ -9,7 +9,7 @@ import { type ChainName, chains } from '../chains'
 import { WalletError } from '../errors'
 import { connect, type Network, resolveTarget, rpc, type Target } from '../network'
 import { report } from '../progress'
-import { type Asset, amountText, estimate, executeSend, findNamed, parseAmount, prepareCall, type SendResult, type Speed, targetText, transferData } from '../send'
+import { type Asset, amountText, estimate, executeSend, findNamed, parseAmount, prepareCall, refuseMessageToContract, type SendResult, type Speed, sendCall, sendMessage, targetText } from '../send'
 import { type SignerOptions, walletSigner } from '../signer'
 import { loadState, loadWallets } from '../wallets'
 import { deployableSetup, deploySavedSafe, type PreparedDeployment, prepareSafeDeployment, safeOnNetwork, thresholdLabel } from './create'
@@ -37,6 +37,8 @@ export type SafeSendInput = {
   asset: Asset
   /** Decimal amount, or "max" for everything the Safe holds. Not used for NFTs. */
   amount?: string | undefined
+  /** Text to send with native currency, public on-chain (message.ts). Blank means none. */
+  message?: string | undefined
   /** The wallet that sends the transaction and pays its fee. Default: a signer, the selected wallet first. */
   executor?: Wallet | undefined
   speed?: Speed | undefined
@@ -53,6 +55,8 @@ export type PreparedSafeSend = {
   asset: Asset
   /** In the asset's smallest unit; 1 for an NFT. */
   value: bigint
+  /** The message it carries, as sent. */
+  message?: string | undefined
   safeTx: SafeTx
   safeTxHash: Hex
   /** The Safe transaction in words, as the agent's dialog shows it. */
@@ -83,38 +87,33 @@ export async function prepareSafeSend(input: SafeSendInput): Promise<PreparedSaf
   // First: without any of its signers here, nothing else matters.
   const { mode, signers, executor } = await pickSigners(state, input.wallets, input.executor)
   const safeAddress = getAddress(safe.address)
+  const text = input.message?.trim() || undefined
+  const message = sendMessage(asset, input.chain, text)
   const recipient = await resolveTarget(input.to, { findWallet: findNamed })
+  if (message) await refuseMessageToContract(network, recipient)
   const max = input.amount?.trim().toLowerCase() === 'max'
 
   let value: bigint
-  let call: { to: Address; value: bigint; data?: Hex }
   if (asset.kind === 'native') {
     report('Checking the Safe’s balance…')
     const balance = await rpc(() => client.getBalance({ address: safeAddress }))
     value = max ? balance : parseAmount(input.amount, chains[input.chain].nativeCurrency.decimals)
     if (value === 0n) throw new WalletError('INSUFFICIENT_FUNDS', max ? 'The Safe has nothing to send' : 'Amount must be greater than 0')
     if (value > balance) throw new WalletError('INSUFFICIENT_FUNDS', `The Safe has ${formatUnits(balance, 18)} ${chains[input.chain].nativeCurrency.symbol}`)
-    call = { to: recipient.address, value }
   } else if (asset.kind === 'erc20') {
     report(`Checking the Safe’s ${asset.token.symbol} balance…`)
     const held = await rpc(() => client.readContract({ address: getAddress(asset.token.address), abi: erc20Abi, functionName: 'balanceOf', args: [safeAddress] }))
     value = max ? held : parseAmount(input.amount, asset.token.decimals)
     if (value === 0n) throw new WalletError('INSUFFICIENT_FUNDS', max ? `The Safe has no ${asset.token.symbol}` : 'Amount must be greater than 0')
     if (value > held) throw new WalletError('INSUFFICIENT_FUNDS', `The Safe has ${formatUnits(held, asset.token.decimals)} ${asset.token.symbol}`)
-    call = { to: getAddress(asset.token.address), value: 0n, data: transferData(recipient.address, value) }
   } else {
     value = 1n
     report(`Checking the Safe owns #${asset.tokenId}…`)
     const owner = await estimate(() => client.readContract({ address: getAddress(asset.contract), abi: erc721Abi, functionName: 'ownerOf', args: [asset.tokenId] }))
     if (!isAddressEqual(owner, safeAddress)) throw new WalletError('NOT_OWNER', `Token #${asset.tokenId} is owned by ${getAddress(owner)}, not the Safe`)
-    call = {
-      to: getAddress(asset.contract),
-      value: 0n,
-      data: encodeFunctionData({ abi: erc721Abi, functionName: 'safeTransferFrom', args: [safeAddress, recipient.address, asset.tokenId] }),
-    }
   }
 
-  const safeTx = plainSafeTx(call, state.nonce)
+  const safeTx = plainSafeTx(sendCall(asset, safeAddress, recipient.address, value, message), state.nonce)
   const { safeTxHash } = safeTxHashes(safeAddress, network.chainId, safeTx)
   const { lines, problems } = describeSafeTx(network.chainId, safeAddress, safeTx, hintFor(asset))
   if (problems.length) throw new WalletError('UNSAFE_TRANSACTION', problems.join('; '))
@@ -136,6 +135,7 @@ export async function prepareSafeSend(input: SafeSendInput): Promise<PreparedSaf
     recipient,
     asset,
     value,
+    ...(text && message ? { message: text } : {}),
     safeTx,
     safeTxHash,
     description: [...lines, ...state.warnings.map((w) => `Note: ${w}`), ...notes],
@@ -291,7 +291,7 @@ export async function executeSafeSend(
   const result = await executeSend(outer, { ...signerOptions, password: passwords[prepared.executor.id] }, { wait, record: false, log: false, signer: accounts.get(prepared.executor.id) })
   await addLog({
     action: 'safe.send',
-    text: `Sent ${amountText(asset, prepared.value, prepared.chain)} from the Safe ${safe.name} ${safeAddress} to ${targetText(prepared.recipient)}, paid by ${walletLabel(prepared.executor)}${state.counterfactual ? ', deploying the Safe too' : ''}${result.status === null ? ' (not waited for)' : ''}`,
+    text: `Sent ${amountText(asset, prepared.value, prepared.chain)} from the Safe ${safe.name} ${safeAddress} to ${targetText(prepared.recipient)}${prepared.message ? ', with a message' : ''}, paid by ${walletLabel(prepared.executor)}${state.counterfactual ? ', deploying the Safe too' : ''}${result.status === null ? ' (not waited for)' : ''}`,
     wallets: [prepared.executor, ...prepared.signers],
     chain: prepared.chain,
     txHash: result.hash,
@@ -306,6 +306,7 @@ export async function executeSafeSend(
       chainId: network.chainId,
       gasPrice: (outer.transaction.maxFeePerGas ?? 0n).toString(),
       ...(prepared.recipient.ensName ? { ensName: prepared.recipient.ensName } : {}),
+      ...(prepared.message ? { message: prepared.message } : {}),
       ...(asset.kind === 'native'
         ? { type: 'native' as const, nativeValue: prepared.value.toString() }
         : asset.kind === 'erc20'

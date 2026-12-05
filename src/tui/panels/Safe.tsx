@@ -32,6 +32,7 @@ import { moveCursor, ScrollList } from '../components/ScrollList'
 import { Busy } from '../components/Spinner'
 import { useAppState, usePanel } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
+import { PUBLIC_MESSAGE } from '../../lib/message'
 
 const HINT = 'enter details · n new · i add existing · d deploy · x forget'
 
@@ -465,6 +466,7 @@ export function SafeSendPanel() {
             </Text>
           ))}
           {known && <Text dimColor>({known} is {prepared.recipient.address})</Text>}
+          {prepared.message && <Text color="yellow">{PUBLIC_MESSAGE}</Text>}
           {safeSendReviewLines(prepared).map((line, i) => (
             <Text key={`r${i}:${line}`} color={line.startsWith('This also deploys') || line.startsWith('First,') ? 'yellow' : undefined}>
               {line}
@@ -511,6 +513,7 @@ export function SafeSendPanel() {
         : []),
       { key: 'to', label: 'To (address, ENS name, wallet or contact)', kind: 'text' as const },
       ...(what === 'erc721' ? [] : [{ key: 'amount', label: 'Amount (or max)', kind: 'text' as const }]),
+      ...(what === 'native' ? [{ key: 'message', label: 'Message (public on-chain, for good)', kind: 'text' as const, optional: true }] : []),
     ]
   }
 
@@ -528,7 +531,7 @@ export function SafeSendPanel() {
               ? { kind: 'erc721', contract: (v.collection ?? '').trim() as `0x${string}`, tokenId: BigInt(tokenId) }
               : { kind: 'native' }
         const executor = app.active && !isPasskeyWallet(app.active) ? app.active : undefined
-        const prepared = await prepareSafeSend({ safe, chain: app.chain, to: v.to ?? '', asset, amount: v.amount, wallets: deviceWallets(app), executor })
+        const prepared = await prepareSafeSend({ safe, chain: app.chain, to: v.to ?? '', asset, amount: v.amount, message: asset.kind === 'native' ? v.message : undefined, wallets: deviceWallets(app), executor })
         const asks: Wallet[] = []
         for (const w of new Set([...prepared.signers, prepared.executor])) if (!(await signsWithoutPassword(w))) asks.push(w)
         setStep({ kind: 'review', prepared, asks, values: v })

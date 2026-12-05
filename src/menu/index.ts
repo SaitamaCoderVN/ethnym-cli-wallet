@@ -62,7 +62,7 @@ export async function runMenu(): Promise<'quit' | 'app'> {
       try {
         action = await choose<Action>(`${where}${state.offline ? ', offline' : ''}. What would you like to do?`, [
           { value: 'balances', label: 'Balances', hint: 'ETH, tokens and NFTs' },
-          { value: 'send', label: 'Send', hint: 'ETH, a token, an NFT or a raw transaction' },
+          { value: 'send', label: 'Send', hint: 'ETH, a token, an NFT, a message or a raw transaction' },
           { value: 'receive', label: 'Receive', hint: 'address and QR code' },
           { value: 'wallets', label: 'Wallets…', hint: 'switch, create, import, accounts, backup of a wallet' },
           { value: 'safe', label: 'Safe accounts…', hint: 'multisig: create, send, approve' },

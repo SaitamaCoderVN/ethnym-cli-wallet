@@ -26,6 +26,7 @@ import { contactAddress } from './contacts'
 import { WalletError } from './errors'
 import { connect, type Network, resolveTarget, rpc, type Target } from './network'
 import { hostOf, report } from './progress'
+import { decodeMessage, encodeMessage, messageSendGas } from './message'
 import { loadSettings } from './settings-store'
 import { type SignerOptions, walletSigner } from './signer'
 import { findWalletByLabel, loadWallets } from './wallets'
@@ -33,9 +34,10 @@ import { findWalletByLabel, loadWallets } from './wallets'
 // Sending: native currency, ERC-20 tokens and ERC-721 NFTs, or a raw
 // transaction from JSON. Every send is EIP-1559 with fees from the network
 // (scaled by speed), a gas estimate, balance checks, and a description worked
-// out from the transaction itself. In offline mode nothing touches the network:
-// the caller gives the nonce and fees, and gets back a signed transaction for
-// `ethnym broadcast` on an online machine.
+// out from the transaction itself. A native send can carry a message
+// (message.ts). In offline mode nothing touches the network: the caller gives
+// the nonce and fees, and gets back a signed transaction for `ethnym
+// broadcast` on an online machine.
 
 export type Speed = 'slow' | 'normal' | 'fast'
 /** The web wallet's gas presets: 0.9×, 1× and 1.1× the network's fee. */
@@ -58,6 +60,8 @@ export type SendInput = {
   asset: Asset
   /** Decimal amount, or "max". Not used for NFTs. */
   amount?: string | undefined
+  /** Text to send with native currency, public on-chain (message.ts). Blank means none. */
+  message?: string | undefined
   speed?: Speed
   /** Required in offline mode; ignored otherwise. */
   offline?: OfflineFees | undefined
@@ -75,6 +79,8 @@ export type PreparedSend = {
   description: string[]
   /** Null in offline mode. */
   network: Network | null
+  /** The message it carries, as sent. */
+  message?: string | undefined
 }
 
 /** Wallet labels, then contact names, where an address goes. */
@@ -112,27 +118,33 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
   const offline = settings.offlineMode
   const chainId = chains[input.chain].id
   const from = getAddress(input.wallet.address)
-  const recipient = await resolveTarget(input.to, { findWallet: findNamed })
   const { asset } = input
+  const text = input.message?.trim() || undefined
+  const message = sendMessage(asset, input.chain, text)
+  const recipient = await resolveTarget(input.to, { findWallet: findNamed })
   const max = input.amount?.trim().toLowerCase() === 'max'
 
-  let value = 0n
-  let call: { to: Address; value: bigint; data?: Hex }
+  let value: bigint
   if (asset.kind === 'native') {
     value = max ? 0n : parseAmount(input.amount, chains[input.chain].nativeCurrency.decimals)
-    call = { to: recipient.address, value }
   } else if (asset.kind === 'erc20') {
     value = max ? 0n : parseAmount(input.amount, asset.token.decimals)
     if (!max && value === 0n) throw new WalletError('INVALID_INPUT', 'Amount must be greater than 0')
-    call = { to: getAddress(asset.token.address), value: 0n, data: transferData(recipient.address, value) }
   } else {
     value = 1n
-    call = {
-      to: getAddress(asset.contract),
-      value: 0n,
-      data: encodeFunctionData({ abi: erc721Abi, functionName: 'safeTransferFrom', args: [from, recipient.address, asset.tokenId] }),
-    }
   }
+  let call = sendCall(asset, from, recipient.address, value, message)
+  const done = (transaction: PreparedSend['transaction'], network: Network | null, notes: string[] = []): PreparedSend => ({
+    wallet: input.wallet,
+    chain: input.chain,
+    recipient,
+    asset,
+    value,
+    transaction,
+    description: [...describe(transaction, asset), ...notes],
+    network,
+    ...(text && message ? { message: text } : {}),
+  })
 
   if (offline) {
     if (!input.offline) {
@@ -141,13 +153,18 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
       })
     }
     if (max) throw new WalletError('INVALID_INPUT', "\"max\" needs the balance, which offline mode can't read")
+    if (message && input.offline.gas < messageSendGas(message)) {
+      throw new WalletError('INVALID_INPUT', `With this message, the gas limit must be at least ${messageSendGas(message)}`)
+    }
     const transaction = { chainId, type: 'eip1559' as const, ...call, ...input.offline }
-    return { wallet: input.wallet, chain: input.chain, recipient, asset, value, transaction, description: describe(transaction, asset), network: null }
+    const unchecked = message ? [`Note: offline, ethnym can't check that ${recipient.address} isn't a contract, which would read the message as a call`] : []
+    return done(transaction, null, unchecked)
   }
 
   const network = await connect(input.chain, input.rpcUrl)
   const { client } = network
   const speed = SPEED_PERCENT[input.speed ?? 'normal']
+  if (message) await refuseMessageToContract(network, recipient)
 
   if (asset.kind === 'erc20') {
     report(`Checking your ${asset.token.symbol} balance…`)
@@ -155,7 +172,7 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     if (max) {
       if (held === 0n) throw new WalletError('INSUFFICIENT_FUNDS', `No ${asset.token.symbol} to send`)
       value = held
-      call = { ...call, data: transferData(recipient.address, value) }
+      call = sendCall(asset, from, recipient.address, value, message)
     } else if (value > held) {
       throw new WalletError('INSUFFICIENT_FUNDS', `Only ${formatUnits(held, asset.token.decimals)} ${asset.token.symbol} available`)
     }
@@ -190,8 +207,41 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     throw new WalletError('INSUFFICIENT_FUNDS', `This needs up to ${formatUnits(call.value + fee, 18)} ${symbol} with the fee, and the wallet has ${formatUnits(balance, 18)}`)
   }
 
-  const transaction = { chainId, type: 'eip1559' as const, ...call, nonce, gas, maxFeePerGas, maxPriorityFeePerGas }
-  return { wallet: input.wallet, chain: input.chain, recipient, asset, value, transaction, description: describe(transaction, asset), network }
+  return done({ chainId, type: 'eip1559' as const, ...call, nonce, gas, maxFeePerGas, maxPriorityFeePerGas }, network)
+}
+
+/**
+ * A message on its own: a send of 0 in the native currency whose data is the
+ * text (message.ts), so it costs only the network fee.
+ */
+export async function prepareMessage(input: Omit<SendInput, 'asset' | 'amount' | 'message'> & { message: string }): Promise<PreparedSend> {
+  if (!input.message.trim()) throw new WalletError('INVALID_INPUT', 'Write a message to send')
+  return prepareSend({ ...input, asset: { kind: 'native' }, amount: '0' })
+}
+
+/** The call that sends `asset` from `from` to `to`. A native send's data is its message, if it has one. */
+export function sendCall(asset: Asset, from: Address, to: Address, value: bigint, message?: Hex | undefined): { to: Address; value: bigint; data?: Hex } {
+  if (asset.kind === 'native') return { to, value, ...(message ? { data: message } : {}) }
+  if (asset.kind === 'erc20') return { to: getAddress(asset.token.address), value: 0n, data: transferData(to, value) }
+  return { to: getAddress(asset.contract), value: 0n, data: encodeFunctionData({ abi: erc721Abi, functionName: 'safeTransferFrom', args: [from, to, asset.tokenId] }) }
+}
+
+/** A send's message as bytes (message.ts), or undefined for none. Only native sends carry one. */
+export function sendMessage(asset: Asset, chain: ChainName, text: string | undefined): Hex | undefined {
+  const message = encodeMessage(text)
+  if (message && asset.kind !== 'native') {
+    throw new WalletError('INVALID_INPUT', `Only ${chains[chain].nativeCurrency.symbol} sends carry a message`, { hint: 'Send it without one.' })
+  }
+  return message
+}
+
+/** A contract would read a message as a call to it, so messages only go to addresses without code. */
+export async function refuseMessageToContract(network: Network, recipient: Target): Promise<void> {
+  report(`Checking ${recipient.address} isn't a contract…`)
+  const code = await rpc(() => network.client.getCode({ address: recipient.address }))
+  if (!code || code === '0x') return
+  const what = code.toLowerCase().startsWith('0xef0100') ? "runs a contract's code (an EIP-7702 delegation)" : 'is a contract'
+  throw new WalletError('INVALID_INPUT', `${targetText(recipient)} ${what}, which would read the message as a call`, { hint: 'Send it without a message.' })
 }
 
 /**
@@ -341,10 +391,11 @@ export function targetText(target: Target): string {
 function sendText(prepared: PreparedSend): string {
   const { asset, recipient, value, transaction } = prepared
   const from = `from ${walletLabel(prepared.wallet)}`
-  if (asset.kind === 'native' && transaction.data && transaction.data !== '0x') {
+  if (asset.kind === 'native' && !prepared.message && transaction.data && transaction.data !== '0x') {
     return `a transaction ${from} to the contract ${targetText(recipient)}${value > 0n ? `, with ${amountText(asset, value, prepared.chain)}` : ''}`
   }
-  return `${amountText(asset, value, prepared.chain)} ${from} to ${targetText(recipient)}`
+  if (asset.kind === 'native' && value === 0n && prepared.message) return `a message ${from} to ${targetText(recipient)}`
+  return `${amountText(asset, value, prepared.chain)} ${from} to ${targetText(recipient)}${prepared.message ? ', with a message' : ''}`
 }
 
 function isSessionWallet(wallet: Wallet) {
@@ -360,6 +411,7 @@ function activityRecord(prepared: PreparedSend, hash: Hex, receipt: TransactionR
     chainId: transaction.chainId,
     gasPrice: (receipt?.effectiveGasPrice ?? transaction.maxFeePerGas ?? 0n).toString(),
     ...(recipient.ensName ? { ensName: recipient.ensName } : {}),
+    ...(prepared.message ? { message: prepared.message } : {}),
   }
   if (asset.kind === 'native') return { ...common, type: 'native', nativeValue: prepared.value.toString() }
   if (asset.kind === 'erc20') {
@@ -516,17 +568,22 @@ export async function broadcast(signedTransaction: Hex, { rpcUrl, wait = true }:
     chain,
     txHash: hash,
   })
-  // Native sends are recorded; for others the token's details aren't in the transaction.
+  // Native sends are recorded, with a message when they carry one to an
+  // address without code; for others the token's details aren't in the transaction.
   if (wallet && receipt?.status === 'success' && parsed.to) {
-    if (!parsed.data || parsed.data === '0x') {
+    const to = getAddress(parsed.to)
+    const message = parsed.data && parsed.data !== '0x' ? decodeMessage(parsed.data) : undefined
+    const plain = !parsed.data || parsed.data === '0x' || (message !== undefined && ((await rpc(() => network.client.getCode({ address: to }))) ?? '0x') === '0x')
+    if (plain) {
       await recordTransaction({
         txHash: hash,
         from,
-        to: getAddress(parsed.to),
+        to,
         chainId: parsed.chainId!,
         type: 'native',
         nativeValue: (parsed.value ?? 0n).toString(),
         gasPrice: receipt.effectiveGasPrice.toString(),
+        ...(message !== undefined ? { message } : {}),
       })
     }
   }
