@@ -2,11 +2,11 @@ import { fromBase64, toBase64 } from '@/lib/crypto'
 import { checkWalletAccess } from '@/lib/ethnym-wallet'
 import { isPasskeyWallet, isShamirWallet, walletLabel } from '@/lib/wallet-meta'
 import type { Wallet } from '@/types/wallet'
-import { logActivity } from './activity-log'
+import { addLog } from './logs'
 import { WalletError } from './errors'
 import { report, reportBeforeBlocking } from './progress'
 import { keystoreId } from './ssh-link'
-import { readStore, writeStore } from './store'
+import { readStore, updateStore } from './store'
 import { createTouchIdKey, requireTouchId, touchIdAgree } from './touchid'
 import { withWalletErrors } from './wallets'
 
@@ -22,7 +22,7 @@ import { withWalletErrors } from './wallets'
 // exports or backups. The keystore is unchanged, so the password still works.
 
 const HKDF_INFO = new TextEncoder().encode('ethnym touch id unlock v1')
-const FILE = 'touchid-links.json'
+const FILE = 'touchid-links'
 const P256 = { name: 'ECDH', namedCurve: 'P-256' } as const
 
 export type TouchIdLink = {
@@ -108,19 +108,22 @@ export async function linkTouchId(wallet: Wallet, password: string, { allowMacPa
     data: toBase64(new Uint8Array(data)),
     createdAt: new Date().toISOString(),
   }
-  await writeStore(FILE, [...(await loadLinks()).filter((l) => l.keystore !== id), link])
-  await logActivity({ action: 'touchid.link', text: `Linked ${label} to Touch ID${allowMacPassword ? ' (the Mac password works too)' : ''}: ${wallet.address}`, wallets: [wallet] })
+  await updateStore<TouchIdLink[]>(FILE, [], (links) => [...links.filter((l) => l.keystore !== id), link])
+  await addLog({ action: 'touchid.link', text: `Linked ${label} to Touch ID${allowMacPassword ? ' (the Mac password works too)' : ''}: ${wallet.address}`, wallets: [wallet] })
   return summarizeLink(link)
 }
 
 /** Removes a wallet's Touch ID link. Without its handle, the Secure Enclave key can never be used again. */
 export async function unlinkTouchId(wallet: Wallet): Promise<boolean> {
   const id = keystoreId(wallet)
-  const links = await loadLinks()
-  const rest = links.filter((l) => l.keystore !== id)
-  await writeStore(FILE, rest)
-  if (rest.length !== links.length) await logActivity({ action: 'touchid.unlink', text: `Unlinked ${walletLabel(wallet)} from Touch ID: ${wallet.address}`, wallets: [wallet] })
-  return rest.length !== links.length
+  let removed = false
+  await updateStore<TouchIdLink[]>(FILE, [], (links) => {
+    const rest = links.filter((l) => l.keystore !== id)
+    removed = rest.length !== links.length
+    return rest
+  })
+  if (removed) await addLog({ action: 'touchid.unlink', text: `Unlinked ${walletLabel(wallet)} from Touch ID: ${wallet.address}`, wallets: [wallet] })
+  return removed
 }
 
 export async function listTouchIdLinks(): Promise<TouchIdLinkSummary[]> {

@@ -1,7 +1,7 @@
 import { type Address, getAddress, isAddressEqual } from 'viem'
 import type { SafeRecord, SafeSetup } from '@/types/safe'
 import type { Wallet } from '@/types/wallet'
-import { logActivity } from '../activity-log'
+import { addLog } from '../logs'
 import { type ChainName, chains } from '../chains'
 import { WalletError } from '../errors'
 import { connect, type Network, resolveTarget, rpc, type Target } from '../network'
@@ -113,7 +113,7 @@ export async function createSafe(plan: SafePlan, name: string): Promise<SafeReco
   }
   const safe = await addSafe({ name, address: plan.address, setup: plan.setup, networks: Object.fromEntries(plan.networks.map((n) => [n.chain, { status: 'counterfactual' as const }])) })
   const { owners, threshold } = plan.setup
-  await logActivity({
+  await addLog({
     action: 'safe.create',
     text: `Created the Safe ${safe.name}: ${safe.address}, ${threshold} of ${owners.length} signers (${owners.join(', ')}), for ${plan.networks.map((n) => n.chain).join(', ')}`,
   })
@@ -158,7 +158,7 @@ export async function executeSafeDeployment(prepared: PreparedDeployment, signer
   const result = await executeSend(prepared.send, signerOptions, { wait: true, record: false, log: false })
   const state = await readSafeState(prepared.send.network!, prepared.address)
   if (!state.deployed) throw new WalletError('TX_REVERTED', `The deployment was mined, but no Safe is at ${prepared.address}`)
-  await logActivity({
+  await addLog({
     action: 'safe.deploy',
     text: `Deployed the Safe ${prepared.address} on ${prepared.chain}, paid by ${walletLabel(prepared.send.wallet)}`,
     wallets: [prepared.send.wallet],
@@ -217,7 +217,7 @@ export async function importSafe({
     throw new WalletError('NOT_FOUND', `No Safe at ${target} on ${wanted.join(', ')}`, { hint: 'Check the address, or pass the networks it is on with --chain.' })
   }
   const safe = await addSafe({ name, address: target, setup: null, networks: Object.fromEntries(found.map((s) => [s.chain, { status: 'deployed' as const }])) })
-  await logActivity({ action: 'safe.import', text: `Added the existing Safe ${safe.name}: ${safe.address}, on ${found.map((s) => s.chain).join(', ')}` })
+  await addLog({ action: 'safe.import', text: `Added the existing Safe ${safe.name}: ${safe.address}, on ${found.map((s) => s.chain).join(', ')}` })
   return { safe, states }
 }
 

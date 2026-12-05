@@ -18,8 +18,8 @@ if (terminal && mode) {
   // Over MCP, stdin carries the protocol: commands must not read secrets from it.
   if (args.includes('--mcp')) {
     reserveStdinForProtocol()
-    const { setActivitySource } = await import('./lib/activity-log')
-    setActivitySource('mcp')
+    const { setLogSource } = await import('./lib/logs')
+    setLogSource('mcp')
   }
   await cli.serve()
 }

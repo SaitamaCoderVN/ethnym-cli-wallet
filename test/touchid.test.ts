@@ -6,6 +6,7 @@ import { confirmWithTouchId, touchIdReason } from '../src/lib/agent/confirm'
 import { readPassword } from '../src/lib/password'
 import { setConfirmPrefs } from '../src/lib/settings-store'
 import { signsWithoutPassword } from '../src/lib/signer'
+import { readStore } from '../src/lib/store'
 import { setTouchIdBackend, TOUCHID_RESULT as R, type TouchIdBackend, touchIdAgree, touchIdApprove, touchIdStatus } from '../src/lib/touchid'
 import { hasTouchIdLink, linkTouchId, listTouchIdLinks, passwordFromTouchId, unlinkTouchId } from '../src/lib/touchid-link'
 import { addAccount, importSecretWallet, resolveWallet } from '../src/lib/wallets'
@@ -115,13 +116,13 @@ describe('Touch ID links', () => {
     expect(await signsWithoutPassword(wallet)).toBe(false)
   })
 
-  test('the links file holds no password', async () => {
+  test('the links hold no password', async () => {
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'correct horse battery staple' })
     const { wallet } = await resolveWallet()
     await linkTouchId(wallet, 'correct horse battery staple')
-    const file = readFileSync(join(process.env.ETHNYM_HOME!, 'touchid-links.json'), 'utf8')
-    expect(file).not.toContain('correct horse')
-    expect(JSON.parse(file)[0]).toMatchObject({ keystore: expect.any(String), key: expect.any(String), peer: expect.any(String), allowMacPassword: false })
+    const raw = ['ethnym.db', 'ethnym.db-wal'].map((f) => readFileSync(join(process.env.ETHNYM_HOME!, f), 'latin1')).join('')
+    expect(raw).not.toContain('correct horse')
+    expect((await readStore<unknown[]>('touchid-links', []))[0]).toMatchObject({ keystore: expect.any(String), key: expect.any(String), peer: expect.any(String), allowMacPassword: false })
   })
 
   test('cancelling Touch ID: agents get a coded error, never a hang', async () => {
@@ -146,7 +147,7 @@ describe('Touch ID links', () => {
     const wallet = await anvil()
     await linkTouchId(wallet, 'pw')
     enclave.answer = 'never'
-    const link = JSON.parse(readFileSync(join(process.env.ETHNYM_HOME!, 'touchid-links.json'), 'utf8'))[0]
+    const link = (await readStore<{ key: string; peer: string }[]>('touchid-links', []))[0]!
     const started = Date.now()
     await expect(
       touchIdAgree(Buffer.from(link.key, 'base64'), Buffer.from(link.peer, 'base64'), { allowPassword: false, reason: 'unlock Anvil', timeoutMs: 120 }),

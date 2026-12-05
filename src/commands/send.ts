@@ -193,7 +193,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
   })
 
   cli.command('transactions', {
-    description: 'List transactions sent from a wallet with ethnym, newest first. Everything else done with ethnym is in the activity log: `ethnym log`',
+    description: 'List transactions sent from a wallet with ethnym, newest first. Everything else done with ethnym is in the logs: `ethnym logs`',
     args: z.object({ target: z.string().optional().describe('Wallet label or address (default: the selected wallet)') }),
     options: z.object({ chain: chainOption.describe('Only this chain (default: every chain)') }),
     mcp: readOnly,

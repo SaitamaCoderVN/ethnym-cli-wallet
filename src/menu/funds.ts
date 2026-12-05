@@ -1,7 +1,7 @@
 import { formatUnits, parseGwei } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { sentTransactions } from '../lib/transactions'
-import { activityLine, clearActivityLog, loadActivityLog } from '../lib/activity-log'
+import { logLine, clearLogs, loadLogs } from '../lib/logs'
 import { addCustomNft, addCustomToken, findToken, getNftHoldings, getTokenBalances } from '../lib/assets'
 import { getBalance } from '../lib/balance'
 import { chainList, chains } from '../lib/chains'
@@ -18,7 +18,7 @@ import {
   prepareSend,
   type Speed,
 } from '../lib/send'
-import { loadSettings, setActivityLog } from '../lib/settings-store'
+import { loadSettings, setLogs } from '../lib/settings-store'
 import { signsWithoutPassword } from '../lib/signer'
 import type { MenuState } from '.'
 import { ask, askSecret, choose, p, run, showQr, touchIdFailed, yes } from './kit'
@@ -173,18 +173,18 @@ export async function sendMenu(state: MenuState) {
 }
 
 export async function activityMenu(state: MenuState) {
-  const on = (await loadSettings()).activityLog === true
+  const on = (await loadSettings()).logs === true
   const action = await choose('Activity', [
     { value: 'sent' as const, label: state.active ? `Sent from ${walletLabel(state.active)}` : 'Sent transactions', hint: 'with ethnym' },
-    { value: 'log' as const, label: `Activity log${on ? '' : ' (off)'}`, hint: 'everything done here, to look back on' },
+    { value: 'logs' as const, label: `Logs${on ? '' : ' (off)'}`, hint: 'everything done here, to look back on' },
   ])
-  if (action === 'log') return activityLogMenu()
+  if (action === 'logs') return logsMenu()
   return sentMenu(state)
 }
 
-/** The activity log: what was done with ethnym here. Off until turned on. */
-async function activityLogMenu() {
-  if ((await loadSettings()).activityLog !== true) {
+/** The logs: what was done with ethnym here. Off until turned on. */
+async function logsMenu() {
+  if ((await loadSettings()).logs !== true) {
     p.note(
       [
         'When on, ethnym keeps a log of what you do with it on this device: wallets',
@@ -192,28 +192,28 @@ async function activityLogMenu() {
         'settings, unlocking. It stays on this device and holds no secrets.',
         'Hidden and Shamir wallets are never in it.',
       ].join('\n'),
-      'The activity log is off',
+      'Logs are off',
     )
     if (await yes('Turn it on?', false)) {
-      await setActivityLog(true)
-      p.log.success('The activity log is on')
+      await setLogs(true)
+      p.log.success('Logs are on')
     }
     return
   }
-  const entries = await loadActivityLog({ limit: 30 })
-  if (entries.length) p.note(entries.map((e) => `${activityLine(e)}${e.txHash ? `\n  ${e.txHash}` : ''}`).join('\n'), `Activity log${entries.length === 30 ? ' (latest 30)' : ''}`)
+  const entries = await loadLogs({ limit: 30 })
+  if (entries.length) p.note(entries.map((e) => `${logLine(e)}${e.txHash ? `\n  ${e.txHash}` : ''}`).join('\n'), `Logs${entries.length === 30 ? ' (latest 30)' : ''}`)
   else p.log.info('Nothing logged yet.')
-  const next = await choose('Activity log', [
+  const next = await choose('Logs', [
     { value: 'back' as const, label: 'Back' },
-    { value: 'off' as const, label: 'Turn the activity log off', hint: 'keeps what is logged' },
-    { value: 'clear' as const, label: 'Clear the activity log', hint: 'deletes every entry' },
+    { value: 'off' as const, label: 'Turn logs off', hint: 'keeps what is logged' },
+    { value: 'clear' as const, label: 'Clear the logs', hint: 'deletes every entry' },
   ])
   if (next === 'off') {
-    await setActivityLog(false)
-    p.log.success('The activity log is off. What it logged is kept until you clear it.')
+    await setLogs(false)
+    p.log.success('Logs are off. What was logged is kept until you clear it.')
   }
-  if (next === 'clear' && (await yes('Delete every entry in the activity log?', false))) {
-    const count = await clearActivityLog()
+  if (next === 'clear' && (await yes('Delete every log entry?', false))) {
+    const count = await clearLogs()
     p.log.success(`Deleted ${count} ${count === 1 ? 'entry' : 'entries'}`)
   }
 }

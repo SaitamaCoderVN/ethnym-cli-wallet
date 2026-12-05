@@ -34,12 +34,13 @@ import {
   walletType,
 } from '@/lib/wallet-meta'
 import type { Wallet, WalletKeystore } from '@/types/wallet'
-import { logActivity } from './activity-log'
+import { addLog } from './logs'
 import { WalletError } from './errors'
 import { reportBeforeBlocking } from './progress'
-import { readStore, updateStore, writeStore } from './store'
+import { readDoc, transact, writeDoc } from './store'
+import { addNewWallets, allWallets, findWalletRecord, insertWallets, removeWalletRecord, rewriteWallets, savedAddresses, walletCount, walletsWithAddress, walletsWithId } from './wallet-table'
 
-// Saved wallets: the web wallet's "wallets" list, in ~/.ethnym/wallets.json.
+// Saved wallets: the web wallet's "wallets" list, as rows of the wallets table (wallet-table.ts).
 // Records follow docs/wallet-format.md and are created and opened by the shared
 // ethnym-wallet.ts. This file adds storage, lookup and the CLI's error codes.
 
@@ -50,25 +51,30 @@ export type WalletState = {
 
 const EMPTY_STATE: WalletState = { activeWallet: null }
 
+/** Every saved wallet, in the order added. */
 export async function loadWallets(): Promise<Wallet[]> {
-  const wallets = await readStore<unknown>('wallets.json', [])
-  if (!Array.isArray(wallets)) throw new WalletError('INVALID_INPUT', 'wallets.json should hold a list of wallets')
-  return wallets as Wallet[]
-}
-
-async function saveWallets(wallets: Wallet[]): Promise<void> {
-  await writeStore('wallets.json', wallets)
+  return allWallets()
 }
 
 export async function loadState(): Promise<WalletState> {
-  return { ...EMPTY_STATE, ...(await readStore<Partial<WalletState>>('state.json', {})) }
+  return readState()
 }
 
-async function setActive(wallet: Wallet | null): Promise<void> {
-  await updateStore<Record<string, unknown>>('state.json', {}, (state) => ({
-    ...state,
-    activeWallet: wallet ? { id: wallet.id, address: wallet.address } : null,
-  }))
+function readState(): WalletState {
+  return { ...EMPTY_STATE, ...readDoc<Partial<WalletState>>('state', {}) }
+}
+
+/** The selected wallet's record, if it's still saved. */
+function selectedRecord(): Wallet | undefined {
+  const { activeWallet } = readState()
+  return activeWallet ? findWalletRecord(activeWallet.id, activeWallet.address) : undefined
+}
+
+/** Selects a wallet, or none. Keeps whatever else the state holds. */
+function setActive(wallet: Wallet | null): void {
+  transact(() => {
+    writeDoc('state', { ...readDoc<Record<string, unknown>>('state', {}), activeWallet: wallet ? { id: wallet.id, address: wallet.address } : null })
+  })
 }
 
 const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
@@ -84,28 +90,26 @@ export function selectedWallet(wallets: Wallet[], state: WalletState): Wallet | 
  * A wallet by id, address, or label ("Main", "Main · Account 2"; any case), or
  * the selected wallet when `query` is empty.
  */
-export async function resolveWallet(query?: string): Promise<{ wallet: Wallet; wallets: Wallet[] }> {
-  const wallets = await loadWallets()
-  if (wallets.length === 0) {
-    throw new WalletError('NO_WALLETS', 'There are no wallets yet', {
+export async function resolveWallet(query?: string): Promise<{ wallet: Wallet }> {
+  const none = () =>
+    new WalletError('NO_WALLETS', 'There are no wallets yet', {
       hint: 'Create one with `ethnym wallet create`, or import one with `ethnym wallet import`.',
     })
-  }
   if (!query?.trim()) {
-    const wallet = selectedWallet(wallets, await loadState())
-    if (!wallet) {
-      throw new WalletError('NO_WALLET_SELECTED', 'No wallet is selected', {
-        hint: 'Pick one with `ethnym wallet use <name or address>`, or pass --wallet.',
-      })
-    }
-    return { wallet, wallets }
+    const wallet = selectedRecord()
+    if (wallet) return { wallet }
+    if (walletCount() === 0) throw none()
+    throw new WalletError('NO_WALLET_SELECTED', 'No wallet is selected', {
+      hint: 'Pick one with `ethnym wallet use <name or address>`, or pass --wallet.',
+    })
   }
+  // By id or address from the table's indexes; only a label means reading them all.
   const q = query.trim().toLowerCase()
-  const byId = wallets.filter((w) => w.id.toLowerCase() === q)
-  const byAddress = wallets.filter((w) => w.address.toLowerCase() === q)
-  const byLabel = wallets.filter((w) => walletLabel(w).toLowerCase() === q)
-  const matches = byId.length ? byId : byAddress.length ? byAddress : byLabel
-  if (matches.length === 1) return { wallet: matches[0] as Wallet, wallets }
+  let matches = walletsWithId(q)
+  if (!matches.length) matches = walletsWithAddress(q)
+  if (!matches.length) matches = allWallets().filter((w) => walletLabel(w).toLowerCase() === q)
+  if (!matches.length && walletCount() === 0) throw none()
+  if (matches.length === 1) return { wallet: matches[0] as Wallet }
   if (matches.length > 1) {
     throw new WalletError('AMBIGUOUS_WALLET', `${matches.length} wallets match "${query}"`, {
       hint: `Use the address instead: ${matches.map((w) => w.address).join(', ')}`,
@@ -159,36 +163,38 @@ export function summarize(wallet: Wallet, selected?: Wallet): WalletSummary {
 }
 
 export async function listWallets(): Promise<WalletSummary[]> {
-  const wallets = await loadWallets()
-  const selected = selectedWallet(wallets, await loadState())
-  return wallets.map((w) => summarize(w, selected))
+  const selected = selectedRecord()
+  return allWallets().map((w) => summarize(w, selected))
 }
 
 export async function selectWallet(query: string): Promise<WalletSummary> {
   const { wallet } = await resolveWallet(query)
-  await setActive(wallet)
+  setActive(wallet)
   return summarize(wallet, wallet)
 }
 
 /** Clears the selection, like the web wallet's log-out ("o"). Wallets stay saved. */
 export async function deselectWallet(): Promise<void> {
-  await setActive(null)
+  setActive(null)
 }
 
 // ── Adding wallets ───────────────────────────────────────────────────────────
 
+/** Throws DUPLICATE when the address is saved already. */
+function refuseSaved(address: string): void {
+  const existing = walletsWithAddress(address)[0]
+  if (existing) throw new WalletError('DUPLICATE', `${address} is already saved as ${walletLabel(existing)}`)
+}
+
 /** Appends a record, refusing an address that's already saved, and selects it if nothing is. */
 async function addRecord(record: Wallet): Promise<WalletSummary> {
-  const wallets = await loadWallets()
-  const existing = wallets.find((w) => sameAddress(w.address, record.address))
-  if (existing) {
-    throw new WalletError('DUPLICATE', `${record.address} is already saved as ${walletLabel(existing)}`)
-  }
-  await saveWallets([...wallets, record])
-  const state = await loadState()
-  const selected = selectedWallet(wallets, state) ?? record
-  if (selected === record) await setActive(record)
-  return summarize(record, selected)
+  return transact(() => {
+    refuseSaved(record.address)
+    const selected = selectedRecord()
+    insertWallets([record])
+    if (!selected) setActive(record)
+    return summarize(record, selected ?? record)
+  })
 }
 
 export type CreateOptions = {
@@ -211,7 +217,7 @@ export async function createPasswordWallet({ kind, name, password, dice, vanityK
   })
   const added = await addRecord(record)
   const how = vanityKey ? 'a vanity private key' : kind === 'private-key' ? 'a new private key' : `a new ${kind.replace('-words', '-word')} secret phrase`
-  await logActivity({ action: 'wallet.create', text: `Created the wallet ${added.label} (${how}${dice ? ', from dice rolls' : ''}): ${added.address}`, wallets: [record] })
+  await addLog({ action: 'wallet.create', text: `Created the wallet ${added.label} (${how}${dice ? ', from dice rolls' : ''}): ${added.address}`, wallets: [record] })
   return added
 }
 
@@ -244,7 +250,7 @@ export async function importSecretWallet({ secret, name, password }: { secret: s
   await reportBeforeBlocking('Encrypting it with your password…')
   const record = withWalletErrors(() => importWallet(normalized.secret, password, name))
   const added = await addRecord(record)
-  await logActivity({ action: 'wallet.import', text: `Imported the wallet ${added.label} from a ${normalized.type === 'private-key' ? 'private key' : 'secret phrase'}: ${added.address}`, wallets: [record] })
+  await addLog({ action: 'wallet.import', text: `Imported the wallet ${added.label} from a ${normalized.type === 'private-key' ? 'private key' : 'secret phrase'}: ${added.address}`, wallets: [record] })
   return added
 }
 
@@ -267,7 +273,7 @@ export async function importKeystores(
     try {
       const added = await addRecord(record)
       result.imported.push(added)
-      await logActivity({ action: 'wallet.import', text: `Imported the wallet ${added.label} from a keystore file: ${added.address}`, wallets: [record] })
+      await addLog({ action: 'wallet.import', text: `Imported the wallet ${added.label} from a keystore file: ${added.address}`, wallets: [record] })
     } catch (error) {
       if (!(error instanceof WalletError) || error.code !== 'DUPLICATE') throw error
       result.skipped.push({ address: record.address, reason: error.message })
@@ -348,35 +354,28 @@ export function walletAccounts(wallet: Wallet, wallets: Wallet[]): Wallet[] {
  * one saved. Returns what was saved.
  */
 export async function saveAccountRecords(records: Wallet[]): Promise<WalletSummary[]> {
-  const wallets = await loadWallets()
-  const taken = new Set(wallets.map((w) => w.address.toLowerCase()))
-  const added = records.filter((record) => {
-    const fresh = !taken.has(record.address.toLowerCase())
-    taken.add(record.address.toLowerCase())
+  const added = transact(() => {
+    const { added: fresh } = addNewWallets(records)
+    if (fresh.length) setActive(fresh[fresh.length - 1]!)
     return fresh
   })
   if (added.length === 0) return []
-  await saveWallets([...wallets, ...added])
   const last = added[added.length - 1]!
-  await setActive(last)
-  for (const record of added) await logActivity({ action: 'wallet.add-account', text: `Added the account ${walletLabel(record)}: ${record.address}`, wallets: [record] })
+  for (const record of added) await addLog({ action: 'wallet.add-account', text: `Added the account ${walletLabel(record)}: ${record.address}`, wallets: [record] })
   return added.map((record) => summarize(record, last))
 }
 
 /** Saves the next account of a phrase wallet and selects it. */
 export async function addAccount(wallet: Wallet, password: string): Promise<WalletSummary> {
-  const wallets = await loadWallets()
+  const taken = savedAddresses()
   await reportBeforeBlocking('Decrypting the wallet to find its next account…')
-  const added = await withWalletErrors(() =>
-    addWalletAccount(
-      wallet,
-      wallets.map((w) => w.address),
-      password,
-    ),
-  )
-  await saveWallets([...wallets, added])
-  await setActive(added)
-  await logActivity({ action: 'wallet.add-account', text: `Added the account ${walletLabel(added)}: ${added.address}`, wallets: [added] })
+  const added = await withWalletErrors(() => addWalletAccount(wallet, taken, password))
+  transact(() => {
+    refuseSaved(added.address)
+    insertWallets([added])
+    setActive(added)
+  })
+  await addLog({ action: 'wallet.add-account', text: `Added the account ${walletLabel(added)}: ${added.address}`, wallets: [added] })
   return summarize(added, added)
 }
 
@@ -389,11 +388,12 @@ export async function deleteWallet(wallet: Wallet, password: string): Promise<vo
     await reportBeforeBlocking('Checking the password…')
     await withWalletErrors(() => checkWalletAccess(wallet, password))
   }
-  const wallets = await loadWallets()
-  await saveWallets(wallets.filter((w) => !isRecord(w, wallet)))
-  const state = await loadState()
-  if (state.activeWallet && isRecord(wallet, state.activeWallet as Wallet)) await setActive(null)
-  await logActivity({ action: 'wallet.delete', text: `Deleted the wallet ${walletLabel(wallet)} from this device: ${wallet.address}`, wallets: [wallet] })
+  transact(() => {
+    removeWalletRecord(wallet)
+    const { activeWallet } = readState()
+    if (activeWallet && isRecord(wallet, activeWallet as Wallet)) setActive(null)
+  })
+  await addLog({ action: 'wallet.delete', text: `Deleted the wallet ${walletLabel(wallet)} from this device: ${wallet.address}`, wallets: [wallet] })
 }
 
 /** The secret phrase or private key, for backup. A hidden wallet's passphrase isn't part of it. */
@@ -401,7 +401,7 @@ export async function revealSecret(wallet: Wallet, password: string): Promise<st
   if (isShamirWallet(wallet)) throw new WalletError('INVALID_INPUT', "A Shamir wallet's backup is its shares")
   await reportBeforeBlocking('Decrypting…')
   const secret = await withWalletErrors(() => revealWalletSecret(wallet, password))
-  await logActivity({ action: 'wallet.reveal-secret', text: `Revealed the ${secret.type === 'private-key' ? 'private key' : 'secret phrase'} of ${walletLabel(wallet)}: ${wallet.address}`, wallets: [wallet] })
+  await addLog({ action: 'wallet.reveal-secret', text: `Revealed the ${secret.type === 'private-key' ? 'private key' : 'secret phrase'} of ${walletLabel(wallet)}: ${wallet.address}`, wallets: [wallet] })
   return secretToString(secret)
 }
 
@@ -415,15 +415,13 @@ export const EXPORT_ALL_FILE_NAME = 'ethnym-wallets-DO_NOT_DELETE.json'
 
 /** Upgrades outdated records to the current walletVersion. Newer ones are left alone. */
 export async function migrateWallets(): Promise<{ upgraded: number; newer: number }> {
-  const wallets = await loadWallets()
-  let upgraded = 0
-  const next = wallets.map((w) => {
-    if (walletRecordStatus(w) !== 'outdated') return w
-    upgraded++
-    return upgradeWalletRecord(w)
+  let newer = 0
+  const upgraded = rewriteWallets((w) => {
+    const status = walletRecordStatus(w)
+    if (status === 'newer') newer++
+    return status === 'outdated' ? upgradeWalletRecord(w) : undefined
   })
-  if (upgraded) await saveWallets(next)
-  return { upgraded, newer: wallets.filter((w) => walletRecordStatus(w) === 'newer').length }
+  return { upgraded, newer }
 }
 
 // ── Errors ───────────────────────────────────────────────────────────────────

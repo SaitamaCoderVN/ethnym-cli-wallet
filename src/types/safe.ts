@@ -28,7 +28,7 @@ export type SafeNetwork = {
   txHash?: string
 }
 
-/** A Safe account ethnym knows about, in safes.json. */
+/** A Safe account ethnym knows about, in the "safes" document. */
 export type SafeRecord = {
   id: string
   name: string
@@ -41,7 +41,7 @@ export type SafeRecord = {
 }
 
 /**
- * A Safe transaction waiting for its signers, in safe-proposals.json. Signers
+ * A Safe transaction waiting for its signers, in the "safe-proposals" document. Signers
  * approve it on-chain, and each approval carries the whole transaction, so any
  * approval's transaction hash finds it again.
  */

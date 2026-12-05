@@ -1,12 +1,17 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { encrypt } from '@/lib/crypto'
-import { loadTransactions, recordTransaction } from '../src/lib/transactions'
-import { backupFileName, createBackup, openBackup, restoreBackup } from '../src/lib/backup'
+import cli from '../src/cli'
+import { loadLogs } from '../src/lib/logs'
+import { backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../src/lib/backup'
 import { addContact, loadContacts } from '../src/lib/contacts'
 import { qrRows } from '../src/lib/qr-text'
-import { setOfflineMode } from '../src/lib/settings-store'
+import { loadSafes } from '../src/lib/safe/safes'
+import { setLogs, setOfflineMode } from '../src/lib/settings-store'
+import { readStore, writeStore } from '../src/lib/store'
+import { loadTransactions, recordTransaction } from '../src/lib/transactions'
 import { importSecretWallet, listWallets, loadState } from '../src/lib/wallets'
+import type { SafeRecord } from '../src/types/safe'
 import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
 
 const home = useTempHome()
@@ -64,15 +69,69 @@ test('QR codes have a quiet zone and two modules per character', () => {
   expect(rows.join('')).toMatch(/^[ █▀▄]+$/)
 })
 
-test('moves the old activity.json to transactions-history.json the first time it reads it', async () => {
-  const { mkdirSync, writeFileSync, existsSync } = await import('node:fs')
-  mkdirSync(home.path(), { recursive: true })
-  const old = [{ id: 1, txHash: `0x${'aa'.repeat(32)}`, from: ANVIL[0], to: VITALIK, chainId: 1, type: 'native', nativeValue: '1', timestamp: 1 }]
-  writeFileSync(join(home.path(), 'activity.json'), JSON.stringify(old))
-  expect(await loadTransactions()).toEqual(old as never)
-  expect(existsSync(join(home.path(), 'activity.json'))).toBe(false)
-  expect(existsSync(join(home.path(), 'transactions-history.json'))).toBe(true)
-  // New records go to the new file, after the old ones.
-  await recordTransaction({ txHash: `0x${'bb'.repeat(32)}`, from: ANVIL[0], to: VITALIK, chainId: 1, type: 'native', nativeValue: '2' })
-  expect((await loadTransactions()).map((r) => r.id)).toEqual([1, 2])
+const SAFE: SafeRecord = {
+  id: 'safe-1',
+  name: 'Team',
+  address: '0x00000000000000000000000000000000000000Aa',
+  setup: null,
+  networks: { ethereum: { deployed: true } } as unknown as SafeRecord['networks'],
+  createdAt: 1,
+}
+
+test('backups carry Safes, their proposals and the logs, but not unlock links', async () => {
+  await setLogs(true)
+  await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+  await writeStore('safes', [SAFE])
+  await writeStore('safe-proposals', [{ id: 'p1', chain: 'ethereum', safe: SAFE.address }])
+  await writeStore('touchid-links', [{ keystore: 'k', key: 'x', peer: 'y' }])
+  const { backup, counts } = await createBackup('backup pw')
+  expect(counts).toMatchObject({ wallets: 1, safes: 1, proposals: 1, logs: 2 })
+
+  newDevice()
+  await writeStore('safes', [{ ...SAFE, id: 'other', address: '0x00000000000000000000000000000000000000bB' }])
+  const restored = await restoreBackup(await openBackup(backup, 'backup pw'))
+  expect(restored).toMatchObject({ safes: { added: 1, skipped: 0 }, proposals: { added: 1, skipped: 0 }, logs: { added: 2, skipped: 0 } })
+  // The name was taken here, so the restored one says where it came from.
+  expect((await loadSafes()).map((s) => s.name)).toEqual(['Team', 'Team (restored)'])
+  expect(await readStore('touchid-links', [])).toEqual([])
+  expect((await loadLogs()).map((e) => e.action)).toEqual(['wallet.import', 'logs.on'])
+  // Again: nothing new.
+  expect(await restoreBackup(await openBackup(backup, 'backup pw'))).toMatchObject({ safes: { added: 0, skipped: 1 }, logs: { added: 0, skipped: 2 } })
+})
+
+test('a plain backup is readable JSON and restores without a password', async () => {
+  await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+  await recordTransaction({ txHash: '0xabc', from: ANVIL[0], to: VITALIK, chainId: 1, type: 'native', nativeValue: '1' })
+  const { backup, counts } = await createPlainBackup()
+  expect(backup).toMatchObject({ format: 'wallet-backup-plain', version: 1, contents: { activeWalletAddress: ANVIL[0] } })
+  expect(counts).toMatchObject({ wallets: 1, transactions: 1 })
+  const text = JSON.stringify(backup)
+  expect(text).toContain(ANVIL[0])
+  expect(text).not.toContain('test test test')
+  expect(isPlainBackup(JSON.parse(text))).toBe(true)
+  expect(backupFileName(new Date('2026-12-03T10:00:00Z'), { plain: true })).toBe('ethnym-cli-backup-plain-2026-12-03.json')
+
+  newDevice()
+  const restored = await restoreBackup(openPlainBackup(JSON.parse(text)))
+  expect(restored).toMatchObject({ wallets: { added: 1, skipped: 0 }, transactions: { added: 1, skipped: 0 } })
+  expect((await loadState()).activeWallet?.address).toBe(ANVIL[0])
+  expect(() => openPlainBackup({ format: 'wallet-backup-plain', version: 2, contents: {} })).toThrow()
+  expect(() => openPlainBackup({ format: 'wallet-backup-plain', version: 1, contents: { wallets: [{ id: 'x' }] } })).toThrow('without an address')
+})
+
+test('`backup export --plain` needs --yes without a terminal', async () => {
+  await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+  const run = async (argv: string[]) => {
+    let stdout = ''
+    let exit = 0
+    await cli.serve([...argv, '--json'], { stdout: (s) => (stdout += s), exit: (c) => (exit = c) })
+    return { exit, data: JSON.parse(stdout) }
+  }
+  const out = join(home.path(), '..')
+  expect((await run(['backup', 'export', '--plain', '--out', out])).data).toMatchObject({ code: 'TTY_REQUIRED' })
+  const made = await run(['backup', 'export', '--plain', '--yes', '--out', out])
+  expect(made.exit).toBe(0)
+  expect(made.data).toMatchObject({ encrypted: false, counts: { wallets: 1 } })
+  newDevice()
+  expect((await run(['backup', 'restore', made.data.file])).data).toMatchObject({ wallets: { added: 1, skipped: 0 } })
 })

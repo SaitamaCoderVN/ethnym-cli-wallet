@@ -184,7 +184,8 @@ wallet.command('accounts', {
   mcp: readOnly,
   output: z.object({ accounts: z.array(walletSummarySchema) }),
   run: async ({ args }) => {
-    const { wallet: target, wallets } = await resolveWallet(args.wallet)
+    const { wallet: target } = await resolveWallet(args.wallet)
+    const wallets = await loadWallets()
     const selected = selectedWallet(wallets, await loadState())
     return { accounts: walletAccounts(target, wallets).map((w) => summarize(w, selected)) }
   },

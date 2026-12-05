@@ -7,7 +7,7 @@ import { forgetSessionSecrets } from '@/lib/session-secrets'
 import { createShamirBackup, openShamirWallet, shamirWalletAccount } from '@/lib/shamir-wallet'
 import { addContact } from '../src/lib/contacts'
 import { addRpc, useRpc } from '../src/lib/settings-store'
-import { writeStore } from '../src/lib/store'
+import { insertWallets } from '../src/lib/wallet-table'
 import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
 import { addSafe } from '../src/lib/safe/safes'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
@@ -295,15 +295,15 @@ describe('the interactive UI', () => {
     }
   })
 
-  test('the activity log: off until turned on, then lists what is done here', async () => {
+  test('logs: off until turned on, then list what is done here', async () => {
     await withAnvil()
     const app = await renderApp()
     try {
       await app.press('3', TAB, TAB)
-      await app.waitFor('The activity log is off.')
+      await app.waitFor('Logs are off.')
       await app.press('t')
-      await app.waitFor('The activity log is on')
-      await app.waitFor('Turned the activity log on')
+      await app.waitFor('Logs are on')
+      await app.waitFor('Turned logs on')
       expect(app.frame()).toContain('Anvil')
       await addContact({ name: 'Vitalik', address: VITALIK })
       await app.press('2', '3', TAB, TAB)
@@ -312,9 +312,9 @@ describe('the interactive UI', () => {
       await app.waitFor('Delete all 2 entries? Press x again.')
       await app.press('x')
       await app.waitFor('Deleted 2 entries')
-      await app.waitFor('Cleared the activity log (2 entries)')
+      await app.waitFor('Cleared the logs (2 entries)')
       await app.press('t')
-      await app.waitFor('The activity log is off: nothing new is logged')
+      await app.waitFor('Logs are off: nothing new is logged')
     } finally {
       app.done()
     }
@@ -394,7 +394,7 @@ describe('the interactive UI', () => {
 
   test('offers to upgrade wallets saved by an older app', async () => {
     const legacy = { ...encryptSecretPhrase(ANVIL_PHRASE, 'pw', 'Old'), meta: { type: 'password-keystore-seedphrase', umVersion: '0.0.1', note: '' } }
-    await writeStore('wallets.json', [legacy])
+    insertWallets([legacy as never])
     const app = await renderApp()
     try {
       await app.waitFor('saved by an older app')

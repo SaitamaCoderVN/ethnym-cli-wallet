@@ -8,7 +8,7 @@ import { Logo } from './components/Logo'
 import { Panel } from './components/Panel'
 import { TabBar } from './components/TabBar'
 import { fitsSideBySide, PANEL_IDS, type PanelDef, type PanelId, pages } from './pages'
-import { ActivityLogPanel, OutgoingPanel } from './panels/Activity'
+import { LogsPanel, OutgoingPanel } from './panels/Activity'
 import { DeviceBackupPanel, KeystorePanel } from './panels/BackupPanels'
 import { BalancesPanel } from './panels/Balances'
 import { ContactsPanel } from './panels/Contacts'
@@ -110,8 +110,8 @@ function Shell() {
         return <ContactsPanel />
       case 'outgoing':
         return <OutgoingPanel />
-      case 'activity-log':
-        return <ActivityLogPanel />
+      case 'logs':
+        return <LogsPanel />
       case 'keystore':
         return <KeystorePanel />
       case 'device-backup':

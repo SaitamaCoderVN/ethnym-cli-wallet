@@ -1,16 +1,16 @@
 import { type Address, erc20Abi, erc721Abi, formatUnits, getAddress, isAddress, parseAbi } from 'viem'
 import nftList from '../data/nft-list.json'
 import tokenList from '../data/token-list.json'
-import { logActivity } from './activity-log'
+import { addLog } from './logs'
 import { type ChainName, chains } from './chains'
 import { WalletError } from './errors'
 import { connect, rpc } from './network'
 import { report } from './progress'
-import { readStore, writeStore } from './store'
+import { readDoc, readStore, transact, writeDoc } from './store'
 
 // Tokens and NFT collections: the web wallet's bundled lists (Uniswap's default
 // list, and 20 well-known collections; mainnet only), plus ones the user adds,
-// in custom-tokens.json and custom-nfts.json (the web's "customTokens" and
+// in the custom-tokens and custom-nfts documents (the web's "customTokens" and
 // "customNfts"). Balances come from one multicall per kind.
 
 export type TokenListToken = { chainId: number; address: Address; name: string; symbol: string; decimals: number; logoURI?: string }
@@ -31,11 +31,11 @@ const LIST_NFTS = (nftList.collections as NftCollection[]).filter(valid)
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 export async function customTokens(): Promise<TokenListToken[]> {
-  return readStore<TokenListToken[]>('custom-tokens.json', [])
+  return readStore<TokenListToken[]>('custom-tokens', [])
 }
 
 export async function customNfts(): Promise<NftCollection[]> {
-  return readStore<NftCollection[]>('custom-nfts.json', [])
+  return readStore<NftCollection[]>('custom-nfts', [])
 }
 
 function checkAddress(input: string): Address {
@@ -107,22 +107,27 @@ export async function lookupToken(chain: ChainName, address: string, rpcUrl?: st
 
 export async function addCustomToken(chain: ChainName, address: string, rpcUrl?: string): Promise<TokenListToken> {
   const token = await lookupToken(chain, address, rpcUrl)
-  const tokens = await customTokens()
-  if (tokens.some((t) => t.chainId === token.chainId && same(t.address, token.address))) {
-    throw new WalletError('DUPLICATE', `${token.symbol} is already added on ${chain}`)
-  }
-  await writeStore('custom-tokens.json', [...tokens, token])
-  await logActivity({ action: 'token.add', text: `Added the token ${token.symbol} on ${chain}: ${token.address}`, chain })
+  transact(() => {
+    const tokens = readDoc<TokenListToken[]>('custom-tokens', [])
+    if (tokens.some((t) => t.chainId === token.chainId && same(t.address, token.address))) {
+      throw new WalletError('DUPLICATE', `${token.symbol} is already added on ${chain}`)
+    }
+    writeDoc('custom-tokens', [...tokens, token])
+  })
+  await addLog({ action: 'token.add', text: `Added the token ${token.symbol} on ${chain}: ${token.address}`, chain })
   return token
 }
 
 export async function removeCustomToken(chain: ChainName, address: string): Promise<TokenListToken> {
-  const tokens = await customTokens()
   const chainId = chains[chain].id
-  const token = tokens.find((t) => t.chainId === chainId && same(t.address, address.trim()))
-  if (!token) throw new WalletError('NOT_FOUND', `No added token has the address ${address} on ${chain}`)
-  await writeStore('custom-tokens.json', tokens.filter((t) => t !== token))
-  await logActivity({ action: 'token.remove', text: `Removed the token ${token.symbol} on ${chain}: ${token.address}`, chain })
+  const token = transact(() => {
+    const tokens = readDoc<TokenListToken[]>('custom-tokens', [])
+    const found = tokens.find((t) => t.chainId === chainId && same(t.address, address.trim()))
+    if (!found) throw new WalletError('NOT_FOUND', `No added token has the address ${address} on ${chain}`)
+    writeDoc('custom-tokens', tokens.filter((t) => t !== found))
+    return found
+  })
+  await addLog({ action: 'token.remove', text: `Removed the token ${token.symbol} on ${chain}: ${token.address}`, chain })
   return token
 }
 
@@ -140,22 +145,27 @@ export async function addCustomNft(chain: ChainName, address: string, rpcUrl?: s
     throw new WalletError('NOT_FOUND', 'Could not fetch the collection\'s name and symbol. Check the address and the chain')
   }
   const collection: NftCollection = { chainId, address: contract, name: String(name.result), symbol: String(symbol.result), standard: 'ERC721' }
-  const nfts = await customNfts()
-  if (nfts.some((c) => c.chainId === chainId && same(c.address, contract))) {
-    throw new WalletError('DUPLICATE', `${collection.name} is already added on ${chain}`)
-  }
-  await writeStore('custom-nfts.json', [...nfts, collection])
-  await logActivity({ action: 'nft.add', text: `Added the NFT collection ${collection.name} on ${chain}: ${collection.address}`, chain })
+  transact(() => {
+    const nfts = readDoc<NftCollection[]>('custom-nfts', [])
+    if (nfts.some((c) => c.chainId === chainId && same(c.address, contract))) {
+      throw new WalletError('DUPLICATE', `${collection.name} is already added on ${chain}`)
+    }
+    writeDoc('custom-nfts', [...nfts, collection])
+  })
+  await addLog({ action: 'nft.add', text: `Added the NFT collection ${collection.name} on ${chain}: ${collection.address}`, chain })
   return collection
 }
 
 export async function removeCustomNft(chain: ChainName, address: string): Promise<NftCollection> {
-  const nfts = await customNfts()
   const chainId = chains[chain].id
-  const collection = nfts.find((c) => c.chainId === chainId && same(c.address, address.trim()))
-  if (!collection) throw new WalletError('NOT_FOUND', `No added collection has the address ${address} on ${chain}`)
-  await writeStore('custom-nfts.json', nfts.filter((c) => c !== collection))
-  await logActivity({ action: 'nft.remove', text: `Removed the NFT collection ${collection.name} on ${chain}: ${collection.address}`, chain })
+  const collection = transact(() => {
+    const nfts = readDoc<NftCollection[]>('custom-nfts', [])
+    const found = nfts.find((c) => c.chainId === chainId && same(c.address, address.trim()))
+    if (!found) throw new WalletError('NOT_FOUND', `No added collection has the address ${address} on ${chain}`)
+    writeDoc('custom-nfts', nfts.filter((c) => c !== found))
+    return found
+  })
+  await addLog({ action: 'nft.remove', text: `Removed the NFT collection ${collection.name} on ${chain}: ${collection.address}`, chain })
   return collection
 }
 

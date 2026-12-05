@@ -56,6 +56,7 @@ export function useTempHome() {
     process.env.ETHNYM_HOME = join(home, 'home')
   })
   afterEach(() => {
+    ;(require('../src/lib/store') as typeof import('../src/lib/store')).closeDatabase()
     rmSync(home, { recursive: true, force: true })
     delete process.env.ETHNYM_HOME
     delete process.env.ETHNYM_PASSWORD

@@ -3,7 +3,7 @@ import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import type { SafeProposalRecord } from '@/types/safe'
 import type { Wallet } from '@/types/wallet'
 import { recordTransaction } from '../transactions'
-import { logActivity } from '../activity-log'
+import { addLog } from '../logs'
 import { describeSafeTx, isRejection } from '../agent/describe'
 import { type ChainName, chainNames, chains } from '../chains'
 import { WalletError } from '../errors'
@@ -264,7 +264,7 @@ export const STATUS_TEXT: Record<ProposalStatus, string> = {
 // ── Proposals remembered on this device ──────────────────────────────────────
 
 export async function loadProposals(): Promise<SafeProposalRecord[]> {
-  return readStore<SafeProposalRecord[]>('safe-proposals.json', [])
+  return readStore<SafeProposalRecord[]>('safe-proposals', [])
 }
 
 /** Saves a proposal, or adds to the one saved: approvals seen, and the execution. */
@@ -278,7 +278,7 @@ export async function rememberProposal(input: {
   const chainId = chains[input.chain].id
   const safeTxHash = safeTxHashes(input.safe, chainId, input.tx).safeTxHash
   let saved: SafeProposalRecord | undefined
-  await updateStore<SafeProposalRecord[]>('safe-proposals.json', [], (list) => {
+  await updateStore<SafeProposalRecord[]>('safe-proposals', [], (list) => {
     const existing = list.find((p) => p.chain === input.chain && p.safeTxHash.toLowerCase() === safeTxHash.toLowerCase())
     if (existing) {
       saved = {
@@ -305,7 +305,7 @@ export async function rememberProposal(input: {
 
 /** Forgets a proposal on this device. Approvals already on-chain stay there. */
 export async function forgetProposal(id: string): Promise<void> {
-  await updateStore<SafeProposalRecord[]>('safe-proposals.json', [], (list) => list.filter((p) => p.id !== id))
+  await updateStore<SafeProposalRecord[]>('safe-proposals', [], (list) => list.filter((p) => p.id !== id))
 }
 
 export type ProposalListing = { record: SafeProposalRecord; proposal: Proposal | null; share: ShareLink | null; error: string | null }
@@ -477,7 +477,7 @@ export async function executeApproval(
       const result = await executeSend(send, { ...signerOptions, password: passwords[wallet.id], hint }, { wait, record: false, log: false })
       sent.push({ signer: getAddress(wallet.address), hash: result.hash, explorerUrl: result.explorerUrl })
       await rememberProposal({ chain, safe, tx, approvals: [result.hash] })
-      await logActivity({
+      await addLog({
         action: 'safe.approve',
         text: `Approved nonce ${tx.nonce} of the Safe ${safe} on-chain, as ${walletLabel(wallet)}: ${safeTxSummary(proposal.description)}`,
         wallets: [wallet],
@@ -521,7 +521,7 @@ export async function executeApproval(
     await rememberProposal({ chain, safe, tx, executedTx: result.hash })
     await recordSafeTransaction(network, safe, tx, hint, result.hash, send.transaction.maxFeePerGas ?? 0n)
   }
-  await logActivity({
+  await addLog({
     action: 'safe.execute',
     text: `Ran nonce ${tx.nonce} of the Safe ${safe}, paid by ${walletLabel(execution.executor)}: ${safeTxSummary(proposal.description)}${result.status === null ? ' (not waited for)' : ''}`,
     wallets: [execution.executor, ...execution.signers],

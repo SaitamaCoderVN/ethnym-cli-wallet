@@ -1,21 +1,23 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEther, parseGwei } from 'viem'
 import cli from '../src/cli'
-import { activityLogOn, clearActivityLog, loadActivityLog, logActivity, setActivitySource } from '../src/lib/activity-log'
+import { logsOn, clearLogs, loadLogs, addLog, setLogSource } from '../src/lib/logs'
 import { agentRequest, unwrap } from '../src/lib/agent/client'
 import { serveAgent } from '../src/lib/agent/server'
 import { addContact } from '../src/lib/contacts'
 import { broadcast, executeSend, prepareSend } from '../src/lib/send'
-import { addRpc, setActivityLog, setOfflineMode } from '../src/lib/settings-store'
+import { addRpc, setLogs, setOfflineMode } from '../src/lib/settings-store'
+import { database } from '../src/lib/store'
 import { deleteWallet, importSecretWallet, resolveWallet, revealSecret } from '../src/lib/wallets'
 import type { Wallet } from '../src/types/wallet'
 import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
 
 const home = useTempHome()
-const logFile = () => join(process.env.ETHNYM_HOME!, 'activity.jsonl')
+/** The log table's rows as stored. */
+const logRows = () => (database().query('SELECT entry FROM logs ORDER BY id').all() as { entry: string }[]).map((r) => r.entry)
 
 async function run(argv: string[]) {
   let stdout = ''
@@ -24,17 +26,17 @@ async function run(argv: string[]) {
   return { exit, data: JSON.parse(stdout) }
 }
 
-describe('the activity log', () => {
+describe('logs', () => {
   test('is off by default: nothing is written', async () => {
-    expect(await activityLogOn()).toBe(false)
+    expect(await logsOn()).toBe(false)
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
     await addContact({ name: 'Vitalik', address: VITALIK })
-    expect(existsSync(logFile())).toBe(false)
-    expect(await loadActivityLog()).toEqual([])
+    expect(logRows()).toEqual([])
+    expect(await loadLogs()).toEqual([])
   })
 
   test('once on, logs what is done, newest first, with no secrets', async () => {
-    await setActivityLog(true)
+    await setLogs(true)
     const added = await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
     const { wallet } = await resolveWallet()
     await revealSecret(wallet, 'pw')
@@ -43,33 +45,31 @@ describe('the activity log', () => {
     await addRpc({ url: 'https://eth-mainnet.g.alchemy.com/v2/SECRETAPIKEY', chain: 'ethereum' })
     await addContact({ name: 'Vitalik', address: VITALIK })
 
-    const entries = await loadActivityLog()
-    expect(entries.map((e) => e.action)).toEqual(['contact.add', 'settings.change', 'settings.change', 'wallet.reveal-secret', 'wallet.import', 'log.on'])
+    const entries = await loadLogs()
+    expect(entries.map((e) => e.action)).toEqual(['contact.add', 'settings.change', 'settings.change', 'wallet.reveal-secret', 'wallet.import', 'logs.on'])
     expect(entries[4]).toMatchObject({ text: `Imported the wallet Anvil from a secret phrase: ${added.address}`, wallets: [ANVIL[0]], via: 'cli' })
     expect(entries[3]!.text).toBe(`Revealed the secret phrase of Anvil: ${ANVIL[0]}`)
     expect(entries[1]!.text).toBe('Added an RPC for ethereum: eth-mainnet.g.alchemy.com')
     expect(entries[0]!.text).toBe(`Added Vitalik to the address book: ${VITALIK}`)
 
-    const raw = readFileSync(logFile(), 'utf8')
-    expect(raw).not.toContain('SECRETAPIKEY')
-    expect(raw).not.toContain('test test test')
-    expect(raw).not.toContain('"pw"')
-    // One JSON entry per line, readable only by the user.
-    expect(raw.trim().split('\n')).toHaveLength(6)
-    if (process.platform !== 'win32') expect((await Bun.file(logFile()).stat()).mode & 0o777).toBe(0o600)
+    const raw = logRows()
+    expect(raw).toHaveLength(6)
+    expect(raw.join('\n')).not.toContain('SECRETAPIKEY')
+    expect(raw.join('\n')).not.toContain('test test test')
+    expect(raw.join('\n')).not.toContain('"pw"')
 
-    expect(await loadActivityLog({ limit: 2 })).toHaveLength(2)
-    expect((await loadActivityLog({ wallet: ANVIL[0] })).map((e) => e.action)).toEqual(['wallet.reveal-secret', 'wallet.import'])
+    expect(await loadLogs({ limit: 2 })).toHaveLength(2)
+    expect((await loadLogs({ wallet: ANVIL[0] })).map((e) => e.action)).toEqual(['wallet.reveal-secret', 'wallet.import'])
   })
 
   test('logs sends with full addresses, and offline signatures as not sent', async () => {
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
-    await setActivityLog(true)
+    await setLogs(true)
     const chain = mockChain({ balances: { [ANVIL[0]]: parseEther('1') } })
     try {
       const { wallet } = await resolveWallet()
       const sent = await executeSend(await prepareSend({ wallet, chain: 'ethereum', rpcUrl: chain.url, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' }), { password: 'pw' })
-      expect((await loadActivityLog())[0]).toMatchObject({
+      expect((await loadLogs())[0]).toMatchObject({
         action: 'send',
         text: `Sent 0.1 ETH from Anvil to ${VITALIK}`,
         chain: 'ethereum',
@@ -84,7 +84,7 @@ describe('the activity log', () => {
       )
       await setOfflineMode(false)
       await broadcast(offline.signedTransaction, { rpcUrl: chain.url })
-      const [broadcasted, , signed] = await loadActivityLog()
+      const [broadcasted, , signed] = await loadLogs()
       expect(broadcasted).toMatchObject({ action: 'broadcast', txHash: offline.hash, text: `Broadcast a transaction signed elsewhere, from ${ANVIL[0]} to ${VITALIK}` })
       expect(signed).toMatchObject({ action: 'sign', txHash: offline.hash, text: `Signed, offline and not sent: 0.2 ETH from Anvil to ${VITALIK}` })
     } finally {
@@ -93,60 +93,63 @@ describe('the activity log', () => {
   })
 
   test('never mentions a hidden or Shamir wallet, or an address that is not saved here', async () => {
-    await setActivityLog(true)
+    await setLogs(true)
     const { wallet: saved } = await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' }).then(() => resolveWallet())
     const hidden = { ...saved, meta: { ...saved.meta, hasPassphrase: true } } as Wallet
     const shamir = { ...saved, meta: { ...saved.meta, type: 'shamir-shares' } } as unknown as Wallet
-    await logActivity({ action: 'send', text: 'from a hidden wallet', wallets: [hidden] })
-    await logActivity({ action: 'send', text: 'from a Shamir wallet', wallets: [saved, shamir] })
-    await logActivity({ action: 'agent.unlock', text: 'not saved here', wallets: [VITALIK] })
-    await logActivity({ action: 'agent.unlock', text: 'saved here', wallets: [ANVIL[0].toLowerCase()] })
-    expect((await loadActivityLog()).map((e) => e.text)).toEqual(['saved here', `Imported the wallet Anvil from a secret phrase: ${ANVIL[0]}`, 'Turned the activity log on'])
-    expect(readFileSync(logFile(), 'utf8')).not.toContain(VITALIK)
+    await addLog({ action: 'send', text: 'from a hidden wallet', wallets: [hidden] })
+    await addLog({ action: 'send', text: 'from a Shamir wallet', wallets: [saved, shamir] })
+    await addLog({ action: 'agent.unlock', text: 'not saved here', wallets: [VITALIK] })
+    await addLog({ action: 'agent.unlock', text: 'saved here', wallets: [ANVIL[0].toLowerCase()] })
+    expect((await loadLogs()).map((e) => e.text)).toEqual(['saved here', `Imported the wallet Anvil from a secret phrase: ${ANVIL[0]}`, 'Turned logs on'])
+    expect(logRows().join('\n')).not.toContain(VITALIK)
   })
 
   test('deleting a wallet is logged, after the wallet is gone', async () => {
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
-    await setActivityLog(true)
+    await setLogs(true)
     const { wallet } = await resolveWallet()
     await deleteWallet(wallet, 'pw')
-    expect((await loadActivityLog())[0]).toMatchObject({ action: 'wallet.delete', text: `Deleted the wallet Anvil from this device: ${ANVIL[0]}` })
+    expect((await loadLogs())[0]).toMatchObject({ action: 'wallet.delete', text: `Deleted the wallet Anvil from this device: ${ANVIL[0]}` })
   })
 
   test('says where actions came from', async () => {
-    await setActivityLog(true)
-    setActivitySource('mcp')
+    await setLogs(true)
+    setLogSource('mcp')
     try {
       await addContact({ name: 'Vitalik', address: VITALIK })
     } finally {
-      setActivitySource('cli')
+      setLogSource('cli')
     }
-    expect((await loadActivityLog())[0]).toMatchObject({ action: 'contact.add', via: 'mcp' })
+    expect((await loadLogs())[0]).toMatchObject({ action: 'contact.add', via: 'mcp' })
   })
 
   test('turning it off is its last entry; clearing leaves a note when on', async () => {
-    await setActivityLog(true)
-    await setActivityLog(true) // already on: nothing logged
-    await setActivityLog(false)
+    await setLogs(true)
+    await setLogs(true) // already on: nothing logged
+    await setLogs(false)
     await addContact({ name: 'Vitalik', address: VITALIK }) // off: not logged
-    expect((await loadActivityLog()).map((e) => e.action)).toEqual(['log.off', 'log.on'])
-    expect(await clearActivityLog()).toBe(2)
-    expect(existsSync(logFile())).toBe(false)
-    await setActivityLog(true)
-    await clearActivityLog()
-    expect((await loadActivityLog()).map((e) => e.text)).toEqual(['Cleared the activity log (1 entry)'])
+    expect((await loadLogs()).map((e) => e.action)).toEqual(['logs.off', 'logs.on'])
+    expect(await clearLogs()).toBe(2)
+    expect(logRows()).toEqual([])
+    await setLogs(true)
+    await clearLogs()
+    expect((await loadLogs()).map((e) => e.text)).toEqual(['Cleared the logs (1 entry)'])
   })
 
-  test('skips a line cut short instead of failing', async () => {
-    await setActivityLog(true)
-    writeFileSync(logFile(), `${readFileSync(logFile(), 'utf8')}{"time":"2026-12-05T00:00:00.000Z","acti\n`)
+  test('filters by wallet and limits, newest first', async () => {
+    await setLogs(true)
+    await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+    await importSecretWallet({ secret: ANVIL_KEY_1, name: 'Key', password: 'pw' })
     await addContact({ name: 'Vitalik', address: VITALIK })
-    expect((await loadActivityLog()).map((e) => e.action)).toEqual(['contact.add', 'log.on'])
+    expect((await loadLogs({ wallet: ANVIL[1].toLowerCase() })).map((e) => e.action)).toEqual(['wallet.import'])
+    expect((await loadLogs({ limit: 2 })).map((e) => e.action)).toEqual(['contact.add', 'wallet.import'])
+    expect((await loadLogs({ wallet: ANVIL[0], limit: 5 })).map((e) => e.text)).toEqual([`Imported the wallet Anvil from a secret phrase: ${ANVIL[0]}`])
   })
 
   test.skipIf(process.platform === 'win32')('the agent logs unlocking and locking saved wallets only', async () => {
     await importSecretWallet({ secret: ANVIL_KEY_1, name: 'Key', password: 'pw' })
-    await setActivityLog(true)
+    await setLogs(true)
     const dir = mkdtempSync('/tmp/ethnym-t-')
     const socketPath = join(dir, 'agent.sock')
     await serveAgent({ socketPath })
@@ -154,7 +157,7 @@ describe('the activity log', () => {
     try {
       unwrap(await ask({ type: 'add', address: ANVIL[1], label: 'Key', privateKey: ANVIL_KEY_1, lifetimeSeconds: 3600, confirm: true }))
       unwrap(await ask({ type: 'remove-all' }))
-      const [locked, unlocked] = await loadActivityLog()
+      const [locked, unlocked] = await loadLogs()
       expect(unlocked).toMatchObject({ action: 'agent.unlock', via: 'agent', text: `Unlocked Key for agents, for 1 hour, asking at the desktop before each signature: ${ANVIL[1]}` })
       expect(locked).toMatchObject({ action: 'agent.lock', via: 'agent', text: `Locked Key in the agent: ${ANVIL[1]}` })
     } finally {
@@ -163,17 +166,17 @@ describe('the activity log', () => {
   })
 })
 
-describe('ethnym log and ethnym settings log', () => {
+describe('ethnym logs and ethnym settings logs', () => {
   test('turns it on, lists it, and clears it', async () => {
-    expect((await run(['log'])).data).toEqual({ on: false, entries: [] })
-    expect((await run(['settings', 'log', 'on'])).data).toMatchObject({ activityLog: true, cleared: null })
+    expect((await run(['logs'])).data).toEqual({ on: false, entries: [] })
+    expect((await run(['settings', 'logs', 'on'])).data).toMatchObject({ logs: true, cleared: null })
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
-    const { data } = await run(['log', '--wallet', 'Anvil'])
+    const { data } = await run(['logs', '--wallet', 'Anvil'])
     expect(data).toMatchObject({ on: true, entries: [{ action: 'wallet.import', wallets: [ANVIL[0]], chain: null, txHash: null, explorerUrl: null, via: 'cli' }] })
-    expect((await run(['settings', 'show'])).data.activityLog).toBe(true)
-    expect((await run(['settings', 'log', 'clear'])).data).toMatchObject({ cleared: 2 })
-    expect((await run(['log'])).data.entries).toMatchObject([{ action: 'log.clear' }])
-    expect((await run(['settings', 'log', 'off'])).data.activityLog).toBe(false)
+    expect((await run(['settings', 'show'])).data.logs).toBe(true)
+    expect((await run(['settings', 'logs', 'clear'])).data).toMatchObject({ cleared: 2 })
+    expect((await run(['logs'])).data.entries).toMatchObject([{ action: 'logs.clear' }])
+    expect((await run(['settings', 'logs', 'off'])).data.logs).toBe(false)
   })
 })
 

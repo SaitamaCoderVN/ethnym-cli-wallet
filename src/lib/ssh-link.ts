@@ -3,11 +3,11 @@ import { fromBase64, toBase64 } from '@/lib/crypto'
 import { checkWalletAccess } from '@/lib/ethnym-wallet'
 import { isPasskeyWallet, isShamirWallet, walletLabel } from '@/lib/wallet-meta'
 import type { Wallet, WalletKeystore } from '@/types/wallet'
-import { logActivity } from './activity-log'
+import { addLog } from './logs'
 import { WalletError } from './errors'
 import { report, reportBeforeBlocking } from './progress'
 import { listSshIdentities, type SshIdentity, sshAgentSocket, sshSign } from './ssh-agent'
-import { readStore, writeStore } from './store'
+import { readStore, updateStore } from './store'
 import { withWalletErrors } from './wallets'
 
 // Unlocking a wallet with a key in the user's ssh-agent. Linking stores the
@@ -49,7 +49,7 @@ export function keystoreId(wallet: Wallet): string {
 }
 
 async function loadLinks(): Promise<SshLink[]> {
-  return readStore<SshLink[]>('ssh-links.json', [])
+  return readStore<SshLink[]>('ssh-links', [])
 }
 
 async function wrappingKey(signature: Uint8Array<ArrayBuffer>, salt: Uint8Array<ArrayBuffer>): Promise<CryptoKey> {
@@ -123,18 +123,21 @@ export async function linkSshKey(wallet: Wallet, password: string, key: SshIdent
     data: toBase64(new Uint8Array(data)),
     createdAt: new Date().toISOString(),
   }
-  await writeStore('ssh-links.json', [...(await loadLinks()).filter((l) => l.keystore !== id), link])
-  await logActivity({ action: 'ssh.link', text: `Linked ${link.label} to the ssh-agent key ${key.fingerprint}: ${wallet.address}`, wallets: [wallet] })
+  await updateStore<SshLink[]>('ssh-links', [], (links) => [...links.filter((l) => l.keystore !== id), link])
+  await addLog({ action: 'ssh.link', text: `Linked ${link.label} to the ssh-agent key ${key.fingerprint}: ${wallet.address}`, wallets: [wallet] })
   return summarizeLink(link)
 }
 
 export async function unlinkSshKey(wallet: Wallet): Promise<boolean> {
   const id = keystoreId(wallet)
-  const links = await loadLinks()
-  const rest = links.filter((l) => l.keystore !== id)
-  await writeStore('ssh-links.json', rest)
-  if (rest.length !== links.length) await logActivity({ action: 'ssh.unlink', text: `Unlinked ${walletLabel(wallet)} from its ssh-agent key: ${wallet.address}`, wallets: [wallet] })
-  return rest.length !== links.length
+  let removed = false
+  await updateStore<SshLink[]>('ssh-links', [], (links) => {
+    const rest = links.filter((l) => l.keystore !== id)
+    removed = rest.length !== links.length
+    return rest
+  })
+  if (removed) await addLog({ action: 'ssh.unlink', text: `Unlinked ${walletLabel(wallet)} from its ssh-agent key: ${wallet.address}`, wallets: [wallet] })
+  return removed
 }
 
 export async function listSshLinks(): Promise<SshLinkSummary[]> {

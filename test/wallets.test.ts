@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { encryptSecretPhrase } from '@/lib/ethnym-wallet'
 import { WalletError } from '../src/lib/errors'
 import { writeStore } from '../src/lib/store'
+import { insertWallets } from '../src/lib/wallet-table'
 import {
   addAccount,
   createPasswordWallet,
@@ -60,7 +61,7 @@ describe('saved wallets', () => {
     await createPasswordWallet({ kind: 'private-key', name: 'Key', password: PASSWORD })
     if (process.platform === 'win32') return
     expect(statSync(home.path()).mode & 0o777).toBe(0o700)
-    expect(statSync(join(home.path(), 'wallets.json')).mode & 0o777).toBe(0o600)
+    for (const file of ['ethnym.db', 'ethnym.db-wal', 'ethnym.db-shm']) expect(statSync(join(home.path(), file)).mode & 0o777).toBe(0o600)
   })
 
   test('refuses the same address twice', async () => {
@@ -80,7 +81,7 @@ describe('saved wallets', () => {
   test('says when there are no wallets or none is selected', async () => {
     expect(await code(resolveWallet())).toBe('NO_WALLETS')
     const created = await createPasswordWallet({ kind: '12-words', name: 'Main', password: PASSWORD })
-    await writeStore('state.json', { activeWallet: null })
+    await writeStore('state', { activeWallet: null })
     expect(await code(resolveWallet())).toBe('NO_WALLET_SELECTED')
     await selectWallet(created.address)
     expect((await resolveWallet()).wallet.id).toBe(created.id)
@@ -164,7 +165,7 @@ test('migrates legacy records without a password', async () => {
     ...encryptSecretPhrase(ANVIL_PHRASE, PASSWORD, 'Old'),
     meta: { type: 'password-keystore-seedphrase', umVersion: '0.0.1', note: 'old' },
   }
-  await writeStore('wallets.json', [legacy])
+  insertWallets([legacy as never])
   expect((await listWallets())[0]?.status).toBe('outdated')
   expect(await migrateWallets()).toEqual({ upgraded: 1, newer: 0 })
   const [upgraded] = await loadWallets()

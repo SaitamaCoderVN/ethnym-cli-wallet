@@ -9,12 +9,12 @@ import { agentRequest, unwrap } from '../src/lib/agent/client'
 import { approvalProblems, describeTransaction } from '../src/lib/agent/describe'
 import { serveAgent } from '../src/lib/agent/server'
 import { loadTransactions } from '../src/lib/transactions'
-import { loadActivityLog } from '../src/lib/activity-log'
+import { loadLogs } from '../src/lib/logs'
 import { safeAbi } from '../src/lib/safe/abi'
 import { parseRef } from '../src/lib/safe/proposals'
 import { APPROVE_HASH_SELECTOR, approvalCall, decodeApproval, packSignatures, plainSafeTx, safeTxHashes } from '../src/lib/safe/safe-tx'
 import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
-import { addRpc, setActivityLog, useRpc } from '../src/lib/settings-store'
+import { addRpc, setLogs, useRpc } from '../src/lib/settings-store'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
 import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
@@ -134,14 +134,14 @@ describe('signing from several devices, on-chain', () => {
   test('proposes from one device, and the second signer runs it from the link', async () => {
     const eth = chainWithSafe()
     await device(ANVIL_PHRASE, 'Alice', eth)
-    await setActivityLog(true)
+    await setLogs(true)
     await run(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
 
     const proposed = await run(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--yes'])
     expect(proposed.exit).toBe(0)
     const approval = eth.sent.at(-1)!
-    // Alice's activity log: the import, then her approval, logged once.
-    expect((await loadActivityLog()).slice(0, 2)).toMatchObject([
+    // Alice's logs: the import, then her approval, logged once.
+    expect((await loadLogs()).slice(0, 2)).toMatchObject([
       { action: 'safe.approve', text: `Approved nonce 0 of the Safe ${SAFE} on-chain, as Alice: Send 0.1 ETH to ${VITALIK}`, txHash: approval.hash, wallets: [ANVIL[0]] },
       { action: 'safe.import', text: `Added the existing Safe Team: ${SAFE}, on ethereum` },
     ])
@@ -163,7 +163,7 @@ describe('signing from several devices, on-chain', () => {
 
     // The second signer, on their own device, with only the explorer link and nothing saved.
     await device(ANVIL_KEY_1, 'Bob', eth)
-    await setActivityLog(true)
+    await setLogs(true)
     const read = await run(['safe', 'proposal', `https://etherscan.io/tx/${approval.hash}`])
     expect(read.data).toMatchObject({ chain: 'ethereum', safe: SAFE, status: 'waiting', proposedBy: ANVIL[0], approvedBy: [ANVIL[0]] })
     expect(read.data.description).toContain('Send 0.1 ETH')
@@ -175,8 +175,8 @@ describe('signing from several devices, on-chain', () => {
     expect(eth.safe(SAFE)!.nonce).toBe(1n)
     expect(eth.balanceOf(VITALIK) - before).toBe(parseEther('0.1'))
     expect((await loadTransactions()).at(-1)).toMatchObject({ txHash: ran.data.hash, from: SAFE, to: VITALIK, type: 'native', nativeValue: parseEther('0.1').toString() })
-    expect((await loadActivityLog()).map((e) => e.action)).toEqual(['safe.execute', 'log.on'])
-    expect((await loadActivityLog())[0]).toMatchObject({ text: `Ran nonce 0 of the Safe ${SAFE}, paid by Bob: Send 0.1 ETH to ${VITALIK}`, txHash: ran.data.hash })
+    expect((await loadLogs()).map((e) => e.action)).toEqual(['safe.execute', 'logs.on'])
+    expect((await loadLogs())[0]).toMatchObject({ text: `Ran nonce 0 of the Safe ${SAFE}, paid by Bob: Send 0.1 ETH to ${VITALIK}`, txHash: ran.data.hash })
 
     const again = await run(['safe', 'approve', approval.hash])
     expect(again.data).toMatchObject({ code: 'SAFE_NONCE_USED' })

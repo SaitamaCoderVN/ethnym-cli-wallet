@@ -2,7 +2,7 @@ import { rm } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { type Address, bytesToHex, getAddress, hexToBytes, parseTransaction } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
-import { logActivity } from '../activity-log'
+import { addLog } from '../logs'
 import { WalletError } from '../errors'
 import { agentRequest } from './client'
 import { type ConfirmAnswer, CONFIRM_TIMEOUT_SECONDS, confirmOnDesktop } from './confirm'
@@ -40,9 +40,9 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
   // One dialog at a time: a queue, so prompts never stack.
   let confirmQueue: Promise<unknown> = Promise.resolve()
 
-  /** Logs a key being locked: the activity log drops it when the wallet isn't saved here (a hidden wallet). */
+  /** Logs a key being locked: the logs drop it when the wallet isn't saved here (a hidden wallet). */
   const logLock = (held: HeldKey, why: string) =>
-    logActivity({ action: 'agent.lock', text: `${why} ${held.label} in the agent: ${held.address}`, wallets: [held.address], via: 'agent' })
+    addLog({ action: 'agent.lock', text: `${why} ${held.label} in the agent: ${held.address}`, wallets: [held.address], via: 'agent' })
 
   const forget = (address: string) => {
     const held = keys.get(address.toLowerCase())
@@ -80,7 +80,7 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
         }
         keys.set(address.toLowerCase(), held)
         clearTimeout(firstKeyTimer)
-        await logActivity({
+        await addLog({
           action: 'agent.unlock',
           text: `Unlocked ${held.label} for agents, ${request.lifetimeSeconds ? `for ${lifetimeText(request.lifetimeSeconds)}` : 'until locked'}${held.confirm ? ', asking at the desktop before each signature' : ''}: ${address}`,
           wallets: [address],

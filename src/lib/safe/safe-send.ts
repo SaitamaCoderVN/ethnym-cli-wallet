@@ -3,7 +3,7 @@ import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import type { SafeRecord } from '@/types/safe'
 import type { Wallet } from '@/types/wallet'
 import { recordTransaction } from '../transactions'
-import { logActivity } from '../activity-log'
+import { addLog } from '../logs'
 import { describeSafeTx } from '../agent/describe'
 import { type ChainName, chains } from '../chains'
 import { WalletError } from '../errors'
@@ -289,7 +289,7 @@ export async function executeSafeSend(
   const call = state.counterfactual ? deployAndExecuteCall(deployableSetup(safe), safeAddress, safeTx, packed) : execTransactionCall(safeAddress, safeTx, packed)
   const outer = await prepareCall({ wallet: prepared.executor, chain: prepared.chain, network, call, speed: prepared.speed })
   const result = await executeSend(outer, { ...signerOptions, password: passwords[prepared.executor.id] }, { wait, record: false, log: false, signer: accounts.get(prepared.executor.id) })
-  await logActivity({
+  await addLog({
     action: 'safe.send',
     text: `Sent ${amountText(asset, prepared.value, prepared.chain)} from the Safe ${safe.name} ${safeAddress} to ${targetText(prepared.recipient)}, paid by ${walletLabel(prepared.executor)}${state.counterfactual ? ', deploying the Safe too' : ''}${result.status === null ? ' (not waited for)' : ''}`,
     wallets: [prepared.executor, ...prepared.signers],

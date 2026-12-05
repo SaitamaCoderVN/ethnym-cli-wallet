@@ -10,7 +10,7 @@ export type PanelId =
   | 'address-book'
   | 'outgoing'
   | 'incoming'
-  | 'activity-log'
+  | 'logs'
   | 'keystore'
   | 'device-backup'
   | 'cloud-sync'
@@ -45,7 +45,7 @@ export const pages: [PageDef, ...PageDef[]] = [
     panels: [
       { id: 'outgoing', title: 'Outgoing' },
       { id: 'incoming', title: 'Incoming', about: 'Transfers received by this wallet. Coming soon, as in the web wallet.' },
-      { id: 'activity-log', title: 'Log' },
+      { id: 'logs', title: 'Logs' },
     ],
   },
   {

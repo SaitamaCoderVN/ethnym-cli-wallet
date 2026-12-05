@@ -1,16 +1,16 @@
 import { getAddress, isAddress, isAddressEqual } from 'viem'
 import type { SafeNetwork, SafeRecord, SafeSetup } from '@/types/safe'
-import { logActivity } from '../activity-log'
+import { addLog } from '../logs'
 import type { ChainName } from '../chains'
 import { WalletError } from '../errors'
 import { readStore, updateStore } from '../store'
 
-// The Safe accounts ethnym knows, in safes.json: ones created here (with the
+// The Safe accounts ethnym knows, in the "safes" document: ones created here (with the
 // setup that makes their address, so they can be deployed on any network) and
 // ones imported by address.
 
 export async function loadSafes(): Promise<SafeRecord[]> {
-  return readStore<SafeRecord[]>('safes.json', [])
+  return readStore<SafeRecord[]>('safes', [])
 }
 
 /** A Safe by name, address or id (any case). */
@@ -28,7 +28,7 @@ export async function addSafe(input: { name: string; address: string; setup: Saf
   const name = input.name.trim()
   if (!name) throw new WalletError('INVALID_INPUT', 'A Safe needs a name')
   const record: SafeRecord = { id: crypto.randomUUID(), name, address: getAddress(input.address), setup: input.setup, networks: input.networks, createdAt: Date.now() }
-  await updateStore<SafeRecord[]>('safes.json', [], (safes) => {
+  await updateStore<SafeRecord[]>('safes', [], (safes) => {
     const same = safes.find((s) => isAddressEqual(s.address as `0x${string}`, record.address as `0x${string}`))
     if (same) throw new WalletError('DUPLICATE', `${record.address} is already saved as ${same.name}`)
     if (safes.some((s) => s.name.toLowerCase() === name.toLowerCase())) throw new WalletError('DUPLICATE', `There's already a Safe named ${name}`)
@@ -40,7 +40,7 @@ export async function addSafe(input: { name: string; address: string; setup: Saf
 /** Records the Safe's status on a network. */
 export async function setSafeNetwork(id: string, chain: ChainName, network: SafeNetwork): Promise<SafeRecord> {
   let updated: SafeRecord | undefined
-  await updateStore<SafeRecord[]>('safes.json', [], (safes) =>
+  await updateStore<SafeRecord[]>('safes', [], (safes) =>
     safes.map((s) => {
       if (s.id !== id) return s
       updated = { ...s, networks: { ...s.networks, [chain]: network } }
@@ -54,7 +54,7 @@ export async function setSafeNetwork(id: string, chain: ChainName, network: Safe
 /** Forgets a Safe on this device. Nothing changes on-chain. */
 export async function removeSafe(query: string): Promise<SafeRecord> {
   const safe = await findSafe(query)
-  await updateStore<SafeRecord[]>('safes.json', [], (safes) => safes.filter((s) => s.id !== safe.id))
-  await logActivity({ action: 'safe.remove', text: `Forgot the Safe ${safe.name} on this device: ${safe.address} (nothing changed on-chain)` })
+  await updateStore<SafeRecord[]>('safes', [], (safes) => safes.filter((s) => s.id !== safe.id))
+  await addLog({ action: 'safe.remove', text: `Forgot the Safe ${safe.name} on this device: ${safe.address} (nothing changed on-chain)` })
   return safe
 }

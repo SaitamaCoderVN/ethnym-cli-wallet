@@ -51,7 +51,7 @@ Chains: `ethereum`, `arbitrum`, `base`, `sepolia`, `arbitrum-sepolia`, `base-sep
 |---|---|
 | Home | **Wallets** (select, create with dice/vanity/Shamir, import, accounts, hidden wallets, Shamir shares, receive QR, export, reveal, delete) · **Send** (ETH, tokens, NFTs, raw JSON, with a review from the transaction itself) · **Balances** (ETH, tokens, NFTs; look up any address) |
 | Address book | Contacts: search, add (ENS resolved), delete |
-| Activity | Outgoing, with explorer links · Incoming (coming soon, as on the web) · **Log**: the activity log (t turns it on or off, x clears it) |
+| Activity | Outgoing, with explorer links · Incoming (coming soon, as on the web) · **Logs**: what was done here (t turns them on or off, x clears them) |
 | Backup | Keystore tool · Local device backup and restore · Cloud sync (coming soon, as on the web) |
 | Settings | Network and offline mode · RPCs per chain · Unlocking (ethnym agent, SSH links, Touch ID) |
 | Safe | **Safe accounts** (create, add existing, details, deploy, forget) · **Send from a Safe** (ETH, tokens, NFTs: runs it, or proposes it to the other signers) · **Pending** (open a link from another signer, approve, run, reject, copy the link) |
@@ -85,7 +85,7 @@ ethnym shamir open shares/main-share-1.txt shares/main-share-3.txt
 
 A secret phrase has accounts on any derivation path. `--path` takes `standard` (`m/44'/60'/0'/0/{n}`: MetaMask, Rabby, Trezor; the default), `ledger-live` (`m/44'/60'/{n}'/0/0`), `ledger-legacy` (`m/44'/60'/0'/{n}`, MyEtherWallet and MyCrypto too), or a path of your own with `{n}` where the account number goes. Saved accounts are named after their path ("Main · Account 2", "Main · Ledger Live 3", or the path itself), the same in the web wallet. In the app, `a` in Wallets browses the accounts page by page with balances: space picks, enter saves, `p` switches path, `c` takes your own, `g` jumps to an account.
 
-Files live in `~/.ethnym` (or `$ETHNYM_HOME`), readable only by you. Secrets are never command-line arguments: they're typed at a masked prompt, or piped with `--stdin`. Without a terminal, a password comes from `ETHNYM_PASSWORD` or `--password-file`, and commands that would show a secret refuse to run. Passkey wallets are listed and their addresses work, but only the web wallet can unlock them.
+Everything is in one SQLite database, `~/.ethnym/ethnym.db` (or `$ETHNYM_HOME`), readable only by you: wallets (their keys encrypted with their passwords), contacts, settings, Safes, sent transactions and logs. Wallets are a row each, found by address or id from an index, so tens of thousands are fine. Every change is a transaction, so the app, the CLI and the agent can all write at once. Versions before the database kept JSON files there; the first run imports them and moves them to `~/.ethnym/pre-sqlite/`, kept (delete them once you're happy). To back up, use `ethnym backup export`, not a copy of the database: a copy taken while ethnym writes can be torn. Secrets are never command-line arguments: they're typed at a masked prompt, or piped with `--stdin`. Without a terminal, a password comes from `ETHNYM_PASSWORD` or `--password-file`, and commands that would show a secret refuse to run. Passkey wallets are listed and their addresses work, but only the web wallet can unlock them.
 
 ### Balances, sending and the address book
 
@@ -141,30 +141,36 @@ ethnym safe remove Team                          # forget it here; nothing chang
 - **Signing from several devices, on-chain.** With fewer signers here, `safe send` proposes the transaction: each signer here approves it on-chain right away with the Safe's own `approveHash`, paying for their own approval. Each approval also carries the whole Safe transaction, after `approveHash`'s argument (the Safe ignores the extra bytes), so the approval is the proposal: no Safe service, no server, nothing that can go down or refuse it. ethnym prints a link to send the other signers any way you like: `base:0x…`, or the same transaction on the explorer. Whoever opens it reads the transaction from the chain, checks it hashes to what was approved and was proposed by a signer, and sees who has approved (the Safe's own state). The signer whose approval completes the threshold runs it instead of approving, in one transaction. Approvals can't be withdrawn; to cancel, `safe reject` proposes an empty transaction at the same nonce, as Safe{Wallet} does. On a network where the Safe isn't deployed yet, proposing deploys it first, since approvals need it there. The Safe can't list pending proposals by itself, which is why the link is passed around: `safe pending` lists the ones made or opened on this device.
 - **The agent.** The ethnym agent signs Safe transactions and approvals after showing what they do, worked out from the bytes it signs. It refuses delegatecalls, gas refunds, and approvals that don't carry the transaction they approve.
 - **Warnings.** 1-out-of-n and n-out-of-n thresholds are flagged, as in Safe{Wallet}. `info` and every send note modules (they can move funds without the signers), guards and unknown fallback handlers.
-- **Saved here only.** Safes are kept in `~/.ethnym/safes.json`, and proposals in `safe-proposals.json`. Device backups don't include them yet, and the web wallet doesn't show them yet. Before you forget a Safe that isn't deployed everywhere, note its signers (in order), threshold and salt nonce: they recreate the same address.
+- **Saved here, and in backups.** Safes and their proposals are kept in the database, and device backups include them. The web wallet doesn't show them yet. Before you forget a Safe that isn't deployed everywhere, note its signers (in order), threshold and salt nonce: they recreate the same address.
 
-### Activity log
+### Logs
 
-Off by default. When on, ethnym keeps a log of what you do with it on this device, to look back on: wallets created, imported, deleted or revealed, sends and offline signatures, broadcasts, Safe approvals and runs, backups, contacts and tokens, settings, Touch ID and SSH links, and unlocking for agents.
+Off by default. When on, ethnym logs what you do with it on this device, to look back on: wallets created, imported, deleted or revealed, sends and offline signatures, broadcasts, Safe approvals and runs, backups, contacts and tokens, settings, Touch ID and SSH links, and unlocking for agents.
 
 ```sh
-ethnym settings log on                           # start logging (off, clear)
-ethnym log                                       # newest first; --wallet Main, --limit 20
+ethnym settings logs on                          # start logging (off, clear)
+ethnym logs                                      # newest first; --wallet Main, --limit 20
 ```
 
-- **On this device only.** It's `~/.ethnym/activity.jsonl`, one JSON entry per line, appended so the app, the CLI and the agent can all write at once. Device backups leave it out.
+- **On this device, and in backups.** They're the `logs` table in `~/.ethnym/ethnym.db`, one row per entry. Device backups include them; restoring adds the entries that aren't here yet.
 - **No secrets.** No passwords, keys or phrases, and RPCs by host only (their paths often carry an API key). Each entry says what happened in words, with full addresses, and where it came from: the CLI, MCP, the app, the menus or the agent.
 - **No hidden or Shamir wallets.** An entry that involves one is dropped, as is a broadcast or unlock for an address that isn't saved here, so nothing on the device shows those wallets exist.
-- **Gaps show.** Turning it on is its first entry and turning it off its last; clearing leaves a note.
-- **Sent transactions** are also kept apart, in the web wallet's format: `ethnym transactions` lists them from `~/.ethnym/transactions-history.json`, and device backups include them.
+- **Gaps show.** Turning logs on is their first entry and turning them off their last; clearing leaves a note.
+- **Sent transactions** are also kept apart, in the web wallet's format: `ethnym transactions` lists them, and device backups include them.
 
 ### Backups and receiving
 
 ```sh
 ethnym backup export --out ~/backups             # everything on this device, encrypted (web wallet format)
-ethnym backup restore ethnym-cli-backup-….json   # merges; reads web wallet backups too
+ethnym backup export --plain --out ~/backups     # the same as plain JSON; asks first
+ethnym backup restore ethnym-cli-backup-….json   # merges; encrypted or plain, and web wallet backups too
 ethnym address                                   # full address, with a QR code at a terminal
 ```
+
+- **What's in one.** Wallets, contacts, settings (custom RPCs), custom tokens and NFTs, sent transactions, Safes and their proposals, and logs. Touch ID and SSH links stay behind: they only work on this device; link again after restoring.
+- **Encrypted** (the default) is the web wallet's format: AES-GCM with a key from your backup password (PBKDF2, 600,000 rounds). Keep it anywhere, a cloud drive included.
+- **Plain** is the same contents as readable JSON, for looking through or for other tools. Wallet keys in it are still encrypted with their own passwords, but anyone with the file sees your addresses, contacts, transactions and Safes. It asks first; without a terminal it needs `--yes`.
+- **Restoring merges.** Nothing already here is changed: wallets and contacts are matched by address, transactions by hash, Safes by address (a restored Safe whose name is taken here gets "(restored)"). It's one transaction, so a restore that fails changes nothing.
 
 ### Unlocking
 
@@ -228,7 +234,7 @@ src/
   index.ts         entry: UI when run bare in a terminal, CLI otherwise
   cli.ts           the incur CLI; mounts the command groups in commands/
   commands/        incur commands (args, options, output schemas)
-  lib/             wallet logic shared by the CLI and the UI
+  lib/             wallet logic shared by the CLI and the UI; store.ts is the SQLite database
   lib/safe/        Safe accounts over RPC: deployments, setup and address prediction, Safe transactions, reading a Safe, on-chain approvals (proposals.ts)
   types/           wallet record types, shared with the web wallet
   menu/            menu mode (@clack/prompts): one question at a time

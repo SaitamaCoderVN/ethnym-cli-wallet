@@ -4,7 +4,7 @@ import { decryptSecret, importWallet, secretToString } from '@/lib/ethnym-wallet
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { accountPrivateKey } from '../lib/account-key'
 import { agentRequest, ensureAgent, unwrap } from '../lib/agent/client'
-import { backupFileName, createBackup, openBackup, restoreBackup } from '../lib/backup'
+import { type BackupCounts, backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../lib/backup'
 import { ANSWER_TEXT, previewConfirmDialog } from '../lib/agent/preview'
 import { chainNames, chains, defaultRpcUrl } from '../lib/chains'
 import { WalletError } from '../lib/errors'
@@ -18,7 +18,7 @@ import {
   loadSettings,
   removeRpc,
   resetRpc,
-  setActivityLog,
+  setLogs,
   setDefaultChain,
   setInteractiveMode,
   setOfflineMode,
@@ -34,35 +34,42 @@ import { ask, askFile, askSecret, choose, newPassword, p, run, showPrivately, wa
 
 export async function backupMenu() {
   const action = await choose('Backup', [
-    { value: 'export', label: 'Back up this device…', hint: "every wallet, contact and setting, in the web wallet's format" },
+    { value: 'export', label: 'Back up this device…', hint: 'every wallet, contact, setting, transaction and Safe, in one file' },
     { value: 'restore', label: 'Restore a backup…', hint: 'merges with what is here' },
     { value: 'encrypt', label: 'Keystore tool: phrase or key → keystore file' },
     { value: 'decrypt', label: 'Keystore tool: keystore file → phrase or key' },
   ])
   if (action === 'export') {
+    const kind = await choose('What kind of backup?', [
+      { value: 'encrypted' as const, label: 'Encrypted', hint: "with a backup password, in the web wallet's format" },
+      { value: 'plain' as const, label: 'Plain JSON', hint: 'readable by anyone with the file; wallet keys stay encrypted with their passwords' },
+    ])
+    if (kind === 'plain' && !(await yes('Anyone with a plain backup sees your addresses, contacts, transactions and Safes. Write it?', false))) return
     const out = (await ask('Folder or file', { initial: '.' })) || '.'
-    const password = await newPassword('the backup')
+    const password = kind === 'encrypted' ? await newPassword('the backup') : ''
     const isDir = await stat(out).then((s) => s.isDirectory(), () => false)
-    const file = resolve(isDir ? join(out, backupFileName()) : out)
+    const file = resolve(isDir ? join(out, backupFileName(new Date(), { plain: kind === 'plain' })) : out)
     const { counts } = await run(
-      'Gathering wallets, contacts, settings and sent transactions…',
+      'Gathering wallets, contacts, settings, transactions and Safes…',
       async () => {
-        const made = await createBackup(password)
+        const made = kind === 'plain' ? await createPlainBackup() : await createBackup(password)
         report(`Writing ${file}…`)
         await writeFile(file, `${JSON.stringify(made.backup, null, 2)}\n`, { mode: 0o600 })
         return made
       },
-      (made) => `Wrote ${file}: ${made.counts.wallets} wallets, ${made.counts.contacts} contacts, ${made.counts.transactions} sent transactions`,
+      (made) => `Wrote ${file}: ${backupSummary(made.counts)}`,
     )
     return void counts
   }
   if (action === 'restore') {
     const path = await askFile('Backup file (.json)')
     const json = JSON.parse(await readFile(path, 'utf8').catch(() => '"unreadable"'))
+    if (isPlainBackup(json)) {
+      await run('Reading the backup…', async () => restoreBackup(openPlainBackup(json)), restoredSummary)
+      return
+    }
     const password = await askSecret('Backup password')
-    await run('Decrypting the backup…', async () => restoreBackup(await openBackup(json, password)), (c) =>
-      `Restored ${c.wallets.added} wallets, ${c.contacts.added} contacts, ${c.transactions.added} sent transactions (${c.wallets.skipped} wallets were already here)`,
-    )
+    await run('Decrypting the backup…', async () => restoreBackup(await openBackup(json, password)), restoredSummary)
     return
   }
   if (action === 'encrypt') {
@@ -99,7 +106,7 @@ export async function settingsMenu(state: MenuState) {
     { value: 'chain', label: 'Default chain', hint: state.chain },
     { value: 'rpc', label: 'RPCs…', hint: activeRpcFor(settings, chains[state.chain].id)?.url ?? defaultRpcUrl(state.chain) },
     { value: 'offline', label: `Offline mode: ${settings.offlineMode ? 'on' : 'off'}`, hint: 'no network; sends are signed, not sent' },
-    { value: 'log', label: `Activity log: ${settings.activityLog ? 'on' : 'off'}`, hint: 'what you do here, to look back on (under Activity)' },
+    { value: 'logs', label: `Logs: ${settings.logs ? 'on' : 'off'}`, hint: 'what you do here, to look back on (under Activity)' },
     { value: 'unlock', label: 'Unlocking…', hint: process.platform === 'darwin' ? 'ethnym agent, SSH keys, Touch ID' : 'ethnym agent, SSH keys' },
     {
       value: 'confirm',
@@ -120,9 +127,9 @@ export async function settingsMenu(state: MenuState) {
     await setOfflineMode(!settings.offlineMode)
     return p.log.success(`Offline mode is ${settings.offlineMode ? 'off' : 'on'}`)
   }
-  if (action === 'log') {
-    await setActivityLog(!settings.activityLog)
-    return p.log.success(settings.activityLog ? 'The activity log is off. What it logged is kept until you clear it, under Activity.' : 'The activity log is on. See it under Activity.')
+  if (action === 'logs') {
+    await setLogs(!settings.logs)
+    return p.log.success(settings.logs ? 'Logs are off. What was logged is kept until you clear it, under Activity.' : 'Logs are on. See them under Activity.')
   }
   if (action === 'mode') {
     const ui = await choose<'app' | 'menu'>('Running `ethnym` with no arguments opens', [
@@ -268,4 +275,12 @@ async function unlockMenu(state: MenuState) {
     report('Handing the key to the ethnym agent…')
     unwrap(await agentRequest({ type: 'add', address: wallet.address as `0x${string}`, label: walletLabel(wallet), privateKey, lifetimeSeconds: lifetime, confirm }))
   }, () => `Unlocked ${walletLabel(wallet)} for agents`)
+}
+
+function backupSummary(c: BackupCounts): string {
+  return `${c.wallets} wallets, ${c.contacts} contacts, ${c.transactions} sent transactions, ${c.safes} Safes, ${c.logs} log entries`
+}
+
+function restoredSummary(c: Awaited<ReturnType<typeof restoreBackup>>): string {
+  return `Restored ${c.wallets.added} wallets, ${c.contacts.added} contacts, ${c.transactions.added} sent transactions, ${c.safes.added} Safes (${c.wallets.skipped} wallets were already here)`
 }

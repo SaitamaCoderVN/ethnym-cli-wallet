@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { Box, Text, useInput } from 'ink'
 import { useState } from 'react'
 import { decryptSecret, importWallet, secretToString } from '@/lib/ethnym-wallet'
-import { backupFileName, createBackup, openBackup, restoreBackup } from '../../lib/backup'
+import { type BackupCounts, backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../../lib/backup'
 import { normalizeSecret, withWalletErrors } from '../../lib/wallets'
 import { Form, type FormValues } from '../components/Form'
 import { usePanel, useAppState } from '../state'
@@ -95,10 +95,11 @@ export function KeystorePanel() {
 
 const ACTIONS = [
   { label: 'Export', value: 'export' },
+  { label: 'Export plain JSON', value: 'export-plain' },
   { label: 'Restore', value: 'restore' },
 ]
 
-/** Full-device backup in the web wallet's format: export, and restore (merging). */
+/** Full-device backup: export (encrypted in the web wallet's format, or plain JSON), and restore (merging). */
 export function DeviceBackupPanel() {
   const app = useAppState()
   const { active } = usePanel()
@@ -128,9 +129,23 @@ export function DeviceBackupPanel() {
       ? [
           { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
           { key: 'path', label: 'Backup file (.json)', kind: 'text' as const },
-          { key: 'password', label: 'Backup password', kind: 'secret' as const },
+          { key: 'password', label: 'Backup password (none for a plain backup)', kind: 'secret' as const, optional: true },
         ]
-      : [
+      : v.action === 'export-plain'
+        ? [
+            { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
+            { key: 'path', label: 'Folder or file', kind: 'text' as const, optional: true, placeholder: '.' },
+            {
+              key: 'ok',
+              label: 'Anyone with this file sees your addresses, contacts, transactions and Safes (wallet keys stay encrypted). Write it?',
+              kind: 'choice' as const,
+              options: [
+                { label: 'No', value: 'no' },
+                { label: 'Yes', value: 'yes' },
+              ],
+            },
+          ]
+        : [
           { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
           { key: 'path', label: 'Folder or file', kind: 'text' as const, optional: true, placeholder: '.' },
           { key: 'password', label: 'Backup password', kind: 'secret' as const },
@@ -148,20 +163,26 @@ export function DeviceBackupPanel() {
         } catch {
           throw new Error("Can't read that file as JSON")
         }
-        const counts = await track(setBusy, 'Decrypting the backup…', async () => restoreBackup(await openBackup(json, v.password ?? '')))
+        const counts = isPlainBackup(json)
+          ? await track(setBusy, 'Reading the backup…', async () => restoreBackup(openPlainBackup(json)))
+          : await track(setBusy, 'Decrypting the backup…', async () => restoreBackup(await openBackup(json, v.password ?? '')))
         app.refresh()
         return setResult(
-          `Restored ${counts.wallets.added} wallets, ${counts.contacts.added} contacts, ${counts.transactions.added} sent transactions (already here: ${counts.wallets.skipped} wallets)`,
+          `Restored ${counts.wallets.added} wallets, ${counts.contacts.added} contacts, ${counts.transactions.added} sent transactions, ${counts.safes.added} Safes (already here: ${counts.wallets.skipped} wallets)`,
         )
       }
-      if (v.password !== v.confirm) throw new Error("The passwords don't match")
+      const plain = v.action === 'export-plain'
+      if (plain && v.ok !== 'yes') throw new Error('Not written: choose Yes to write a plain backup')
+      if (!plain && v.password !== v.confirm) throw new Error("The passwords don't match")
       const out = (v.path ?? '').trim() || '.'
       const isDir = await stat(out).then((s) => s.isDirectory(), () => false)
-      const file = resolve(isDir ? join(out, backupFileName()) : out)
-      const { backup, counts } = await track(setBusy, 'Gathering wallets, contacts, settings and activity…', () => createBackup(v.password ?? ''))
+      const file = resolve(isDir ? join(out, backupFileName(new Date(), { plain })) : out)
+      const { backup, counts } = await track(setBusy, 'Gathering wallets, contacts, settings, transactions and Safes…', async (): Promise<{ backup: unknown; counts: BackupCounts }> =>
+        plain ? createPlainBackup() : createBackup(v.password ?? ''),
+      )
       setBusy(`Writing ${file}…`)
       await writeFile(file, `${JSON.stringify(backup, null, 2)}\n`, { mode: 0o600 })
-      setResult(`Wrote ${file}: ${counts.wallets} wallets, ${counts.contacts} contacts, ${counts.transactions} sent transactions`)
+      setResult(`Wrote ${file}${plain ? ' (plain JSON)' : ''}: ${counts.wallets} wallets, ${counts.contacts} contacts, ${counts.transactions} sent transactions, ${counts.safes} Safes`)
     } catch (e) {
       setError(errorText(e))
     } finally {
@@ -171,8 +192,8 @@ export function DeviceBackupPanel() {
 
   return (
     <Box flexDirection="column" gap={1}>
-      <Text dimColor>Everything on this device, encrypted with a backup password. The web wallet reads the same file.</Text>
-      <Form key={round} fields={fields} initial={{ action: 'export' }} onSubmit={submit} busy={busy} error={error} submitLabel="Go" />
+      <Text dimColor>Everything on this device in one file: encrypted with a backup password (the web wallet's format), or plain JSON.</Text>
+      <Form key={round} fields={fields} initial={{ action: 'export', ok: 'no' }} onSubmit={submit} busy={busy} error={error} submitLabel="Go" />
     </Box>
   )
 }

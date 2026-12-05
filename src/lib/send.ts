@@ -18,7 +18,7 @@ import { hasPassphrase, isShamirWallet, walletLabel } from '@/lib/wallet-meta'
 import type { ActivityRecord } from '@/types/activity'
 import type { Wallet } from '@/types/wallet'
 import { recordTransaction } from './transactions'
-import { logActivity } from './activity-log'
+import { addLog } from './logs'
 import { describeTransaction } from './agent/describe'
 import type { TokenListToken } from './assets'
 import { type ChainName, chainList, chains } from './chains'
@@ -282,9 +282,9 @@ export async function executeSend(
     signer: unlocked,
   }: {
     wait?: boolean
-    /** Add it to transactions-history.json (successful native, token and NFT sends). */
+    /** Add it to the transaction history (successful native, token and NFT sends). */
     record?: boolean
-    /** Add it to the activity log. False when the caller logs it in its own words (Safe actions). */
+    /** Add it to the logs. False when the caller logs it in its own words (Safe actions). */
     log?: boolean
     signer?: Awaited<ReturnType<typeof walletSigner>> | undefined
   } = {},
@@ -305,7 +305,7 @@ export async function executeSend(
   const base = { hash, signedTransaction, signedWith: signer.via, explorerUrl: explorerUrl(prepared.transaction.chainId, hash) }
   if (!prepared.network) {
     if (log) {
-      await logActivity({ action: 'sign', text: `Signed, offline and not sent: ${sendText(prepared)}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
+      await addLog({ action: 'sign', text: `Signed, offline and not sent: ${sendText(prepared)}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
     }
     return { ...base, broadcast: false, status: null, explorerUrl: null }
   }
@@ -317,7 +317,7 @@ export async function executeSend(
   }
   if (log) {
     const outcome = receipt?.status === 'reverted' ? ' (it reverted)' : receipt ? '' : ' (not waited for)'
-    await logActivity({ action: 'send', text: `Sent ${sendText(prepared)}${outcome}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
+    await addLog({ action: 'send', text: `Sent ${sendText(prepared)}${outcome}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
   }
   if (receipt?.status === 'reverted') {
     throw new WalletError('TX_REVERTED', `The transaction was mined but reverted: ${hash}`, { hint: base.explorerUrl ?? undefined })
@@ -337,7 +337,7 @@ export function targetText(target: Target): string {
   return `${target.address}${target.ensName ? ` (${target.ensName})` : ''}`
 }
 
-/** A send in words, for the activity log: "0.1 ETH from Main to 0x… (vitalik.eth)". */
+/** A send in words, for the logs: "0.1 ETH from Main to 0x… (vitalik.eth)". */
 function sendText(prepared: PreparedSend): string {
   const { asset, recipient, value, transaction } = prepared
   const from = `from ${walletLabel(prepared.wallet)}`
@@ -509,7 +509,7 @@ export async function broadcast(signedTransaction: Hex, { rpcUrl, wait = true }:
   const wallet = (await loadWallets()).find((w) => w.address.toLowerCase() === from.toLowerCase())
   // Logged only when it's from a wallet saved here: a hidden wallet's never is.
   const outcome = receipt?.status === 'reverted' ? ' (it reverted)' : receipt ? '' : ' (not waited for)'
-  await logActivity({
+  await addLog({
     action: 'broadcast',
     text: `Broadcast a transaction signed elsewhere, from ${from}${parsed.to ? ` to ${getAddress(parsed.to)}` : ''}${outcome}`,
     wallets: [from],
