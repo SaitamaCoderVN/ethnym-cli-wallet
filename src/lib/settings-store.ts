@@ -25,6 +25,8 @@ export type Settings = WalletSettings & {
   logs?: boolean
   /** Whether ethnym asks GitHub once a day for a newer release (update.ts). On unless turned off. */
   updateCheck?: boolean
+  /** The address of the saved wallet that pays the gas for delegated wallets' batches (gas-station.ts), if one is set. */
+  gasStation?: string
 }
 
 export type InteractiveMode = 'app' | 'menu'
@@ -124,6 +126,13 @@ export async function setLogs(on: boolean): Promise<Settings> {
 export async function setUpdateCheck(on: boolean): Promise<Settings> {
   const saved = updateSettings((s) => ({ ...s, updateCheck: on }))
   await addLog({ action: 'settings.change', text: `Turned the daily update check ${on ? 'on' : 'off'}` })
+  return saved
+}
+
+/** Sets the gas station wallet (gas-station.ts) by address, or none. `text` is the log entry. */
+export async function setGasStationAddress(address: string | null, text: string): Promise<Settings> {
+  const saved = updateSettings(({ gasStation: _, ...s }) => (address ? { ...s, gasStation: address } : s))
+  await addLog({ action: 'settings.change', text, ...(address ? { wallets: [address] } : {}) })
   return saved
 }
 

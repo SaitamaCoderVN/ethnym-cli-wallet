@@ -24,9 +24,10 @@ import type { TokenListToken } from './assets'
 import { type ChainName, chainList, chains } from './chains'
 import { contactAddress } from './contacts'
 import { WalletError } from './errors'
-import { connect, type Network, resolveTarget, rpc, type Target } from './network'
+import { connect, estimate, type Network, resolveTarget, rpc, SPEED_PERCENT, type Speed, type Target } from './network'
 import { hostOf, report } from './progress'
 import { decodeMessage, encodeMessage, messageSendGas } from './message'
+import { gasStationText, prepareSponsored, type Sponsorship, signSponsored } from './gas-station'
 import { loadSettings } from './settings-store'
 import { type SignerOptions, walletSigner } from './signer'
 import { findWalletByLabel, loadWallets } from './wallets'
@@ -39,9 +40,7 @@ import { findWalletByLabel, loadWallets } from './wallets'
 // the nonce and fees, and gets back a signed transaction for `ethnym
 // broadcast` on an online machine.
 
-export type Speed = 'slow' | 'normal' | 'fast'
-/** The web wallet's gas presets: 0.9×, 1× and 1.1× the network's fee. */
-const SPEED_PERCENT: Record<Speed, bigint> = { slow: 90n, normal: 100n, fast: 110n }
+export { estimate, SPEED_PERCENT, type Speed } from './network'
 
 export type Asset =
   | { kind: 'native' }
@@ -65,6 +64,11 @@ export type SendInput = {
   speed?: Speed
   /** Required in offline mode; ignored otherwise. */
   offline?: OfflineFees | undefined
+  /**
+   * The gas station sends it and pays the fee (gas-station.ts): the wallet,
+   * delegated to Calibur or Ambire, signs a batch instead of a transaction.
+   */
+  gasStation?: boolean | undefined
 }
 
 export type PreparedSend = {
@@ -81,6 +85,8 @@ export type PreparedSend = {
   network: Network | null
   /** The message it carries, as sent. */
   message?: string | undefined
+  /** When the gas station pays: the batch the wallet signs. `transaction` is then the gas station's. */
+  sponsorship?: Sponsorship | undefined
 }
 
 /** Wallet labels, then contact names, where an address goes. */
@@ -97,18 +103,6 @@ export function parseAmount(amount: string | undefined, decimals: number): bigin
     return parseUnits(text, decimals)
   } catch {
     throw new WalletError('INVALID_INPUT', `${text} has more than ${decimals} decimals`)
-  }
-}
-
-/** Gas estimates fail when the transaction would revert: say so, with the reason. */
-export async function estimate<T>(fn: () => Promise<T>): Promise<T> {
-  try {
-    return await fn()
-  } catch (error) {
-    if (error instanceof BaseError && /revert|execution/i.test(error.shortMessage + (error.details ?? ''))) {
-      throw new WalletError('TX_REVERTED', `This transaction would fail: ${error.shortMessage}`)
-    }
-    return rpc(() => Promise.reject(error))
   }
 }
 
@@ -134,7 +128,7 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     value = 1n
   }
   let call = sendCall(asset, from, recipient.address, value, message)
-  const done = (transaction: PreparedSend['transaction'], network: Network | null, notes: string[] = []): PreparedSend => ({
+  const done = (transaction: PreparedSend['transaction'], network: Network | null, notes: string[] = [], sponsorship?: Sponsorship): PreparedSend => ({
     wallet: input.wallet,
     chain: input.chain,
     recipient,
@@ -144,8 +138,12 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     description: [...describe(transaction, asset), ...notes],
     network,
     ...(text && message ? { message: text } : {}),
+    ...(sponsorship ? { sponsorship } : {}),
   })
 
+  if (offline && input.gasStation) {
+    throw new WalletError('OFFLINE', 'The gas station sends online only: it needs the batch nonce and its own', { hint: 'Turn offline mode off, or leave out --gas-station.' })
+  }
   if (offline) {
     if (!input.offline) {
       throw new WalletError('INVALID_INPUT', 'Offline mode needs the nonce, gas limit and fees', {
@@ -181,6 +179,30 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     report(`Checking this wallet owns #${asset.tokenId}…`)
     const owner = await estimate(() => client.readContract({ address: call.to, abi: erc721Abi, functionName: 'ownerOf', args: [asset.tokenId] }))
     if (getAddress(owner) !== from) throw new WalletError('NOT_OWNER', `Token #${asset.tokenId} is owned by ${getAddress(owner)}, not this wallet`)
+  }
+
+  if (input.gasStation) {
+    // The wallet pays only what it sends; the gas station pays the fee.
+    if (asset.kind === 'native') {
+      report('Reading your balance…')
+      const balance = await rpc(() => client.getBalance({ address: from }))
+      const symbol = chains[input.chain].nativeCurrency.symbol
+      if (max) {
+        if (balance === 0n) throw new WalletError('INSUFFICIENT_FUNDS', `No ${symbol} to send`)
+        value = balance
+        call = { ...call, value }
+      } else if (value > balance) {
+        throw new WalletError('INSUFFICIENT_FUNDS', `This sends ${formatUnits(value, 18)} ${symbol}, and the wallet has ${formatUnits(balance, 18)}`)
+      }
+    }
+    const { sponsorship, transaction } = await prepareSponsored({
+      network,
+      wallet: input.wallet,
+      chain: input.chain,
+      calls: [{ to: call.to, value: call.value, data: call.data ?? '0x' }],
+      speed: input.speed,
+    })
+    return done(transaction, network, [`Paid for by ${gasStationText(sponsorship.gasStation)}`], sponsorship)
   }
 
   report('Reading network fees, the nonce and your balance…')
@@ -325,32 +347,32 @@ export type SendResult = {
 export async function executeSend(
   prepared: PreparedSend,
   signerOptions: SignerOptions = {},
-  {
-    wait = true,
-    record = true,
-    log = true,
-    signer: unlocked,
-  }: {
+  opts: {
     wait?: boolean
     /** Add it to the transaction history (successful native, token and NFT sends). */
     record?: boolean
     /** Add it to the logs. False when the caller logs it in its own words (Safe actions). */
     log?: boolean
     signer?: Awaited<ReturnType<typeof walletSigner>> | undefined
+    /** The gas station's password, from the UI's own field, when it pays (`prepared.sponsorship`). */
+    gasStationPassword?: string | undefined
   } = {},
 ): Promise<SendResult> {
-  const { asset } = prepared
-  const signer =
-    unlocked ??
-    (await walletSigner(prepared.wallet, {
-      ...signerOptions,
-      hint: asset.kind === 'erc20' ? { symbol: asset.token.symbol, decimals: asset.token.decimals } : undefined,
-    }))
+  const { wait = true, record = true, log = true, signer: unlocked } = opts
+  const { asset, sponsorship } = prepared
+  const hint = asset.kind === 'erc20' ? { symbol: asset.token.symbol, decimals: asset.token.decimals } : undefined
+  const signer = unlocked ?? (await walletSigner(prepared.wallet, { ...signerOptions, hint }))
   if (signer.address.toLowerCase() !== prepared.wallet.address.toLowerCase()) {
     throw new WalletError('INVALID_SECRET', "The unlocked key isn't this wallet's")
   }
-  if (signer.via === 'password') report('Signing…')
-  const signedTransaction = await signer.signTransaction(prepared.transaction)
+  let signedTransaction: Hex
+  if (sponsorship && prepared.network) {
+    const stationSigner = await walletSigner(sponsorship.gasStation, { password: opts.gasStationPassword, hint })
+    signedTransaction = await signSponsored(prepared.network, prepared.transaction as Parameters<typeof signSponsored>[1], sponsorship, signer, stationSigner)
+  } else {
+    if (signer.via === 'password') report('Signing…')
+    signedTransaction = await signer.signTransaction(prepared.transaction)
+  }
   const hash = keccak256(signedTransaction)
   const base = { hash, signedTransaction, signedWith: signer.via, explorerUrl: explorerUrl(prepared.transaction.chainId, hash) }
   if (!prepared.network) {
@@ -367,7 +389,14 @@ export async function executeSend(
   }
   if (log) {
     const outcome = receipt?.status === 'reverted' ? ' (it reverted)' : receipt ? '' : ' (not waited for)'
-    await addLog({ action: 'send', text: `Sent ${sendText(prepared)}${outcome}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
+    const paid = sponsorship ? `, gas paid by ${gasStationText(sponsorship.gasStation)}` : ''
+    await addLog({
+      action: 'send',
+      text: `Sent ${sendText(prepared)}${paid}${outcome}`,
+      wallets: sponsorship ? [prepared.wallet, sponsorship.gasStation] : [prepared.wallet],
+      chain: prepared.chain,
+      txHash: hash,
+    })
   }
   if (receipt?.status === 'reverted') {
     throw new WalletError('TX_REVERTED', `The transaction was mined but reverted: ${hash}`, { hint: base.explorerUrl ?? undefined })
@@ -391,7 +420,8 @@ export function targetText(target: Target): string {
 function sendText(prepared: PreparedSend): string {
   const { asset, recipient, value, transaction } = prepared
   const from = `from ${walletLabel(prepared.wallet)}`
-  if (asset.kind === 'native' && !prepared.message && transaction.data && transaction.data !== '0x') {
+  // A gas station's transaction carries the batch: the send is in it, not a contract call of the wallet's.
+  if (asset.kind === 'native' && !prepared.message && !prepared.sponsorship && transaction.data && transaction.data !== '0x') {
     return `a transaction ${from} to the contract ${targetText(recipient)}${value > 0n ? `, with ${amountText(asset, value, prepared.chain)}` : ''}`
   }
   if (asset.kind === 'native' && value === 0n && prepared.message) return `a message ${from} to ${targetText(recipient)}`
@@ -432,12 +462,12 @@ export function explorerUrl(chainId: number, hash: string): string | null {
   return explorer ? `${explorer}/tx/${hash}` : null
 }
 
-async function broadcastRaw(network: Network, serializedTransaction: Hex): Promise<void> {
+export async function broadcastRaw(network: Network, serializedTransaction: Hex): Promise<void> {
   report(`Broadcasting to ${hostOf(network.rpcUrl)}…`)
   await rpc(() => network.client.sendRawTransaction({ serializedTransaction }))
 }
 
-async function waitForReceipt(network: Network, hash: Hex): Promise<TransactionReceipt> {
+export async function waitForReceipt(network: Network, hash: Hex): Promise<TransactionReceipt> {
   const started = Date.now()
   const tick = () => report(`Sent ${hash.slice(0, 10)}…, waiting for it to be mined (${Math.round((Date.now() - started) / 1000)}s)…`)
   tick()

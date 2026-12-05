@@ -12,6 +12,9 @@ export type FormValues = Record<string, string>
 
 const ignore = () => {}
 
+/** A field's value: a choice that appeared after the form opened has none yet, and shows its first option. */
+const valueOf = (field: Field, values: FormValues) => values[field.key] ?? (field.kind === 'choice' ? (field.options[0]?.value ?? '') : '')
+
 type Props = {
   /** May change with the values, e.g. a field that only appears for one choice. */
   fields: Field[] | ((values: FormValues) => Field[])
@@ -89,7 +92,7 @@ export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, bus
     }
     setMissing(undefined)
     // Only the fields shown count: a hidden field's old value isn't sent.
-    onSubmit(Object.fromEntries(list.map((f) => [f.key, vals[f.key] ?? ''])))
+    onSubmit(Object.fromEntries(list.map((f) => [f.key, valueOf(f, vals)])))
   }
 
   const next = () => (latest.current.index >= fields.length - 1 ? submit() : move(1))
@@ -105,7 +108,7 @@ export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, bus
       const field = fields[latest.current.index]
       if (field?.kind === 'choice' && (key.leftArrow || key.rightArrow)) {
         const { options } = field
-        const at = options.findIndex((o) => o.value === latest.current.values[field.key])
+        const at = options.findIndex((o) => o.value === valueOf(field, latest.current.values))
         const to = options[(at + (key.rightArrow ? 1 : -1) + options.length) % options.length]
         if (to) set(field.key, () => to.value)
       }
@@ -127,7 +130,7 @@ export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, bus
             <Box paddingLeft={2}>
               {field.kind === 'choice' ? (
                 <Text>
-                  {field.options.map((o) => (o.value === values[field.key] ? `[${o.label}]` : ` ${o.label} `)).join(' ')}
+                  {field.options.map((o) => (o.value === valueOf(field, values) ? `[${o.label}]` : ` ${o.label} `)).join(' ')}
                 </Text>
               ) : (
                 <TextInput

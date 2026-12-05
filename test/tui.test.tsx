@@ -169,6 +169,93 @@ describe('the interactive UI', () => {
     }
   })
 
+  test('delegation: the three contracts with their descriptions, then delegate, switch and remove', async () => {
+    await withAnvil()
+    process.env.ETHNYM_PASSWORD = 'pw'
+    const app = await renderApp()
+    try {
+      await app.press('7')
+      await app.waitFor('Now: No delegation: a plain account')
+      expect(app.frame()).toContain('Simple7702Account by the Ethereum Foundation')
+      expect(app.frame()).toContain('Calibur by Uniswap Labs')
+      expect(app.frame()).toContain('AmbireAccount7702 by Ambire')
+      expect(app.frame()).toContain('0x000000005c84F8Fd50b21CAC312528A64437030e')
+      // The selected one's details.
+      expect(app.frame()).toContain('no upgrades and no storage')
+      await app.press(DOWN)
+      await app.waitFor('A signed batch (ERC-7821) can name the one wallet')
+      await app.press(ENTER)
+      await app.waitFor('Review')
+      expect(app.frame()).toContain(`Delegation (EIP-7702): ${ANVIL[0]} runs the code of Calibur`)
+      expect(app.frame()).toContain('For Ethereum (chain 1) only, authorization nonce 1')
+      await app.press(ENTER)
+      await app.waitFor('Delegated to Calibur')
+      expect(app.chain.codeOf(ANVIL[0])).toBe('0xef0100000000005c84f8fd50b21cac312528a64437030e')
+      await app.press('x')
+      await app.waitFor('Delegates to Calibur by Uniswap Labs')
+      expect(app.frame()).toContain('(current)')
+      await app.press(DOWN, ENTER)
+      await app.waitFor('Replaces: Calibur by Uniswap Labs')
+      await app.press(ENTER)
+      await app.waitFor('Delegated to AmbireAccount7702')
+      await app.press('x')
+      await app.waitFor('Delegates to AmbireAccount7702')
+      await app.press('r')
+      await app.waitFor('Afterwards the account is a plain account again, with no code.')
+      await app.press(ENTER)
+      await app.waitFor('Removed the delegation')
+      expect(app.chain.codeOf(ANVIL[0])).toBe('0x')
+    } finally {
+      app.done()
+    }
+  })
+
+  test('gas station: set it in Settings, then it pays for a delegation and a send', async () => {
+    await withAnvil()
+    await importSecretWallet({ secret: ANVIL_KEY_1, name: 'Second', password: 'pw' })
+    process.env.ETHNYM_PASSWORD = 'pw'
+    const app = await renderApp(100, { balances: { [ANVIL[0]]: parseEther('0.5'), [ANVIL[1]]: parseEther('1') } })
+    try {
+      // Settings, its fifth panel.
+      await app.press('5', TAB, TAB, TAB, TAB)
+      await app.waitFor('Gas station: none')
+      await app.press(DOWN, ENTER)
+      await app.waitFor('Second is the gas station')
+      expect(app.frame()).toContain('Second (gas station)')
+
+      await app.press('7')
+      await app.waitFor('Network fee paid by: Anvil')
+      await app.press('g')
+      await app.waitFor('Network fee paid by: the gas station, Second')
+      await app.press(DOWN, ENTER)
+      await app.waitFor('Review')
+      expect(app.frame()).toContain(`Sent and paid for by the gas station, Second (${ANVIL[1]})`)
+      expect(app.frame()).toContain('authorization nonce 0')
+      await app.press(ENTER)
+      await app.waitFor('Delegated to Calibur')
+      expect(app.frame()).toContain('The gas station, Second, paid the fee.')
+      expect(app.chain.sent[0]).toMatchObject({ from: ANVIL[1], to: ANVIL[0] })
+
+      // Both passwords typed: neither signs without one now.
+      delete process.env.ETHNYM_PASSWORD
+      await app.press('x', '1', TAB)
+      await app.waitFor('From Anvil on ethereum')
+      // Send ETH, to, amount, no message, normal speed, then the gas station pays.
+      await app.press(ENTER, VITALIK, ENTER, '0.1', ENTER, ENTER, ENTER, RIGHT, ENTER)
+      await app.waitFor('Review')
+      expect(app.frame()).toContain(`Runs a batch signed by ${ANVIL[0]}, through its delegation to`)
+      expect(app.frame()).toContain(`Only ${ANVIL[1]} can send it, until`)
+      expect(app.frame()).toContain('Password for the gas station, Second')
+      await app.press('pw', ENTER, 'pw', ENTER)
+      await app.waitFor('Confirmed')
+      expect(app.frame()).toContain('The gas station, Second, paid the fee.')
+      expect(app.chain.balanceOf(ANVIL[0])).toBe(parseEther('0.4'))
+      expect(app.chain.sent[1]).toMatchObject({ from: ANVIL[1], to: ANVIL[0] })
+    } finally {
+      app.done()
+    }
+  })
+
   test('creates a Safe, then sends from it: the first send deploys it', async () => {
     await withAnvil()
     await importSecretWallet({ secret: ANVIL_KEY_1, name: 'Second', password: 'pw' })

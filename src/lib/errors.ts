@@ -42,6 +42,9 @@ export type WalletErrorCode =
   | 'SSH_AGENT_UNAVAILABLE'
   | 'SSH_KEY_NOT_FOUND'
   | 'SSH_KEY_UNSUPPORTED'
+  // Delegation (EIP-7702) and the gas station
+  | 'NO_GAS_STATION'
+  | 'DELEGATION_REQUIRED'
   // Touch ID (macOS)
   | 'TOUCHID_UNAVAILABLE'
   | 'TOUCHID_CANCELLED'

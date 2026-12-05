@@ -30,6 +30,8 @@ import { listSshIdentities } from '../lib/ssh-agent'
 import { touchIdStatus } from '../lib/touchid'
 import { hasTouchIdLink, linkTouchId, listTouchIdLinks, unlinkTouchId } from '../lib/touchid-link'
 import { applyUpdate, availableUpdate, checkForUpdate, NPM_UPDATE } from '../lib/update'
+import { gasStationAddress, loadGasStation, setGasStation } from '../lib/gas-station'
+import { loadWallets } from '../lib/wallets'
 import { normalizeSecret, withWalletErrors } from '../lib/wallets'
 import { VERSION } from '../version'
 import type { MenuState } from '.'
@@ -119,11 +121,13 @@ export async function settingsMenu(state: MenuState) {
           ? 'Touch ID'
           : `enter = ${(settings.confirm?.defaultButton ?? 'deny') === 'sign' ? 'Sign' : 'Deny'}, ${settings.confirm?.style ?? 'dialog'} style`,
     },
+    { value: 'gas-station', label: 'Gas station…', hint: await gasStationHint() },
     { value: 'mode', label: 'What `ethnym` opens', hint: settings.ui === 'menu' ? 'these menus' : 'the full-screen app' },
     { value: 'update', label: 'Update ethnym…', hint: availableUpdate() ? `${availableUpdate()} is out (this is ${VERSION})` : `this is ${VERSION}` },
     { value: 'update-check', label: `Daily update check: ${settings.updateCheck === false ? 'off' : 'on'}`, hint: 'asks GitHub once a day, in the background' },
   ])
   if (action === 'update') return updateMenu()
+  if (action === 'gas-station') return gasStationMenu()
   if (action === 'update-check') {
     await setUpdateCheck(settings.updateCheck === false)
     return p.log.success(`The daily update check is ${settings.updateCheck === false ? 'on' : 'off'}`)
@@ -174,6 +178,28 @@ export async function settingsMenu(state: MenuState) {
   }
   if (action === 'rpc') return rpcMenu(state)
   return unlockMenu(state)
+}
+
+async function gasStationHint(): Promise<string> {
+  const station = await loadGasStation()
+  if (station) return `${walletLabel(station)} pays for delegated wallets`
+  return (await gasStationAddress()) ? 'a wallet no longer saved here' : 'none: each wallet pays its own fees'
+}
+
+/** The wallet that pays the gas for the others (gas-station.ts). */
+async function gasStationMenu() {
+  const [current, address] = await Promise.all([loadGasStation(), gasStationAddress()])
+  p.log.message(
+    'The gas station pays the network fee for your other wallets. A wallet delegated to Calibur or Ambire (Delegation…) signs, and the gas station sends it and pays. You choose it each time you send.',
+  )
+  const wallets = (await loadWallets()).filter((w) => !isPasskeyWallet(w))
+  const pick = await choose<string>('Gas station', [
+    ...wallets.map((w) => ({ value: w.id, label: `${walletLabel(w)}${current?.id === w.id ? ' (gas station)' : ''}`, hint: w.address })),
+    ...(address ? [{ value: '', label: 'No gas station' }] : []),
+  ])
+  const wallet = wallets.find((w) => w.id === pick) ?? null
+  await setGasStation(wallet)
+  return p.log.success(wallet ? `${walletLabel(wallet)} is the gas station: ${wallet.address}` : 'No gas station')
 }
 
 async function rpcMenu(state: MenuState) {

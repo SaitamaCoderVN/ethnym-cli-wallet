@@ -1,13 +1,15 @@
 import { rm } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
-import { type Address, bytesToHex, getAddress, hexToBytes, parseTransaction } from 'viem'
+import { type Address, bytesToHex, getAddress, hexToBytes, parseTransaction, serializeSignature } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { addLog } from '../logs'
 import { WalletError } from '../errors'
 import { agentRequest } from './client'
 import { type ConfirmAnswer, CONFIRM_TIMEOUT_SECONDS, confirmOnDesktop } from './confirm'
 import { safeTxFromJson, safeTxTypedData } from '../safe/safe-tx'
-import { approvalProblems, describeSafeTx, describeTransaction } from './describe'
+import { batchFromJson, batchProblems, signBatchWith } from '../batch'
+import { authorizationProblems, delegationProblems, signAuthorizationWith, signDelegationWith, unsignedDelegation } from '../delegates'
+import { approvalProblems, describeAuthorization, describeBatchToSign, describeSafeTx, describeTransaction } from './describe'
 import { type AgentKey, type AgentRequest, type AgentResponse, agentSocketPath, secureSocketDir } from './protocol'
 
 type HeldKey = AgentKey & { key: Uint8Array; timer?: ReturnType<typeof setTimeout> }
@@ -126,6 +128,59 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
           if (refused) return refused
         }
         const signed = await privateKeyToAccount(bytesToHex(held.key)).signTypedData(safeTxTypedData(safe, request.chainId, tx))
+        return { ok: true, signed }
+      }
+      case 'sign-delegation': {
+        const held = keys.get(request.address.toLowerCase())
+        if (!held) return { ok: false, code: 'PASSWORD_REQUIRED', message: `${request.address} isn't unlocked in the agent` }
+        const transaction = parseTransaction(request.transaction)
+        const contract = getAddress(request.contract)
+        const problems = delegationProblems(held.address, transaction, contract)
+        if (problems.length || transaction.type !== 'eip1559' || !transaction.chainId || transaction.nonce === undefined) {
+          return { ok: false, code: 'UNSAFE_TRANSACTION', message: `The agent won't sign this delegation: ${problems.join('; ')}` }
+        }
+        if (held.confirm) {
+          const lines = [`Account: ${held.label}`, `       ${held.address}`, ...describeTransaction(unsignedDelegation({ ...transaction, chainId: transaction.chainId, nonce: transaction.nonce }, contract))]
+          const refused = await askAtDesktop(held, "ethnym: change this account's delegation?", lines)
+          if (refused) return refused
+        }
+        const signed = await signDelegationWith(privateKeyToAccount(bytesToHex(held.key)), transaction, contract)
+        return { ok: true, signed }
+      }
+      case 'sign-authorization': {
+        const held = keys.get(request.address.toLowerCase())
+        if (!held) return { ok: false, code: 'PASSWORD_REQUIRED', message: `${request.address} isn't unlocked in the agent` }
+        const contract = getAddress(request.contract)
+        const problems = authorizationProblems(contract, request.chainId)
+        if (problems.length) return { ok: false, code: 'UNSAFE_TRANSACTION', message: `The agent won't sign this authorization: ${problems.join('; ')}` }
+        if (held.confirm) {
+          const lines = [
+            `Account: ${held.label}`,
+            `       ${held.address}`,
+            ...describeAuthorization(request.chainId, { address: contract, chainId: request.chainId, nonce: request.nonce }, held.address),
+            'Another wallet sends it, and pays the fee.',
+          ]
+          const refused = await askAtDesktop(held, "ethnym: change this account's delegation?", lines)
+          if (refused) return refused
+        }
+        const signed = await signAuthorizationWith(privateKeyToAccount(bytesToHex(held.key)), { contract, chainId: request.chainId, nonce: request.nonce })
+        return { ok: true, signed: serializeSignature(signed) }
+      }
+      case 'sign-batch': {
+        const held = keys.get(request.address.toLowerCase())
+        if (!held) return { ok: false, code: 'PASSWORD_REQUIRED', message: `${request.address} isn't unlocked in the agent` }
+        const batch = batchFromJson(request.batch)
+        // Safe approvals inside a batch get the same check as on their own.
+        const problems = [
+          ...batchProblems(held.address, batch),
+          ...batch.calls.flatMap((c) => approvalProblems({ type: 'eip1559', chainId: batch.chainId, to: c.to, value: c.value, data: c.data })),
+        ]
+        if (problems.length) return { ok: false, code: 'UNSAFE_TRANSACTION', message: `The agent won't sign this batch: ${problems.join('; ')}` }
+        if (held.confirm) {
+          const refused = await askAtDesktop(held, 'ethnym: sign this batch?', [`Account: ${held.label}`, `       ${held.address}`, ...describeBatchToSign(batch, request.hint)])
+          if (refused) return refused
+        }
+        const signed = await signBatchWith(privateKeyToAccount(bytesToHex(held.key)), batch)
         return { ok: true, signed }
       }
     }

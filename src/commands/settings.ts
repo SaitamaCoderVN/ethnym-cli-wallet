@@ -1,5 +1,6 @@
 import { Cli, z } from 'incur'
 import { isAddress } from 'viem'
+import { WalletError } from '../lib/errors'
 import { LOG_ACTIONS, clearLogs, loadLogs } from '../lib/logs'
 import { ANSWER_TEXT, previewConfirmDialog } from '../lib/agent/preview'
 import { chainList, chainNames, chains, defaultRpcUrl } from '../lib/chains'
@@ -21,6 +22,8 @@ import {
   setOfflineMode,
   useRpc,
 } from '../lib/settings-store'
+import { gasStationAddress, loadGasStation, setGasStation } from '../lib/gas-station'
+import { walletLabel } from '@/lib/wallet-meta'
 import { resolveWallet } from '../lib/wallets'
 import { chainFrom, chainOption } from './shared'
 
@@ -33,6 +36,10 @@ const settingsOutput = z.object({
   ui: z.enum(['app', 'menu']).describe('What \`ethnym\` opens'),
   logs: z.boolean().describe('Whether logs are kept (`ethnym logs`)'),
   updateCheck: z.boolean().describe('Whether ethnym asks GitHub once a day for a newer release'),
+  gasStation: z
+    .object({ address: z.string(), label: z.string().nullable().describe("null when that wallet isn't saved here any more") })
+    .nullable()
+    .describe('The wallet that pays the gas for delegated wallets (`--gas-station`), or null'),
   rpcs: z
     .array(z.object({ chain: z.enum(chainNames), url: z.string(), custom: z.boolean() }))
     .describe('The RPC each chain uses'),
@@ -46,6 +53,7 @@ async function showSettings() {
     ui: settings.ui ?? 'app',
     logs: settings.logs === true,
     updateCheck: settings.updateCheck !== false,
+    gasStation: await gasStationSummary(),
     rpcs: chainNames.map((chain) => {
       const active = activeRpcFor(settings, chains[chain].id)
       return { chain, url: active?.url ?? defaultRpcUrl(chain), custom: active !== null }
@@ -53,8 +61,15 @@ async function showSettings() {
   }
 }
 
+async function gasStationSummary() {
+  const address = await gasStationAddress()
+  if (!address) return null
+  const wallet = await loadGasStation()
+  return { address, label: wallet ? walletLabel(wallet) : null }
+}
+
 export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
-  const settings = Cli.create('settings', { description: 'Default chain, offline mode, logs, and which RPC each chain uses' })
+  const settings = Cli.create('settings', { description: 'Default chain, offline mode, logs, the gas station, and which RPC each chain uses' })
 
   settings.command('show', { description: 'Show the settings', mcp: readOnly, output: settingsOutput, run: showSettings })
 
@@ -65,6 +80,21 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
     run: async ({ args }) => {
       await setDefaultChain(args.chain)
       return showSettings()
+    },
+  })
+
+  settings.command('gas-station', {
+    description:
+      'The wallet that pays the gas for the others: a wallet delegated to Calibur or Ambire (`ethnym delegation set`) signs, and the gas station sends it and pays, with --gas-station on send, message and delegation. No wallet shows the current one; --off turns it off',
+    args: z.object({ wallet: z.string().optional().describe('Wallet: label, address or id') }),
+    options: z.object({ off: z.boolean().optional().describe('No gas station') }),
+    output: z.object({ gasStation: settingsOutput.shape.gasStation }),
+    examples: [{ args: { wallet: 'Gas' }, description: 'Make the wallet named Gas the gas station' }],
+    run: async ({ args, options }) => {
+      if (options.off && args.wallet) throw new WalletError('INVALID_INPUT', 'Pass a wallet or --off, not both')
+      if (options.off) await setGasStation(null)
+      else if (args.wallet) await setGasStation((await resolveWallet(args.wallet)).wallet)
+      return { gasStation: await gasStationSummary() }
     },
   })
 

@@ -3,6 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Address, Hex } from 'viem'
 import type { WalletErrorCode } from '../errors'
+import type { BatchJson } from '../batch'
 import type { SafeTxJson } from '../safe/safe-tx'
 import { WalletError } from '../errors'
 import { ethnymHome } from '../store'
@@ -45,6 +46,44 @@ export type AgentRequest =
       chainId: number
       safe: Address
       tx: SafeTxJson
+      hint?: { symbol?: string | undefined; decimals?: number | undefined }
+    }
+  | {
+      /**
+       * A change to the account's delegation (EIP-7702). The agent gets the
+       * account's transaction to itself and the contract, never a bare
+       * authorization: it signs one only for that transaction's chain and
+       * next nonce, only to one of ethnym's contracts (or the zero address,
+       * to remove it), and returns the signed transaction carrying it.
+       */
+      type: 'sign-delegation'
+      address: Address
+      /** The unsigned serialized EIP-1559 transaction: to the account itself, no value, no data. */
+      transaction: Hex
+      contract: Address
+    }
+  | {
+      /**
+       * An authorization on its own, for another wallet's transaction to carry
+       * (the gas station's): only to one of ethnym's contracts or the zero
+       * address, and only for one chain. Returns the signature (r, s, v).
+       */
+      type: 'sign-authorization'
+      address: Address
+      contract: Address
+      chainId: number
+      nonce: number
+    }
+  | {
+      /**
+       * A batch of calls for the account's delegation to run, sent by the gas
+       * station. The agent gets the whole batch, never a hash: it works out
+       * the typed data and describes the calls itself, and refuses other
+       * contracts and Calibur batches that anyone could send or that never expire.
+       */
+      type: 'sign-batch'
+      address: Address
+      batch: BatchJson
       hint?: { symbol?: string | undefined; decimals?: number | undefined }
     }
 

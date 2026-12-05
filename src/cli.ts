@@ -2,6 +2,7 @@ import { Cli } from 'incur'
 import { registerAssetCommands } from './commands/assets'
 import { backup } from './commands/backup'
 import { keystore, shamir } from './commands/backup-tools'
+import { delegation } from './commands/delegation'
 import { registerSendCommands } from './commands/send'
 import { registerSettingsCommands } from './commands/settings'
 import { safe } from './commands/safe'
@@ -56,7 +57,7 @@ for (const [name, description] of [
   })
 }
 
-cli.command(wallet).command(keystore).command(shamir).command(backup).command(safe)
+cli.command(wallet).command(keystore).command(shamir).command(backup).command(safe).command(delegation)
 registerAssetCommands(cli)
 registerSendCommands(cli)
 registerSettingsCommands(cli)

@@ -20,9 +20,9 @@ import {
   type Speed,
 } from '../lib/send'
 import { loadSettings, setLogs } from '../lib/settings-store'
-import { signsWithoutPassword } from '../lib/signer'
+import { loadGasStation } from '../lib/gas-station'
 import type { MenuState } from '.'
-import { ask, askSecret, choose, p, run, showQr, touchIdFailed, yes } from './kit'
+import { ask, choose, p, run, showQr, signWithPasswords, yes } from './kit'
 import { PUBLIC_MESSAGE, quoted } from '../lib/message'
 
 function needWallet(state: MenuState) {
@@ -157,7 +157,15 @@ export async function sendMenu(state: MenuState) {
           maxPriorityFeePerGas: parseGwei(await ask('Priority fee, gwei (offline)')),
         }
       : undefined
-    const common = { wallet, chain: state.chain, to, speed, offline }
+    const station = state.offline ? null : await loadGasStation()
+    const gasStation =
+      station !== null &&
+      station.address.toLowerCase() !== wallet.address.toLowerCase() &&
+      (await choose('Who pays the network fee?', [
+        { value: false, label: walletLabel(wallet) },
+        { value: true, label: `The gas station, ${walletLabel(station)}`, hint: 'the wallet must delegate to Calibur or Ambire (Delegation…)' },
+      ]))
+    const common = { wallet, chain: state.chain, to, speed, offline, gasStation }
     prepared = await run(
       `Checking the send to ${to}…`,
       () => (onlyMessage ? prepareMessage({ ...common, message: message ?? '' }) : prepareSend({ ...common, asset, amount, message })),
@@ -177,17 +185,9 @@ export async function sendMenu(state: MenuState) {
     'Review',
   )
   if (!(await yes(prepared.network ? 'Sign and send it?' : 'Sign it (offline, not sent)?', false))) return
-  const send = (password: string | undefined) =>
-    run('Signing…', () => executeSend(prepared, { password }), (r) => (r.broadcast ? (r.status === 'success' ? 'Confirmed' : 'Sent') : 'Signed, not sent'))
-  const askPassword = () => askSecret(`Password for ${walletLabel(wallet)}`)
-  let result: Awaited<ReturnType<typeof send>>
-  try {
-    result = await send((await signsWithoutPassword(wallet)) ? undefined : await askPassword())
-  } catch (error) {
-    // Touch ID was cancelled or couldn't ask: the password works too.
-    if (!touchIdFailed(error)) throw error
-    result = await send(await askPassword())
-  }
+  const result = await signWithPasswords(wallet, prepared.sponsorship?.gasStation ?? null, (password, gasStationPassword) =>
+    run('Signing…', () => executeSend(prepared, { password }, { gasStationPassword }), (r) => (r.broadcast ? (r.status === 'success' ? 'Confirmed' : 'Sent') : 'Signed, not sent')),
+  )
   if (result.broadcast) p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
   else p.note(`ethnym broadcast ${result.signedTransaction}`, 'Broadcast it from an online machine')
 }

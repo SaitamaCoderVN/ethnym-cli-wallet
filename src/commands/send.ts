@@ -35,6 +35,10 @@ const sendOptions = {
   yes: z.boolean().optional().describe("Don't ask before sending. Required without a terminal"),
   wait: z.boolean().default(true).describe('Wait until it is mined (--no-wait to return right after sending)'),
   passwordFile: passwordFileOption,
+  gasStation: z
+    .boolean()
+    .optional()
+    .describe('The gas station sends it and pays the fee (`ethnym settings gas-station`). The wallet must delegate to Calibur or Ambire on the chain, and needs no ETH for gas'),
   nonce: z.number().optional().describe('Offline mode: the account nonce'),
   gas: z.string().optional().describe('Offline mode: gas limit'),
   maxFee: z.string().optional().describe('Offline mode: max fee per gas, in gwei'),
@@ -55,6 +59,7 @@ const sendOutput = z.object({
   amount: z.string().describe('Decimal amount sent, or the token id for an NFT'),
   symbol: z.string(),
   message: z.string().nullable().describe('The message sent with it, or null'),
+  gasStation: z.string().nullable().describe('The gas station that sent it and paid the fee, or null'),
 })
 
 const sendOptionsSchema = z.object(sendOptions)
@@ -94,7 +99,7 @@ async function confirmSend(prepared: PreparedSend, yes: boolean | undefined): Pr
 async function send(asset: Asset | 'message', to: string, amount: string | undefined, options: SendOptions & { message?: string | undefined }) {
   const { wallet } = await resolveWallet(options.wallet)
   const chain = await chainFrom(options.chain)
-  const common = { wallet, chain, rpcUrl: options.rpc, to, speed: options.speed, offline: offlineFees(options) }
+  const common = { wallet, chain, rpcUrl: options.rpc, to, speed: options.speed, offline: offlineFees(options), gasStation: options.gasStation }
   const prepared =
     asset === 'message' ? await prepareMessage({ ...common, message: options.message ?? '' }) : await prepareSend({ ...common, asset, amount, message: options.message })
   await confirmSend(prepared, options.yes)
@@ -114,6 +119,7 @@ async function send(asset: Asset | 'message', to: string, amount: string | undef
     chain,
     ...shown,
     message: prepared.message ?? null,
+    gasStation: prepared.sponsorship?.gasStation.address ?? null,
   }
 }
 
@@ -185,7 +191,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
       passwordFile: passwordFileOption,
     }),
     alias: { yes: 'y' },
-    output: sendOutput.omit({ amount: true, symbol: true, message: true }),
+    output: sendOutput.omit({ amount: true, symbol: true, message: true, gasStation: true }),
     run: async ({ args, options }) => {
       const json = args.file
         ? await readFile(args.file, 'utf8').catch(() => {

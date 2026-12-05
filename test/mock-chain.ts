@@ -1,7 +1,9 @@
 import { Secp256k1, Signature } from 'ox'
 import {
   type Address,
+  decodeAbiParameters,
   decodeFunctionData,
+  encodeAbiParameters,
   encodeFunctionResult,
   erc20Abi,
   erc721Abi,
@@ -12,6 +14,7 @@ import {
   keccak256,
   multicall3Abi,
   parseAbi,
+  parseAbiParameters,
   parseGwei,
   parseTransaction,
   pad,
@@ -20,7 +23,9 @@ import {
   slice,
   toHex,
   zeroAddress,
+  zeroHash,
 } from 'viem'
+import { recoverAuthorizationAddress } from 'viem/utils'
 import fixture from './fixtures/safe-1.5.0-code.json'
 import { factoryAbi, SAFE_SLOTS, SENTINEL, safeAbi } from '../src/lib/safe/abi'
 import { SAFE_1_5_0 } from '../src/lib/safe/deployments'
@@ -34,6 +39,31 @@ import { predictSafeAddress } from '../src/lib/safe/setup'
 
 const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11'
 const enumerableAbi = parseAbi(['function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)'])
+
+// Calibur v1.1.0 and AmbireAccount7702, as their Solidity sources have them:
+// the batch a delegated account signs, checked the way each contract checks it.
+const CALIBUR = '0x000000005c84f8fd50b21cac312528a64437030e'
+const AMBIRE = '0x5a7fc11397e9a8ad41bf10bf13f22b0a63f96f6d'
+const caliburAbi = parseAbi([
+  'struct Call { address to; uint256 value; bytes data; }',
+  'struct BatchedCall { Call[] calls; bool revertOnFailure; }',
+  'struct SignedBatchedCall { BatchedCall batchedCall; uint256 nonce; bytes32 keyHash; address executor; uint256 deadline; }',
+  'function execute(SignedBatchedCall signedBatchedCall, bytes wrappedSignature) payable',
+  'function execute(BatchedCall batchedCall) payable',
+  'function getSeq(uint256 key) view returns (uint256 seq)',
+  'function eip712Domain() view returns (bytes1 fields, string name, string version, uint256 chainId, address verifyingContract, bytes32 salt, uint256[] extensions)',
+])
+const ambireAbi = parseAbi([
+  'struct Transaction { address to; uint256 value; bytes data; }',
+  'function execute(Transaction[] calls, bytes signature) payable',
+  'function executeBySender(Transaction[] calls) payable',
+  'function nonce() view returns (uint256)',
+])
+const CALL_TYPE = [
+  { name: 'to', type: 'address' },
+  { name: 'value', type: 'uint256' },
+  { name: 'data', type: 'bytes' },
+] as const
 
 /** A Safe already deployed on the mock chain. */
 export type MockSafe = { owners: string[]; threshold: number; nonce?: bigint; modules?: string[]; guard?: string; singleton?: string; fallbackHandler?: string }
@@ -83,13 +113,26 @@ export function mockChain({
   const nonces = new Map<string, number>()
   const tokenMap = new Map(Object.entries(tokens).map(([a, t]) => [lower(a), { ...t, balances: new Map(Object.entries(t.balances).map(([o, v]) => [lower(o), v])) }]))
   const nftMap = new Map(Object.entries(nfts).map(([a, n]) => [lower(a), { ...n, owners: new Map(Object.entries(n.owners).map(([id, o]) => [id, lower(o)])) }]))
-  const sent: { hash: Hex; from: Address; to: Address | undefined; value: bigint; data: Hex | undefined; maxFeePerGas: bigint; status?: 'success' | 'reverted' }[] = []
+  /** An EIP-7702 authorization, with the address that signed it. */
+  type Authorization = { authority: Address; address: Address; chainId: number; nonce: number }
+  const sent: {
+    hash: Hex
+    from: Address
+    to: Address | undefined
+    value: bigint
+    data: Hex | undefined
+    maxFeePerGas: bigint
+    authorizations?: Authorization[]
+    status?: 'success' | 'reverted'
+  }[] = []
   let block = 100n
   const baseFee = parseGwei('10')
 
   // Safe's contracts and the Safes on this chain.
   const code = new Map<string, Hex>(safeContracts ? Object.entries(fixture as Record<string, Hex>).map(([a, c]) => [lower(a), c]) : [])
   const storage = new Map<string, Map<string, Hex>>()
+  /** Batch nonces of delegated accounts: Calibur's sequence for key 0, and Ambire's nonce. */
+  const batchNonces = new Map<string, bigint>()
   type SafeState = { owners: string[]; threshold: number; nonce: bigint; modules: string[]; approved: Set<string> }
   const safeMap = new Map<string, SafeState>()
   const word = (address: string | undefined) => pad((address ?? zeroAddress) as Hex)
@@ -113,6 +156,7 @@ export function mockChain({
       code: new Map(code),
       storage: new Map([...storage].map(([a, m]) => [a, new Map(m)])),
       safes: new Map([...safeMap].map(([a, s]) => [a, { ...s, approved: new Set(s.approved) }])),
+      batchNonces: new Map(batchNonces),
     }
     return () => {
       for (const [m, c] of [
@@ -120,6 +164,7 @@ export function mockChain({
         [code, copy.code],
         [storage, copy.storage],
         [safeMap, copy.safes],
+        [batchNonces, copy.batchNonces],
       ] as [Map<string, unknown>, Map<string, unknown>][]) {
         m.clear()
         for (const [k, v] of c) m.set(k, v)
@@ -187,8 +232,97 @@ export function mockChain({
     }
   }
 
+  /** A call to an account delegating (EIP-7702) to Calibur or Ambire: runs their code's batch functions. */
+  function delegatedCall(account: string, delegate: string, data: Hex, from: string | undefined): Hex {
+    const a = lower(account)
+    const run = (calls: readonly { to: string; value: bigint; data: Hex }[]) => {
+      for (const c of calls) move(account, c.to, c.value, c.data)
+    }
+    if (delegate === CALIBUR) {
+      const { functionName, args } = decodeFunctionData({ abi: caliburAbi, data })
+      if (functionName === 'getSeq') return encodeFunctionResult({ abi: caliburAbi, functionName, result: batchNonces.get(a) ?? 0n })
+      if (functionName === 'eip712Domain') {
+        return encodeFunctionResult({ abi: caliburAbi, functionName, result: ['0x1f', 'Calibur', '1.0.0', BigInt(chainId), getAddress(account), pad(CALIBUR as Hex), []] })
+      }
+      if (args.length === 1) {
+        // execute(BatchedCall): the account itself.
+        if (lower(from ?? '') !== a) throw new Error('Unauthorized')
+        run(args[0].calls)
+        return '0x'
+      }
+      const [signed, wrapped] = args as unknown as [
+        { batchedCall: { calls: { to: string; value: bigint; data: Hex }[]; revertOnFailure: boolean }; nonce: bigint; keyHash: Hex; executor: string; deadline: bigint },
+        Hex,
+      ]
+      if (lower(signed.executor) !== zeroAddress && lower(signed.executor) !== lower(from ?? '')) throw new Error('Unauthorized')
+      if (signed.deadline !== 0n && 1_700_000_000n + block > signed.deadline) throw new Error('SignatureExpired')
+      const seq = batchNonces.get(a) ?? 0n
+      if (signed.nonce !== seq) throw new Error('InvalidNonce')
+      batchNonces.set(a, seq + 1n)
+      const [signature] = decodeAbiParameters(parseAbiParameters('bytes, bytes'), wrapped)
+      const digest = hashTypedData({
+        domain: { name: 'Calibur', version: '1.0.0', chainId, verifyingContract: getAddress(account), salt: pad(CALIBUR as Hex) },
+        types: {
+          SignedBatchedCall: [
+            { name: 'batchedCall', type: 'BatchedCall' },
+            { name: 'nonce', type: 'uint256' },
+            { name: 'keyHash', type: 'bytes32' },
+            { name: 'executor', type: 'address' },
+            { name: 'deadline', type: 'uint256' },
+          ],
+          BatchedCall: [
+            { name: 'calls', type: 'Call[]' },
+            { name: 'revertOnFailure', type: 'bool' },
+          ],
+          Call: CALL_TYPE,
+        },
+        primaryType: 'SignedBatchedCall',
+        message: signed as never,
+      })
+      if (signed.keyHash !== zeroHash || lower(Secp256k1.recoverAddress({ payload: digest, signature: Signature.fromHex(signature) })) !== a) throw new Error('InvalidSignature')
+      run(signed.batchedCall.calls)
+      return '0x'
+    }
+    if (delegate === AMBIRE) {
+      const { functionName, args } = decodeFunctionData({ abi: ambireAbi, data })
+      if (functionName === 'nonce') return encodeFunctionResult({ abi: ambireAbi, functionName, result: batchNonces.get(a) ?? 0n })
+      if (functionName === 'executeBySender') {
+        if (lower(from ?? '') !== a) throw new Error('INSUFFICIENT_PRIVILEGE')
+        run(args[0])
+        return '0x'
+      }
+      const [calls, signature] = args as unknown as [{ to: Address; value: bigint; data: Hex }[], Hex]
+      const nonce = batchNonces.get(a) ?? 0n
+      batchNonces.set(a, nonce + 1n)
+      const hash = keccak256(encodeAbiParameters(parseAbiParameters('address, uint256, uint256, (address to, uint256 value, bytes data)[]'), [getAddress(account), BigInt(chainId), nonce, calls]))
+      const digest = hashTypedData({
+        domain: { name: 'Ambire', version: '1', chainId, verifyingContract: getAddress(account), salt: zeroHash },
+        types: {
+          AmbireExecuteAccountOp: [
+            { name: 'account', type: 'address' },
+            { name: 'chainId', type: 'uint256' },
+            { name: 'nonce', type: 'uint256' },
+            { name: 'calls', type: 'Transaction[]' },
+            { name: 'hash', type: 'bytes32' },
+          ],
+          Transaction: CALL_TYPE,
+        },
+        primaryType: 'AmbireExecuteAccountOp',
+        message: { account: getAddress(account), chainId: BigInt(chainId), nonce, calls, hash },
+      })
+      // {r}{s}{v}{mode}, mode 0: the digest as signed.
+      if (size(signature) !== 66 || slice(signature, 65) !== '0x00') throw new Error('SV_SIGMODE')
+      if (lower(Secp256k1.recoverAddress({ payload: digest, signature: Signature.fromHex(slice(signature, 0, 65)) })) !== a) throw new Error('INSUFFICIENT_PRIVILEGE')
+      run(calls)
+      return '0x'
+    }
+    throw new Error(`mock: the delegate ${delegate} runs nothing here`)
+  }
+
   /** One contract call: returns the encoded result, or throws to revert. Safe calls change state; eth_call puts it back. */
   function call(to: string, data: Hex, from?: string, value = 0n): Hex {
+    const designator = code.get(lower(to))
+    if (designator?.startsWith('0xef0100')) return delegatedCall(to, `0x${designator.slice(8)}`, data, from)
     if (lower(to) === lower(SAFE_1_5_0.factory.address) && code.has(lower(to))) {
       const { functionName, args } = decodeFunctionData({ abi: factoryAbi, data })
       if (functionName !== 'createProxyWithNonce') throw new Error(`mock factory: ${functionName} not supported`)
@@ -316,6 +450,19 @@ export function mockChain({
   function apply(tx: (typeof sent)[number]) {
     const from = lower(tx.from)
     nonces.set(from, (nonces.get(from) ?? 0) + 1)
+    // EIP-7702: after the sender's nonce goes up, each valid authorization sets
+    // its signer's code (or clears it, for the zero address) and uses its nonce.
+    // Invalid ones are skipped, not fatal.
+    for (const a of tx.authorizations ?? []) {
+      const authority = lower(a.authority)
+      if (a.chainId !== 0 && a.chainId !== chainId) continue
+      if ((nonces.get(authority) ?? 0) !== a.nonce) continue
+      const current = code.get(authority)
+      if (current && !current.startsWith('0xef0100')) continue
+      if (lower(a.address) === zeroAddress) code.delete(authority)
+      else code.set(authority, `0xef0100${a.address.slice(2).toLowerCase()}` as Hex)
+      nonces.set(authority, a.nonce + 1)
+    }
     if (tx.to && code.has(lower(tx.to))) {
       // A Safe, the factory or MultiSendCallOnly: runs for real, or reverts and changes nothing but the fee.
       eth.set(from, (eth.get(from) ?? 0n) - 21000n * tx.maxFeePerGas)
@@ -390,6 +537,9 @@ export function mockChain({
       case 'eth_estimateGas': {
         const tx = params[0]
         if (revertOnEstimate) throw { code: 3, message: 'execution reverted: nope' }
+        // EIP-7702: 25,000 per authorization, on top of the call.
+        const authorizationGas = 25_000 * (tx.authorizationList?.length ?? 0)
+        if (authorizationGas) return toHex(21_000 + authorizationGas)
         if (tx.data && tx.data !== '0x' && tx.to && !isContract(tx.to)) {
           // Data to an address without code: 21,000 plus the calldata floor (EIP-7623).
           let gas = 21_000
@@ -429,6 +579,17 @@ export function mockChain({
           value: parsed.value ?? 0n,
           data: parsed.data,
           maxFeePerGas: parsed.maxFeePerGas ?? 0n,
+          authorizations:
+            parsed.type === 'eip7702'
+              ? await Promise.all(
+                  (parsed.authorizationList ?? []).map(async (a) => ({
+                    authority: await recoverAuthorizationAddress({ authorization: a }),
+                    address: getAddress(a.address),
+                    chainId: a.chainId,
+                    nonce: a.nonce,
+                  })),
+                )
+              : undefined,
         }
         sent.push(tx)
         apply(tx)
@@ -487,6 +648,9 @@ export function mockChain({
     safe: (a: string) => safeMap.get(lower(a)),
     /** Changes a contract's code, as a broken or wrong network would have it. */
     setCode: (a: string, c: Hex) => code.set(lower(a), c),
+    codeOf: (a: string) => code.get(lower(a)) ?? '0x',
+    batchNonceOf: (a: string) => batchNonces.get(lower(a)) ?? 0n,
+    nonceOf: (a: string) => nonces.get(lower(a)) ?? 0,
     stop: () => server.stop(true),
   }
 }

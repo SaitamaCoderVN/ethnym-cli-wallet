@@ -17,16 +17,18 @@ import {
   type SendResult,
   type Speed,
 } from '../../lib/send'
-import { signsWithoutPassword } from '../../lib/signer'
+import { loadGasStation } from '../../lib/gas-station'
+import type { Wallet } from '@/types/wallet'
 import { Form, type FormValues } from '../components/Form'
 import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
 import { errorText, isTouchIdFailure, track } from '../util'
+import { type Asks, askInsteadOfTouchId, signFields, signingMessage, typedPasswords, whoAsks } from '../signing'
 import { PUBLIC_MESSAGE } from '../../lib/message'
 
 type Step =
   | { kind: 'form'; values: FormValues }
-  | { kind: 'review'; prepared: PreparedSend; asks: boolean; values: FormValues }
+  | { kind: 'review'; prepared: PreparedSend; asks: Asks; values: FormValues }
   | { kind: 'done'; result: SendResult; prepared: PreparedSend }
 
 export function SendPanel() {
@@ -35,7 +37,12 @@ export function SendPanel() {
   const [step, setStep] = useState<Step>({ kind: 'form', values: { what: 'native', speed: 'normal' } })
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
+  const [station, setStation] = useState<Wallet | null>(null)
   const wallet = app.active
+
+  useEffect(() => {
+    loadGasStation().then(setStation)
+  }, [app.revision])
 
   // A new wallet or chain starts a new send.
   useEffect(() => {
@@ -65,6 +72,7 @@ export function SendPanel() {
           </Box>
         )}
         {result.broadcast && result.explorerUrl && <Text dimColor>{result.explorerUrl}</Text>}
+        {step.prepared.sponsorship && <Text dimColor>The gas station, {walletLabel(step.prepared.sponsorship.gasStation)}, paid the fee.</Text>}
         <Text dimColor>Signed with {result.signedWith === 'agent' ? 'the ethnym agent' : 'the password'}. Any key for a new send.</Text>
       </Box>
     )
@@ -72,19 +80,20 @@ export function SendPanel() {
 
   if (step.kind === 'review') {
     const { prepared, asks } = step
+    const payer = prepared.sponsorship?.gasStation ?? null
     const to = prepared.recipient.ensName ?? prepared.recipient.walletLabel
     const send = async (v: FormValues) => {
       setError(undefined)
       try {
-        const result = await track(setBusy, asks ? 'Decrypting the keystore…' : 'Signing…', () =>
-          executeSend(prepared, { password: asks ? v.password : undefined }),
-        )
+        const { password, stationPassword } = typedPasswords(asks, v)
+        const result = await track(setBusy, signingMessage(asks), () => executeSend(prepared, { password }, { gasStationPassword: stationPassword }))
         setStep({ kind: 'done', result, prepared })
         app.refresh()
       } catch (e) {
-        if (!asks && isTouchIdFailure(e)) {
+        const more = isTouchIdFailure(e) ? await askInsteadOfTouchId(asks, prepared.wallet, payer) : asks
+        if (more.wallet !== asks.wallet || more.station !== asks.station) {
           // Touch ID was cancelled or couldn't ask: the password works too.
-          setStep({ ...step, asks: true })
+          setStep({ ...step, asks: more })
           setError(`${errorText(e)}. Type the password instead.`)
         } else setError(errorText(e))
       } finally {
@@ -106,12 +115,8 @@ export function SendPanel() {
         </Box>
         {/* Keyed: the edit form sits in the same place, and React would reuse its state. */}
         <Form
-          key="review"
-          fields={
-            asks
-              ? [{ key: 'password', label: `Password for ${walletLabel(prepared.wallet)}`, kind: 'secret' }]
-              : [{ key: 'go', label: 'Sign and send?', kind: 'choice', options: [{ label: 'Yes', value: 'yes' }] }]
-          }
+          key={`review-${asks.wallet}-${asks.station}`}
+          fields={signFields(asks, prepared.wallet, payer)}
           onSubmit={send}
           onCancel={() => setStep({ kind: 'form', values: step.values })}
           busy={busy}
@@ -122,6 +127,8 @@ export function SendPanel() {
     )
   }
 
+  // A wallet delegated to Calibur or Ambire can have the gas station send for it (gas-station.ts).
+  const canSponsor = !app.offline && station !== null && station.address.toLowerCase() !== wallet.address.toLowerCase()
   const fields = (v: FormValues) => {
     const what = v.what ?? 'native'
     return [
@@ -165,6 +172,19 @@ export function SendPanel() {
               ],
             },
           ]),
+      ...(canSponsor && what !== 'raw'
+        ? [
+            {
+              key: 'payer',
+              label: 'Network fee paid by',
+              kind: 'choice' as const,
+              options: [
+                { label: walletLabel(wallet), value: 'self' },
+                { label: `The gas station, ${walletLabel(station)}`, value: 'station' },
+              ],
+            },
+          ]
+        : []),
       ...(app.offline && what !== 'raw'
         ? [
             { key: 'nonce', label: 'Nonce (offline)', kind: 'text' as const },
@@ -181,6 +201,7 @@ export function SendPanel() {
     setError(undefined)
     try {
       await withProgress(setBusy, async () => {
+      const sponsored = canSponsor && v.payer === 'station'
       let prepared: PreparedSend
       if (v.what === 'raw') {
         prepared = await prepareRawSend(wallet, parseRawTransaction(v.json ?? ''))
@@ -192,6 +213,7 @@ export function SendPanel() {
           message: v.message ?? '',
           speed: (v.speed as Speed) ?? 'normal',
           offline: app.offline ? offlineFees(v) : undefined,
+          gasStation: sponsored,
         })
       } else {
         const asset: Asset =
@@ -209,9 +231,10 @@ export function SendPanel() {
           message: asset.kind === 'native' ? v.message : undefined,
           speed: (v.speed as Speed) ?? 'normal',
           offline: app.offline ? offlineFees(v) : undefined,
+          gasStation: sponsored,
         })
       }
-      setStep({ kind: 'review', prepared, asks: !(await signsWithoutPassword(wallet)), values: v })
+      setStep({ kind: 'review', prepared, asks: await whoAsks(wallet, prepared.sponsorship?.gasStation ?? null), values: v })
       })
     } catch (e) {
       setError(errorText(e))

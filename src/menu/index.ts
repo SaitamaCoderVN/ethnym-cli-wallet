@@ -6,6 +6,7 @@ import { disablePrompts } from '../lib/prompt'
 import { defaultChain, loadSettings } from '../lib/settings-store'
 import { loadState, loadWallets, selectedWallet } from '../lib/wallets'
 import { errorText } from '../tui/util'
+import { delegationMenu } from './delegation'
 import { activityMenu, balancesMenu, contactsMenu, receive, sendMenu } from './funds'
 import { Back, choose, p, Shown } from './kit'
 import { safeMenu } from './safe'
@@ -40,7 +41,7 @@ async function load(): Promise<MenuState> {
   return { wallets, stored, session, active: session ?? stored, chain, offline: settings.offlineMode, openSession }
 }
 
-type Action = 'balances' | 'send' | 'receive' | 'wallets' | 'safe' | 'contacts' | 'activity' | 'backup' | 'settings' | 'app' | 'quit'
+type Action = 'balances' | 'send' | 'receive' | 'wallets' | 'safe' | 'delegation' | 'contacts' | 'activity' | 'backup' | 'settings' | 'app' | 'quit'
 
 /**
  * Menu mode: one question at a time, with selectors and submenus. Esc goes back
@@ -66,6 +67,7 @@ export async function runMenu(): Promise<'quit' | 'app'> {
           { value: 'receive', label: 'Receive', hint: 'address and QR code' },
           { value: 'wallets', label: 'Wallets…', hint: 'switch, create, import, accounts, backup of a wallet' },
           { value: 'safe', label: 'Safe accounts…', hint: 'multisig: create, send, approve' },
+          { value: 'delegation', label: 'Delegation…', hint: 'EIP-7702: Simple7702Account, Calibur or Ambire' },
           { value: 'contacts', label: 'Address book…' },
           { value: 'activity', label: 'Activity' },
           { value: 'backup', label: 'Backup…', hint: 'device backup, keystore tool' },
@@ -100,6 +102,7 @@ const actions: Record<Exclude<Action, 'app' | 'quit'>, (state: MenuState) => Pro
   receive,
   wallets: walletsMenu,
   safe: safeMenu,
+  delegation: delegationMenu,
   contacts: contactsMenu,
   activity: activityMenu,
   backup: backupMenu,

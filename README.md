@@ -57,7 +57,7 @@ Chains: `ethereum`, `arbitrum`, `base`, `sepolia`, `arbitrum-sepolia`, `base-sep
 
 ### Interactive UI
 
-`ethnym` alone opens the web wallet's five pages, plus Safe accounts, all by keyboard: `1`–`6` switch pages, `Tab` moves between panels, `?` lists the keys, `o` logs out, `q` quits.
+`ethnym` alone opens the web wallet's five pages, plus Safe accounts and Delegation, all by keyboard: `1`–`7` switch pages, `Tab` moves between panels, `?` lists the keys, `o` logs out, `q` quits.
 
 | Page | Panels |
 |---|---|
@@ -65,8 +65,9 @@ Chains: `ethereum`, `arbitrum`, `base`, `sepolia`, `arbitrum-sepolia`, `base-sep
 | Address book | Contacts: search, add (ENS resolved), delete |
 | Activity | Outgoing, with explorer links · Incoming (coming soon, as on the web) · **Logs**: what was done here (t turns them on or off, x clears them) |
 | Backup | Keystore tool · Local device backup and restore · Cloud sync (coming soon, as on the web) |
-| Settings | Network and offline mode · RPCs per chain · Unlocking (ethnym agent, SSH links, Touch ID) |
+| Settings | Network and offline mode · RPCs per chain · Unlocking (ethnym agent, SSH links, Touch ID) · Update · **Gas station**: the wallet that pays for the others (enter sets it, x turns it off) |
 | Safe | **Safe accounts** (create, add existing, details, deploy, forget) · **Send from a Safe** (ETH, tokens, NFTs: runs it, or proposes it to the other signers) · **Pending** (open a link from another signer, approve, run, reject, copy the link) |
+| Delegation | The selected wallet's EIP-7702 delegation on the current chain: the three contracts with what each does, delegate (enter), switch, remove (r), and who pays the fee (g: the wallet or the gas station) |
 
 Hidden and Shamir wallets open for the session only: nothing about them is saved, and closing the UI forgets them.
 
@@ -159,6 +160,46 @@ ethnym safe remove Team                          # forget it here; nothing chang
 - **Warnings.** 1-out-of-n and n-out-of-n thresholds are flagged, as in Safe{Wallet}. `info` and every send note modules (they can move funds without the signers), guards and unknown fallback handlers.
 - **Saved here, and in backups.** Safes and their proposals are kept in the database, and device backups include them. The web wallet doesn't show them yet. Before you forget a Safe that isn't deployed everywhere, note its signers (in order), threshold and salt nonce: they recreate the same address.
 
+### Delegation (EIP-7702)
+
+Delegating makes an account run a contract's code, on one chain. It keeps its address, its funds and its key, and the key can change or remove the delegation at any time. ethnym delegates to three contracts, each deployed at the same address on every chain it supports:
+
+| Contract | By | What it's for |
+|---|---|---|
+| `simple7702`: [Simple7702Account](https://github.com/eth-infinitism/account-abstraction/blob/develop/contracts/accounts/Simple7702Account.sol) v0.9, `0xa46cc63eBF4Bd77888AA327837d20b23A63a56B5` | The Ethereum Foundation's account-abstraction team | The leanest: several calls in one transaction, sent and paid for by the account itself. About 70 lines, no storage. Another wallet can pay its gas only through an ERC-4337 bundler. Audited by Cantina (v0.9) and Spearbit (v0.8). MIT. |
+| `calibur`: [Calibur](https://github.com/Uniswap/calibur) v1.1.0, `0x000000005c84F8Fd50b21CAC312528A64437030e` | Uniswap Labs | Batches another wallet you name can send and pay for: a signed batch names that wallet and an expiry. Can hold more keys, such as passkeys (ethnym adds none). Audited by OpenZeppelin and Cantina, before v1.1.0. MIT. |
+| `ambire`: [AmbireAccount7702](https://github.com/AmbireTech/ambire-common/blob/v2/contracts/AmbireAccount7702.sol), `0x5A7FC11397E9a8AD41BF10bf13F22B0a63f96f6d` | Ambire | Batches any wallet can send and pay for: a signed batch names no sender and doesn't expire. The Ambire wallet's account. AGPL-3.0. |
+
+```sh
+ethnym delegation contracts                  # the three, with what each does (offline)
+ethnym delegation show --chain base          # what the selected wallet delegates to there
+ethnym delegation show vitalik.eth           # any account, including delegations other wallets set
+ethnym delegation set calibur --chain base   # delegate, or switch from another contract
+ethnym delegation remove --chain base        # back to a plain account
+```
+
+The wallet sends the change itself, in a transaction to itself that carries an authorization for that chain only, at its next nonce: nothing else is signed. The review says what it replaces; switching keeps what the old contract stored in the account, since EIP-7702 doesn't clear storage. ethnym never signs an authorization to any other contract, or for every chain (chain 0), and the ethnym agent describes the change and refuses anything else. Any transaction carrying authorizations is described with them, flagged when one is for every chain or for an unknown contract. Messages aren't sent to delegated accounts, since their code would read them as calls.
+
+#### The gas station
+
+One saved wallet can pay the network fees for the others. A wallet delegated to Calibur or Ambire then needs no ETH for gas: it signs a batch of calls with its key, and the gas station sends the batch to the wallet's own address, in a transaction it signs and pays for. The wallet's code checks the signature and makes the calls, so the send still comes from the wallet.
+
+```sh
+ethnym settings gas-station Gas                       # the wallet named Gas pays (no wallet: show it; --off: none)
+ethnym delegation set calibur --gas-station --yes     # a wallet with no ETH gets delegated; Gas pays
+ethnym send 10 vitalik.eth --token USDC --gas-station # the wallet sends 10 USDC; Gas pays the fee
+ethnym send max vitalik.eth --gas-station             # the whole balance: the wallet pays no fee
+ethnym message vitalik.eth gm --gas-station
+```
+
+The app and the menus ask who pays when a gas station is set: a "Network fee paid by" choice when sending, `g` on the Delegation page, and a question in the menus. The review asks for both wallets' passwords when they need them.
+
+- **Delegating.** The wallet signs only an authorization, at its current nonce, and the gas station's transaction carries it. It works for any of the three contracts, and for removing a delegation.
+- **Sending.** `--gas-station` works for ETH, token and NFT sends and messages, from a wallet delegated to Calibur or Ambire on that chain. Simple7702Account can't do it without an ERC-4337 bundler, which ethnym doesn't use. Raw transactions, Safe sends and offline mode always pay their own fees.
+- **Calibur's batches name the gas station as the only wallet that can send them, and expire after 30 minutes.** Ambire's batches name no sender and don't expire: whoever sends one first pays its gas. Nobody can change what it does, and its nonce stops it from running twice. Until it's sent, sending another batch from the wallet uses up that nonce and cancels it.
+- **Checked before anything is sent.** The batch is checked against the chain with its real signature, sent from the gas station, before the gas station signs. If that fails, or needs more gas than you reviewed, nothing is sent. The gas station's fee is checked against its balance, and the wallet's own amount against the wallet's.
+- **The ethnym agent** signs batches only for Calibur and Ambire, for the account it holds, with Calibur batches naming one sender and an expiry. It describes the calls inside the batch, refuses Safe approvals in it that it would refuse on their own, and signs authorizations only to ethnym's three contracts, or to remove one, on one chain. The log names the gas station on each send it paid for.
+
 ### Logs
 
 Off by default. When on, ethnym logs what you do with it on this device, to look back on: wallets created, imported, deleted or revealed, sends and offline signatures, broadcasts, Safe approvals and runs, backups, contacts and tokens, settings, Touch ID and SSH links, and unlocking for agents.
@@ -227,7 +268,7 @@ ethnym mcp add             # register the MCP server with Claude Code, Cursor an
 ethnym skills add          # install generated skill files for agents
 ```
 
-Errors exit non-zero with a code agents can branch on: `INVALID_TARGET`, `ENS_NOT_FOUND`, `CHAIN_MISMATCH`, or `RPC_ERROR` (retryable). Amounts are always decimal or wei *strings*, never JSON numbers.
+Errors exit non-zero with a code agents can branch on: `INVALID_TARGET`, `ENS_NOT_FOUND`, `CHAIN_MISMATCH`, `NO_GAS_STATION`, `DELEGATION_REQUIRED`, or `RPC_ERROR` (retryable). Amounts are always decimal or wei *strings*, never JSON numbers.
 
 ## Development
 

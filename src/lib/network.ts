@@ -18,6 +18,22 @@ export async function rpc<T>(fn: () => Promise<T>): Promise<T> {
 
 export type Network = { chain: ChainName; chainId: number; rpcUrl: string; client: PublicClient }
 
+export type Speed = 'slow' | 'normal' | 'fast'
+/** The web wallet's gas presets: 0.9×, 1× and 1.1× the network's fee. */
+export const SPEED_PERCENT: Record<Speed, bigint> = { slow: 90n, normal: 100n, fast: 110n }
+
+/** Gas estimates fail when the transaction would revert: say so, with the reason. */
+export async function estimate<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (error) {
+    if (error instanceof BaseError && /revert|execution/i.test(error.shortMessage + (error.details ?? ''))) {
+      throw new WalletError('TX_REVERTED', `This transaction would fail: ${error.shortMessage}`)
+    }
+    return rpc(() => Promise.reject(error))
+  }
+}
+
 /**
  * A client for a chain, on its RPC (an override, the chain's custom RPC, or
  * zxstim-rpc), after checking the RPC really serves that chain: a wrong one

@@ -12,7 +12,11 @@ import {
   type TransactionSerializable,
   zeroAddress,
 } from 'viem'
+import { Secp256k1 } from 'ox'
+import { hashAuthorization } from 'viem/utils'
+import { type Batch, decodeExecute, executeData, PLACEHOLDER_BATCH_SIGNATURE } from '../batch'
 import { chainList } from '../chains'
+import { delegateAt, delegateText, PLACEHOLDER_SIGNATURE } from '../delegates'
 import { decodeMessage, quoted } from '../message'
 import { KNOWN_MULTI_SEND_CALL_ONLY, SAFE_1_5_0 } from '../safe/deployments'
 import { decodeApproval, decodeExecTransaction, decodeMultiSend, type SafeTx, safeTxHashes } from '../safe/safe-tx'
@@ -32,11 +36,57 @@ export function describeTransaction(tx: TransactionSerializable, hint?: Hint): s
   const native = chain?.nativeCurrency.symbol ?? 'ETH'
   // Checksummed, as everywhere else: parsed transactions carry lowercase addresses.
   const to = tx.to ? getAddress(tx.to) : undefined
-  const lines = [`Network: ${network}`, ...describeCall(tx.chainId, { to, value: tx.value ?? 0n, data: tx.data }, hint)]
+  const authorizations = 'authorizationList' in tx ? (tx.authorizationList ?? []) : []
+  // A transaction that only carries delegations (EIP-7702), as ethnym sends them: no value, no call.
+  const onlyDelegation = authorizations.length > 0 && (tx.value ?? 0n) === 0n && (!tx.data || tx.data === '0x')
+  const lines = [
+    `Network: ${network}`,
+    ...(onlyDelegation ? [`To: ${to ?? '(contract creation)'} (no ${native}, no call)`] : describeCall(tx.chainId, { to, value: tx.value ?? 0n, data: tx.data }, hint)),
+    ...authorizations.flatMap((a) => describeAuthorization(tx.chainId, a, authorityOf(a))),
+  ]
   const maxFee = tx.maxFeePerGas ?? tx.gasPrice
   if (maxFee !== undefined && tx.gas !== undefined) {
     lines.push(`Max network fee: ${formatUnits(maxFee * tx.gas, 18)} ${native}`)
   }
+  return lines
+}
+
+type AuthorizationLike = { address: Address; chainId: number; nonce: number; r?: Hex | undefined; s?: Hex | undefined; yParity?: number | undefined; v?: bigint | undefined }
+
+/**
+ * The account that signed an authorization: the one it delegates, which isn't
+ * the transaction's signer when another wallet (the gas station) sends it.
+ * Undefined before it's signed (a review's placeholder) or if it can't be recovered.
+ */
+function authorityOf(authorization: AuthorizationLike): Address | undefined {
+  const { r, s } = authorization
+  if (!r || !s || (BigInt(r) === BigInt(PLACEHOLDER_SIGNATURE.r) && BigInt(s) === BigInt(PLACEHOLDER_SIGNATURE.s))) return undefined
+  const yParity = authorization.yParity ?? (authorization.v === 28n ? 1 : 0)
+  try {
+    const payload = hashAuthorization({ address: authorization.address, chainId: authorization.chainId, nonce: authorization.nonce })
+    return getAddress(Secp256k1.recoverAddress({ payload, signature: { r: BigInt(r), s: BigInt(s), yParity } }))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * An EIP-7702 authorization in words: the contract whose code the account
+ * that signed it will run, or its removal, and which chains it's good for.
+ * `authority` is that account, when known.
+ */
+export function describeAuthorization(chainId: number | undefined, authorization: AuthorizationLike, authority?: Address): string[] {
+  const contract = getAddress(authorization.address)
+  const removes = isAddressEqual(contract, zeroAddress)
+  const account = authority ?? 'the account that signs the authorization'
+  const lines = [
+    removes ? `Delegation (EIP-7702): removed, ${account} goes back to a plain account` : `Delegation (EIP-7702): ${account} runs the code of ${delegateText(contract)}`,
+  ]
+  const chain = chainList.find((c) => c.id === authorization.chainId)
+  lines.push(`  For ${authorization.chainId === 0 ? 'every chain' : chain ? `${chain.name} (chain ${authorization.chainId}) only` : `chain ${authorization.chainId} only`}, authorization nonce ${authorization.nonce}`)
+  if (authorization.chainId === 0) lines.push('  WARNING: good on every chain, not just this one')
+  else if (chainId !== undefined && authorization.chainId !== chainId) lines.push("  WARNING: for another chain than this transaction's")
+  if (!removes && !delegateAt(contract)) lines.push("  WARNING: not one of ethnym's delegation contracts: its code would control the account")
   return lines
 }
 
@@ -78,11 +128,42 @@ export function describeCall(chainId: number | undefined, call: { to: Address | 
     // Described.
   } else if (to && isMultiSendCallOnly(to) && describeBatch(chainId, data, lines)) {
     // Described.
+  } else if (to && describeSignedBatch(chainId, to, data, lines, hint)) {
+    // Described.
   } else {
     lines.push(`Contract call to: ${to ?? '(contract creation)'}`, `Data: ${data.slice(0, 10)}… (${(data.length - 2) / 2} bytes)`)
   }
   if (call.value > 0n) lines.push(`Also sends ${formatUnits(call.value, 18)} ${native}`)
   return lines
+}
+
+/**
+ * A batch a delegated account signed (Calibur or Ambire), sent to the
+ * account by another wallet: its calls, and who can send it until when.
+ */
+function describeSignedBatch(chainId: number | undefined, account: Address, data: Hex, lines: string[], hint?: Hint): boolean {
+  const batch = decodeExecute(data)
+  if (!batch) return false
+  const through = batch.kind === 'calibur' ? 'Calibur' : 'AmbireAccount7702'
+  lines.push(`Runs a batch signed by ${account}, through its delegation to ${through}${batch.nonce !== null ? ` (batch nonce ${batch.nonce})` : ''}:`)
+  for (const call of batch.calls) lines.push(...describeCall(chainId, call, hint).map((l) => `  ${l}`))
+  if (batch.kind === 'calibur') {
+    const until = batch.deadline === null ? "and it doesn't expire" : `until ${new Date(Number(batch.deadline) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+    lines.push(batch.executor ? `  Only ${batch.executor} can send it, ${until}` : `  WARNING: anyone can send it, ${until}`)
+  } else {
+    lines.push("  Anyone holding it can send it once; it doesn't expire")
+  }
+  if (batch.addedKey) lines.push('  WARNING: signed by a key added to the account, not by its own key')
+  return true
+}
+
+/** A batch before it's signed: what the account's signature allows, as the gas station's transaction will show it. */
+export function describeBatchToSign(batch: Batch, hint?: Hint): string[] {
+  const chain = chainList.find((c) => c.id === batch.chainId)
+  return [
+    `Network: ${chain ? `${chain.name} (chain ${batch.chainId})` : `chain ${batch.chainId}`}`,
+    ...describeCall(batch.chainId, { to: batch.account, value: 0n, data: executeData(batch, PLACEHOLDER_BATCH_SIGNATURE) }, hint),
+  ]
 }
 
 /** A call to Safe's factory: which Safe it creates, and how. */

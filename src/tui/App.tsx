@@ -18,6 +18,8 @@ import { SafeProposalsPanel } from './panels/SafeProposals'
 import { SendPanel } from './panels/Send'
 import { NetworkPanel, RpcPanel, UnlockPanel } from './panels/Settings'
 import { UpdatePanel } from './panels/Update'
+import { DelegationPanel } from './panels/Delegation'
+import { GasStationPanel } from './panels/GasStation'
 import { availableUpdate } from '../lib/update'
 import { WalletsPanel } from './panels/Wallets'
 import { AppStateProvider, PanelContext, useAppState } from './state'
@@ -130,6 +132,10 @@ function Shell() {
         return <SafesPanel />
       case 'safe-send':
         return <SafeSendPanel />
+      case 'delegation':
+        return <DelegationPanel />
+      case 'gas-station':
+        return <GasStationPanel />
       case 'safe-pending':
         return <SafeProposalsPanel />
       default:
