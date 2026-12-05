@@ -4,3 +4,5 @@ dist/
 .env*
 .DS_Store
 native/macos/build/
+# One-off scripts (they run here so @/ imports resolve)
+scratch/
