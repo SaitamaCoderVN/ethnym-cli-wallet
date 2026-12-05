@@ -1,8 +1,10 @@
 import { Database } from 'bun:sqlite'
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { VERSION } from '../version'
 import { WalletError } from './errors'
+import { report } from './progress'
 
 /**
  * Where ethnym keeps its data: $ETHNYM_HOME, or ~/.ethnym. Everything is in one
@@ -21,8 +23,11 @@ import { WalletError } from './errors'
  *
  * Every read-then-write runs in one transaction (`transact`, `updateStore`), so
  * the app, the CLI and the agent can write at once without losing a change.
- * Before the database these were JSON files; the first run imports them and
- * moves them to pre-sqlite/. Backups (backup.ts) export it all as JSON.
+ * The database has a version: a newer ethnym upgrades it with the MIGRATIONS
+ * it hasn't had, after saving a copy to pre-migration/, and an older one leaves
+ * a newer database alone. Before the database these were JSON files; the first
+ * run imports them and moves them to pre-sqlite/. Backups (backup.ts) export it
+ * all as JSON.
  */
 export function ethnymHome(): string {
   return process.env.ETHNYM_HOME || join(homedir(), '.ethnym')
@@ -38,6 +43,7 @@ export type StoreDoc =
   | 'touchid-links'
   | 'safes'
   | 'safe-proposals'
+  | 'update-check'
 
 const DOCS: readonly StoreDoc[] = ['state', 'address-book', 'custom-tokens', 'custom-nfts', 'settings', 'ssh-links', 'touchid-links', 'safes', 'safe-proposals']
 
@@ -58,39 +64,67 @@ function ensureHomeSync(): string {
 
 // ── The database ─────────────────────────────────────────────────────────────
 
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS documents (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS wallets (
-    position INTEGER PRIMARY KEY,
-    id TEXT NOT NULL,
-    address TEXT NOT NULL,
-    record TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS wallets_by_address ON wallets (address);
-  CREATE INDEX IF NOT EXISTS wallets_by_id ON wallets (id);
-  CREATE TABLE IF NOT EXISTS transactions (
-    id INTEGER PRIMARY KEY,
-    chain_id INTEGER NOT NULL,
-    tx_hash TEXT NOT NULL,
-    from_address TEXT NOT NULL,
-    timestamp INTEGER NOT NULL,
-    record TEXT NOT NULL,
-    UNIQUE (chain_id, tx_hash)
-  );
-  CREATE INDEX IF NOT EXISTS transactions_by_sender ON transactions (from_address, timestamp);
-  CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, time TEXT NOT NULL, entry TEXT NOT NULL);
-  CREATE INDEX IF NOT EXISTS logs_by_time ON logs (time);
-`
+/**
+ * One step in the database's history. The first creates the tables; each later
+ * one changes them (new tables, columns, indexes, reshaped documents) and runs
+ * once, in order, when a database older than this ethnym opens. Steps are only
+ * ever added: once one has shipped, never edit it.
+ */
+export type Migration = { version: number; about: string; up: (db: Database) => void }
 
-const SCHEMA_VERSION = '1'
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    about: 'Wallets, documents, sent transactions and logs',
+    up: (db) =>
+      db.exec(`
+        CREATE TABLE documents (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE wallets (
+          position INTEGER PRIMARY KEY,
+          id TEXT NOT NULL,
+          address TEXT NOT NULL,
+          record TEXT NOT NULL
+        );
+        CREATE INDEX wallets_by_address ON wallets (address);
+        CREATE INDEX wallets_by_id ON wallets (id);
+        CREATE TABLE transactions (
+          id INTEGER PRIMARY KEY,
+          chain_id INTEGER NOT NULL,
+          tx_hash TEXT NOT NULL,
+          from_address TEXT NOT NULL,
+          timestamp INTEGER NOT NULL,
+          record TEXT NOT NULL,
+          UNIQUE (chain_id, tx_hash)
+        );
+        CREATE INDEX transactions_by_sender ON transactions (from_address, timestamp);
+        CREATE TABLE logs (id INTEGER PRIMARY KEY, time TEXT NOT NULL, entry TEXT NOT NULL);
+        CREATE INDEX logs_by_time ON logs (time);
+      `),
+  },
+]
+
+let migrations = MIGRATIONS
+
+/** For tests: another history, to check upgrades with. null puts the real one back. */
+export function setMigrations(list: readonly Migration[] | null): void {
+  closeDatabase()
+  migrations = list ?? MIGRATIONS
+}
+
+/** The database version this ethnym writes: its last migration's. */
+export function schemaVersion(): number {
+  return migrations[migrations.length - 1]!.version
+}
+
+/** Upgrade snapshots kept in pre-migration/, newest first. */
+const SNAPSHOTS_KEPT = 3
 
 let open: { path: string; db: Database } | undefined
 
 /**
- * This home's database, opened (and created, and the old JSON files imported)
- * on first use. One stays open per process; tests switch homes, which closes
- * the previous one.
+ * This home's database, opened (and created, upgraded, or filled from the old
+ * JSON files) on first use. One stays open per process; tests switch homes,
+ * which closes the previous one.
  */
 export function database(): Database {
   const path = join(ethnymHome(), DATABASE_FILE)
@@ -116,14 +150,21 @@ function openDatabase(path: string): Database {
     // Before anything is written, so the -wal and -shm files SQLite makes take the same mode.
     if (process.platform !== 'win32') chmodSync(path, 0o600)
     db.exec('PRAGMA busy_timeout = 10000')
+    // A database from a newer ethnym is left exactly as it is.
+    const found = storedVersion(db)
+    if (found > schemaVersion()) throw tooNew(path, found)
     // WAL lets the app read while the CLI writes. The mode is kept in the file, but
     // switching to it needs the database to itself, and SQLite doesn't wait for that:
     // processes opening a new database at once retry for a moment.
     retryWhileBusy(() => db!.exec('PRAGMA journal_mode = WAL'))
     // Every commit reaches the disk before it returns: these are wallets.
     db.exec('PRAGMA synchronous = FULL')
-    const imported = setUp(db, home)
-    if (imported.length) moveImportedFiles(home, imported)
+    if (found < schemaVersion()) {
+      // A copy first, so an upgrade that goes wrong in a way SQLite can't undo still loses nothing.
+      const snapshot = found > 0 ? snapshotBeforeUpgrade(db, home, found) : undefined
+      const imported = upgrade(db, path, home, snapshot)
+      if (imported.length) moveImportedFiles(home, imported)
+    }
     return db
   } catch (error) {
     db?.close()
@@ -145,18 +186,70 @@ function retryWhileBusy(run: () => void): void {
   }
 }
 
-/** Creates the tables, and imports the old JSON files into a new database. Returns the files it imported. */
-function setUp(db: Database, home: string): string[] {
-  return db
-    .transaction(() => {
-      db.exec(SCHEMA)
-      if (db.query("SELECT value FROM meta WHERE key = 'schema'").get()) return []
-      const imported = importJsonFiles(db, home)
-      db.query("INSERT INTO meta (key, value) VALUES ('schema', ?)").run(SCHEMA_VERSION)
-      if (imported.length) db.query("INSERT INTO meta (key, value) VALUES ('imported-json', ?)").run(new Date().toISOString())
-      return imported
+/** The version a database is at: 0 for a new one. */
+function storedVersion(db: Database): number {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get()) return 0
+  const row = db.query("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string } | null
+  return row ? Number(row.value) : 0
+}
+
+function tooNew(path: string, found: number): WalletError {
+  return new WalletError('DATABASE_TOO_NEW', `${path} is from a newer ethnym (database version ${found}; ethnym ${VERSION} knows up to ${schemaVersion()})`, {
+    hint: 'Nothing was changed. Update ethnym (`ethnym update`, or install it again) to use it.',
+  })
+}
+
+/**
+ * Runs the steps the database hasn't had, in one transaction, and records the
+ * new version. A new database also gets the old JSON files, if any. Returns the
+ * files imported. Another ethnym upgrading at the same moment waits, then finds
+ * nothing left to do.
+ */
+function upgrade(db: Database, path: string, home: string, snapshot: string | undefined): string[] {
+  try {
+    return db
+      .transaction(() => {
+        const from = storedVersion(db)
+        if (from > schemaVersion()) throw tooNew(path, from)
+        if (from === schemaVersion()) return []
+        db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+        for (const step of migrations) if (step.version > from) step.up(db)
+        db.query("INSERT INTO meta (key, value) VALUES ('schema', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(String(schemaVersion()))
+        if (from > 0) return []
+        const imported = importJsonFiles(db, home)
+        if (imported.length) db.query("INSERT INTO meta (key, value) VALUES ('imported-json', ?)").run(new Date().toISOString())
+        return imported
+      })
+      .immediate()
+  } catch (error) {
+    if (error instanceof WalletError) throw error
+    throw new WalletError('STORAGE_ERROR', `Upgrading ${path} to database version ${schemaVersion()} failed: ${error instanceof Error ? error.message : String(error)}`, {
+      hint: `Nothing was changed${snapshot ? `, and a copy from before is in ${snapshot}` : ''}. Install the previous ethnym to keep using it, and report this.`,
     })
-    .immediate()
+  }
+}
+
+/**
+ * Copies the database to pre-migration/ before an upgrade, readable only by the
+ * user (it holds the wallets' encrypted keys). Keeps the newest few.
+ */
+function snapshotBeforeUpgrade(db: Database, home: string, from: number): string {
+  report('Saving a copy of the database before upgrading it…')
+  const dir = join(home, 'pre-migration')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (process.platform !== 'win32') chmodSync(dir, 0o700)
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const file = join(dir, `ethnym-v${from}-${stamp}-${process.pid}.db`)
+  // A consistent copy, even while another ethnym writes; never the live file and its WAL.
+  db.query('VACUUM INTO ?').run(file)
+  if (process.platform !== 'win32') chmodSync(file, 0o600)
+  const old = readdirSync(dir)
+    .filter((f) => /^ethnym-v\d+-.*\.db$/.test(f))
+    .map((f) => ({ f, at: statSync(join(dir, f)).mtimeMs }))
+    .sort((a, b) => b.at - a.at || b.f.localeCompare(a.f))
+    .slice(SNAPSHOTS_KEPT)
+  for (const { f } of old) rmSync(join(dir, f), { force: true })
+  return file
 }
 
 // ── The JSON files from before the database ─────────────────────────────────

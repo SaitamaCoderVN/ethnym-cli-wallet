@@ -11,6 +11,7 @@ import { Back, choose, p, Shown } from './kit'
 import { safeMenu } from './safe'
 import { backupMenu, settingsMenu } from './settings'
 import { walletsMenu } from './wallets'
+import { availableUpdate, updateNotice } from '../lib/update'
 import { logoLine } from '../tui/logo'
 
 /** What every menu sees: the wallets, the selection, and a session wallet held in memory. */
@@ -49,6 +50,8 @@ export async function runMenu(): Promise<'quit' | 'app'> {
   // The prompts own the terminal: lib code must not read it directly.
   disablePrompts()
   p.intro(logoLine(!process.env.NO_COLOR))
+  const notice = updateNotice()
+  if (notice) p.log.info(`${notice.replace('Update with `ethnym update`.', 'Update it under Settings.')}`)
   try {
     for (;;) {
       const state = await load()
@@ -66,7 +69,7 @@ export async function runMenu(): Promise<'quit' | 'app'> {
           { value: 'contacts', label: 'Address book…' },
           { value: 'activity', label: 'Activity' },
           { value: 'backup', label: 'Backup…', hint: 'device backup, keystore tool' },
-          { value: 'settings', label: 'Settings…', hint: 'chain, RPCs, offline mode, unlocking for agents' },
+          { value: 'settings', label: 'Settings…', hint: availableUpdate() ? `chain, RPCs, offline mode, unlocking; ethnym ${availableUpdate()} is out` : 'chain, RPCs, offline mode, unlocking for agents' },
           { value: 'app', label: 'Open the full-screen app' },
           { value: 'quit', label: 'Quit' },
         ])

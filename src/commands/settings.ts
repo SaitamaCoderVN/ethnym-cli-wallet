@@ -17,6 +17,7 @@ import {
   setDefaultChain,
   setInteractiveMode,
   setLogs,
+  setUpdateCheck,
   setOfflineMode,
   useRpc,
 } from '../lib/settings-store'
@@ -31,6 +32,7 @@ const settingsOutput = z.object({
   offline: z.boolean().describe('Offline mode: no network requests; sends are signed but not broadcast'),
   ui: z.enum(['app', 'menu']).describe('What \`ethnym\` opens'),
   logs: z.boolean().describe('Whether logs are kept (`ethnym logs`)'),
+  updateCheck: z.boolean().describe('Whether ethnym asks GitHub once a day for a newer release'),
   rpcs: z
     .array(z.object({ chain: z.enum(chainNames), url: z.string(), custom: z.boolean() }))
     .describe('The RPC each chain uses'),
@@ -43,6 +45,7 @@ async function showSettings() {
     offline: settings.offlineMode,
     ui: settings.ui ?? 'app',
     logs: settings.logs === true,
+    updateCheck: settings.updateCheck !== false,
     rpcs: chainNames.map((chain) => {
       const active = activeRpcFor(settings, chains[chain].id)
       return { chain, url: active?.url ?? defaultRpcUrl(chain), custom: active !== null }
@@ -104,6 +107,17 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
     output: settingsOutput,
     run: async ({ args }) => {
       await setOfflineMode(args.mode === 'on')
+      return showSettings()
+    },
+  })
+
+  settings.command('update-check', {
+    description:
+      'Turn the daily update check on or off. When on, ethnym asks GitHub at most once a day, in the background, whether a newer release is out, and says so at a terminal. Never in offline mode; ETHNYM_NO_UPDATE_CHECK=1 also turns it off',
+    args: z.object({ mode: z.enum(['on', 'off']) }),
+    output: settingsOutput,
+    run: async ({ args }) => {
+      await setUpdateCheck(args.mode === 'on')
       return showSettings()
     },
   })

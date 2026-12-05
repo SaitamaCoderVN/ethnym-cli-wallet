@@ -1,9 +1,10 @@
-import { expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadLogs, logsOn } from '../src/lib/logs'
 import { loadContacts } from '../src/lib/contacts'
-import { closeDatabase, database, readDoc, transact, updateStore, writeDoc } from '../src/lib/store'
+import { Database } from 'bun:sqlite'
+import { closeDatabase, database, MIGRATIONS, type Migration, readDoc, setMigrations, transact, updateStore, writeDoc } from '../src/lib/store'
 import { loadTransactions, sentTransactions } from '../src/lib/transactions'
 import { insertWallets, walletCount } from '../src/lib/wallet-table'
 import { importSecretWallet, listWallets, loadState, loadWallets, resolveWallet, selectWallet } from '../src/lib/wallets'
@@ -132,4 +133,78 @@ test('thousands of wallets: one row each, found by address or id without reading
   const plan = (sql: string) => JSON.stringify(database().query(`EXPLAIN QUERY PLAN ${sql}`).all('x'))
   expect(plan('SELECT record FROM wallets WHERE address = ?')).toContain('wallets_by_address')
   expect(plan('SELECT record FROM wallets WHERE id = ?')).toContain('wallets_by_id')
+})
+
+describe('upgrading the database', () => {
+  const v2: Migration = {
+    version: 2,
+    about: 'A table',
+    up: (db) => db.exec("CREATE TABLE extra (x TEXT); INSERT INTO extra VALUES ('ran')"),
+  }
+  const snapshots = () => readdirSync(join(home.path(), 'pre-migration'))
+  const stored = (db: Database) => (db.query("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string }).value
+  afterEach(() => setMigrations(null))
+
+  test('a newer ethnym upgrades it once, after saving a copy', async () => {
+    await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+    setMigrations([...MIGRATIONS, v2])
+    expect(walletCount()).toBe(1)
+    expect(stored(database())).toBe('2')
+    expect(database().query('SELECT x FROM extra').all()).toEqual([{ x: 'ran' }])
+    // The copy is the database as it was, readable only by the user.
+    const [copy] = snapshots()
+    expect(copy).toMatch(/^ethnym-v1-.*\.db$/)
+    const file = join(home.path(), 'pre-migration', copy!)
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
+    const before = new Database(file, { readonly: true })
+    expect(stored(before)).toBe('1')
+    expect(before.query('SELECT count(*) AS n FROM wallets').get()).toEqual({ n: 1 })
+    before.close()
+    // Opening it again runs nothing more.
+    closeDatabase()
+    expect(walletCount()).toBe(1)
+    expect(database().query('SELECT count(*) AS n FROM extra').get()).toEqual({ n: 1 })
+    expect(snapshots()).toHaveLength(1)
+  })
+
+  test('an older ethnym leaves a newer database alone', async () => {
+    setMigrations([...MIGRATIONS, v2])
+    await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+    setMigrations(null)
+    await expect(listWallets()).rejects.toMatchObject({ code: 'DATABASE_TOO_NEW', hint: expect.stringContaining('ethnym update') })
+    setMigrations([...MIGRATIONS, v2])
+    expect(walletCount()).toBe(1)
+    expect(stored(database())).toBe('2')
+  })
+
+  test('a step that fails changes nothing, and says where the copy is', async () => {
+    await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+    setMigrations([
+      ...MIGRATIONS,
+      {
+        version: 2,
+        about: 'Breaks halfway',
+        up: (db) => {
+          db.exec('CREATE TABLE half (x TEXT)')
+          throw new Error('boom')
+        },
+      },
+    ])
+    await expect(listWallets()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: expect.stringContaining('boom'), hint: expect.stringContaining('pre-migration') })
+    setMigrations(null)
+    expect(walletCount()).toBe(1)
+    expect(stored(database())).toBe('1')
+    expect(database().query("SELECT name FROM sqlite_master WHERE name = 'half'").get()).toBeNull()
+  })
+
+  test('keeps the newest three copies', async () => {
+    await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
+    const steps = [...MIGRATIONS]
+    for (let version = 2; version <= 6; version++) {
+      steps.push({ version, about: `Step ${version}`, up: () => {} })
+      setMigrations([...steps])
+      expect(walletCount()).toBe(1)
+    }
+    expect(snapshots().map((f) => f.split('-')[1]).sort()).toEqual(['v3', 'v4', 'v5'])
+  })
 })

@@ -17,6 +17,7 @@ export type PanelId =
   | 'network'
   | 'rpc'
   | 'unlock'
+  | 'update'
   | 'safes'
   | 'safe-send'
   | 'safe-pending'
@@ -62,6 +63,7 @@ export const pages: [PageDef, ...PageDef[]] = [
       { id: 'network', title: 'Network' },
       { id: 'rpc', title: 'RPC' },
       { id: 'unlock', title: 'Unlocking for agents' },
+      { id: 'update', title: 'Update' },
     ],
   },
   // Not in the web wallet yet: last, so the pages before keep their numbers.

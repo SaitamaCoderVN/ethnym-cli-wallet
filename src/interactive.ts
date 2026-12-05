@@ -7,6 +7,8 @@ import type { InteractiveMode } from './lib/settings-store'
  */
 export async function runInteractive(mode: InteractiveMode): Promise<void> {
   const { setLogSource } = await import('./lib/logs')
+  const { checkInBackground } = await import('./lib/update')
+  await checkInBackground()
   if (mode === 'menu') {
     setLogSource('menu')
     const { runMenu } = await import('./menu')

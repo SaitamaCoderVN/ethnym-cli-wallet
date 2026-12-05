@@ -18,6 +18,8 @@ export type WalletErrorCode =
   | 'UNSAFE_TRANSACTION'
   | 'SAFE_NONCE_USED'
   | 'STORAGE_ERROR'
+  | 'DATABASE_TOO_NEW'
+  | 'UPDATE_FAILED'
   // Wallets
   | 'NO_WALLETS'
   | 'NO_WALLET_SELECTED'

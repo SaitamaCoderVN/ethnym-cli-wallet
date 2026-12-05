@@ -22,13 +22,16 @@ import {
   setDefaultChain,
   setInteractiveMode,
   setOfflineMode,
+  setUpdateCheck,
   useRpc,
 } from '../lib/settings-store'
 import { linkSshKey, listSshLinks, pickSshKey, unlinkSshKey } from '../lib/ssh-link'
 import { listSshIdentities } from '../lib/ssh-agent'
 import { touchIdStatus } from '../lib/touchid'
 import { hasTouchIdLink, linkTouchId, listTouchIdLinks, unlinkTouchId } from '../lib/touchid-link'
+import { applyUpdate, availableUpdate, checkForUpdate, NPM_UPDATE } from '../lib/update'
 import { normalizeSecret, withWalletErrors } from '../lib/wallets'
+import { VERSION } from '../version'
 import type { MenuState } from '.'
 import { ask, askFile, askSecret, choose, newPassword, p, run, showPrivately, walletPassword, yes } from './kit'
 
@@ -117,7 +120,14 @@ export async function settingsMenu(state: MenuState) {
           : `enter = ${(settings.confirm?.defaultButton ?? 'deny') === 'sign' ? 'Sign' : 'Deny'}, ${settings.confirm?.style ?? 'dialog'} style`,
     },
     { value: 'mode', label: 'What `ethnym` opens', hint: settings.ui === 'menu' ? 'these menus' : 'the full-screen app' },
+    { value: 'update', label: 'Update ethnym…', hint: availableUpdate() ? `${availableUpdate()} is out (this is ${VERSION})` : `this is ${VERSION}` },
+    { value: 'update-check', label: `Daily update check: ${settings.updateCheck === false ? 'off' : 'on'}`, hint: 'asks GitHub once a day, in the background' },
   ])
+  if (action === 'update') return updateMenu()
+  if (action === 'update-check') {
+    await setUpdateCheck(settings.updateCheck === false)
+    return p.log.success(`The daily update check is ${settings.updateCheck === false ? 'on' : 'off'}`)
+  }
   if (action === 'chain') {
     const chain = await choose('Default chain', chainNames.map((c) => ({ value: c, label: c })), state.chain)
     await setDefaultChain(chain)
@@ -283,4 +293,25 @@ function backupSummary(c: BackupCounts): string {
 
 function restoredSummary(c: Awaited<ReturnType<typeof restoreBackup>>): string {
   return `Restored ${c.wallets.added} wallets, ${c.contacts.added} contacts, ${c.transactions.added} sent transactions, ${c.safes.added} Safes (${c.wallets.skipped} wallets were already here)`
+}
+
+/** Checks for a newer release, and installs it after asking. */
+async function updateMenu() {
+  const check = await run('Asking GitHub for the latest release…', checkForUpdate, (c) =>
+    c.newer ? `ethnym ${c.latest!.version} is out (this is ${c.current})` : c.latest ? `ethnym ${c.current} is the latest release` : 'No release is published yet',
+  )
+  if (!check.newer) return
+  if (check.install.kind !== 'binary') {
+    return p.log.info(check.install.kind === 'npm' ? `This ethnym was installed with npm: update with \`${NPM_UPDATE}\`.` : 'This ethnym runs from source: pull and rebuild it.')
+  }
+  if (!(await yes(`Update to ${check.latest!.version}? It's checked against the release's SHA256SUMS (and its build provenance, with gh logged in), then replaces ${check.install.path}.`, true))) return
+  await run('Downloading…', () => applyUpdate(check), (done) =>
+    [
+      `Updated to ${done.to}. Quit and start ethnym again to use it.`,
+      done.provenance === 'verified' ? 'Provenance verified with gh.' : 'Provenance not checked: install the GitHub CLI (gh) and log in to check it.',
+      done.agentRunning ? 'The ethnym agent still runs the old version until it stops (`ethnym lock --all`).' : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  )
 }

@@ -23,6 +23,8 @@ export type Settings = WalletSettings & {
   confirm?: Partial<ConfirmPrefs>
   /** Whether logs (logs.ts) are kept. Off unless turned on. */
   logs?: boolean
+  /** Whether ethnym asks GitHub once a day for a newer release (update.ts). On unless turned off. */
+  updateCheck?: boolean
 }
 
 export type InteractiveMode = 'app' | 'menu'
@@ -115,6 +117,13 @@ export async function setLogs(on: boolean): Promise<Settings> {
   if (!on) await addLog({ action: 'logs.off', text: 'Turned logs off' })
   const saved = updateSettings((s) => ({ ...s, logs: on }))
   if (on) await addLog({ action: 'logs.on', text: 'Turned logs on' })
+  return saved
+}
+
+/** Turns the daily check for a newer release on or off. */
+export async function setUpdateCheck(on: boolean): Promise<Settings> {
+  const saved = updateSettings((s) => ({ ...s, updateCheck: on }))
+  await addLog({ action: 'settings.change', text: `Turned the daily update check ${on ? 'on' : 'off'}` })
   return saved
 }
 

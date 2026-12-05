@@ -24,6 +24,7 @@ export type LogSource = 'cli' | 'mcp' | 'app' | 'menu' | 'agent'
 /** What was done. Agents read these, so keep them stable: add new ones, don't rename. */
 export const LOG_ACTIONS = [
   'wallet.create',
+  'update',
   'wallet.import',
   'wallet.add-account',
   'wallet.delete',

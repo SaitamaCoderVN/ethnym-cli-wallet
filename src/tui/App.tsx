@@ -17,6 +17,8 @@ import { SafeSendPanel, SafesPanel } from './panels/Safe'
 import { SafeProposalsPanel } from './panels/SafeProposals'
 import { SendPanel } from './panels/Send'
 import { NetworkPanel, RpcPanel, UnlockPanel } from './panels/Settings'
+import { UpdatePanel } from './panels/Update'
+import { availableUpdate } from '../lib/update'
 import { WalletsPanel } from './panels/Wallets'
 import { AppStateProvider, PanelContext, useAppState } from './state'
 
@@ -122,6 +124,8 @@ function Shell() {
         return <RpcPanel />
       case 'unlock':
         return <UnlockPanel />
+      case 'update':
+        return <UpdatePanel />
       case 'safes':
         return <SafesPanel />
       case 'safe-send':
@@ -134,6 +138,8 @@ function Shell() {
   }
 
   const wallet = app.active
+  // What the daily check (or a check anywhere) found; read when the app's data reloads.
+  const update = useMemo(() => availableUpdate(), [app.revision])
   return (
     <Box flexDirection="column" paddingX={1}>
       <Text>
@@ -144,6 +150,7 @@ function Shell() {
         </Text>
         {wallet ? <Text color={app.session ? 'magenta' : undefined}>{'  '}{walletLabel(wallet)}</Text> : <Text dimColor>{'  '}no wallet selected</Text>}
         {app.offline ? <Text color="yellow">{'  '}offline</Text> : null}
+        {update ? <Text color="cyan">{'  '}ethnym {update} is out (Settings › Update)</Text> : null}
       </Text>
       <TabBar items={pages.map((p) => p.label)} active={nav.page} numbered />
 

@@ -6,6 +6,7 @@ import { registerSendCommands } from './commands/send'
 import { registerSettingsCommands } from './commands/settings'
 import { safe } from './commands/safe'
 import { registerUnlockCommands } from './commands/unlock'
+import { registerUpdateCommands } from './commands/update'
 import { wallet } from './commands/wallet'
 import { WalletError } from './lib/errors'
 import { isServingMcp } from './lib/input'
@@ -17,7 +18,8 @@ const cli = Cli.create('ethnym', {
   description: 'ETHnym wallet for humans and agents. Run with no arguments in a terminal to open the interactive UI.',
   // incur's updater polls the npm registry in the background and runs
   // `npm i -g <package.json name>`. Releases ship as @ethnym/cli (and as
-  // binaries on GitHub), not under package.json's name.
+  // binaries on GitHub), not under package.json's name. `ethnym update`
+  // (commands/update.ts) is ethnym's own.
   update: false,
 })
 
@@ -59,5 +61,6 @@ registerAssetCommands(cli)
 registerSendCommands(cli)
 registerSettingsCommands(cli)
 registerUnlockCommands(cli)
+registerUpdateCommands(cli)
 
 export default cli

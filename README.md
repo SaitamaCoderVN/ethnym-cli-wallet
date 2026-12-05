@@ -30,6 +30,18 @@ The package brings the prebuilt binary for your platform (macOS, Linux with glib
 
 `@ethnym/cli-beta` is the `develop` branch, for testing: `npm install --global @ethnym/cli-beta`. Both install an `ethnym` command, so have one at a time.
 
+### Updating
+
+```sh
+ethnym update --check    # is there a newer release?
+ethnym update            # install it (asks first; --yes without a terminal)
+```
+
+- **Checked like the installer checks it.** The latest release's build for your machine, from github.com, checked against the release's `SHA256SUMS` and, if the GitHub CLI is logged in, its build provenance. `ETHNYM_VERIFY=strict` refuses without the provenance check. The new binary then runs once (with an empty home of its own, so it can't touch your data before it's the ethnym in use), and replaces the old one in a single step. Any failure leaves the old one as it was. It's also under Settings in the app and the menus.
+- **npm installs** update with npm: `npm i -g @ethnym/cli@latest`. ethnym run from source updates with git.
+- **A daily check.** At most once a day, in the background, ethnym asks github.com whether a newer release is out, and says so after a command at a terminal, in the app's header and in the menus. It never runs in offline mode or in CI. Turn it off with `ethnym settings update-check off`, or `ETHNYM_NO_UPDATE_CHECK=1`.
+- **Your data upgrades itself.** The first run of a newer ethnym upgrades the database, after saving a copy to `~/.ethnym/pre-migration/` (the newest three are kept). An older ethnym refuses a newer database (`DATABASE_TOO_NEW`) rather than misread it: update again, or keep using the newer one.
+
 ## Usage
 
 ```sh
@@ -85,7 +97,7 @@ ethnym shamir open shares/main-share-1.txt shares/main-share-3.txt
 
 A secret phrase has accounts on any derivation path. `--path` takes `standard` (`m/44'/60'/0'/0/{n}`: MetaMask, Rabby, Trezor; the default), `ledger-live` (`m/44'/60'/{n}'/0/0`), `ledger-legacy` (`m/44'/60'/0'/{n}`, MyEtherWallet and MyCrypto too), or a path of your own with `{n}` where the account number goes. Saved accounts are named after their path ("Main · Account 2", "Main · Ledger Live 3", or the path itself), the same in the web wallet. In the app, `a` in Wallets browses the accounts page by page with balances: space picks, enter saves, `p` switches path, `c` takes your own, `g` jumps to an account.
 
-Everything is in one SQLite database, `~/.ethnym/ethnym.db` (or `$ETHNYM_HOME`), readable only by you: wallets (their keys encrypted with their passwords), contacts, settings, Safes, sent transactions and logs. Wallets are a row each, found by address or id from an index, so tens of thousands are fine. Every change is a transaction, so the app, the CLI and the agent can all write at once. Versions before the database kept JSON files there; the first run imports them and moves them to `~/.ethnym/pre-sqlite/`, kept (delete them once you're happy). To back up, use `ethnym backup export`, not a copy of the database: a copy taken while ethnym writes can be torn. Secrets are never command-line arguments: they're typed at a masked prompt, or piped with `--stdin`. Without a terminal, a password comes from `ETHNYM_PASSWORD` or `--password-file`, and commands that would show a secret refuse to run. Passkey wallets are listed and their addresses work, but only the web wallet can unlock them.
+Everything is in one SQLite database, `~/.ethnym/ethnym.db` (or `$ETHNYM_HOME`), readable only by you: wallets (their keys encrypted with their passwords), contacts, settings, Safes, sent transactions and logs. Wallets are a row each, found by address or id from an index, so tens of thousands are fine. Every change is a transaction, so the app, the CLI and the agent can all write at once. A newer ethnym upgrades the database itself (see [Updating](#updating)). Versions before the database kept JSON files there; the first run imports them and moves them to `~/.ethnym/pre-sqlite/`, kept (delete them once you're happy). To back up, use `ethnym backup export`, not a copy of the database: a copy taken while ethnym writes can be torn. Secrets are never command-line arguments: they're typed at a masked prompt, or piped with `--stdin`. Without a terminal, a password comes from `ETHNYM_PASSWORD` or `--password-file`, and commands that would show a secret refuse to run. Passkey wallets are listed and their addresses work, but only the web wallet can unlock them.
 
 ### Balances, sending and the address book
 
@@ -329,7 +341,7 @@ For the seven packages (and again for any new platform package), with npm 11.10 
 ### Build choices
 
 - **No config from the working directory.** Executables don't autoload `.env` or `bunfig.toml`.
-- **No self-update.** incur's updater is off. It would poll npm and run `npm i -g`.
+- **ethnym's own updater.** incur's is off: it would poll npm and run `npm i -g` under package.json's name. `ethnym update` checks a release the way the installer does.
 - **No React DevTools.** Ink's devtools module is swapped for an empty one at build time, so `DEV=true` can't load `react-devtools-core` from a local `node_modules`.
 - **Wide x64 support.** x64 builds use Bun's baseline runtime, which runs on CPUs without AVX2.
 - **macOS signatures.** macOS executables are ad-hoc signed. Before wide distribution, switch to Developer ID signing and notarization, and sign the Windows build, or Gatekeeper and SmartScreen will warn.
