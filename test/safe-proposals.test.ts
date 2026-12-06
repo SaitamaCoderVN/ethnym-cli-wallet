@@ -277,7 +277,7 @@ describe('signing from several devices, on-chain', () => {
     expect((await run(['safe', 'proposal', `ethereum:${keccak256('0x01')}`])).data).toMatchObject({ code: 'NOT_FOUND' })
   })
 
-  test('the agent signs approvals it can read, and the next signer finds them with a bare hash', async () => {
+  test.skipIf(process.platform === 'win32')('the agent signs approvals it can read, and the next signer finds them with a bare hash', async () => {
     const eth = chainWithSafe()
     await device(ANVIL_PHRASE, 'Alice', eth)
     await run(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])

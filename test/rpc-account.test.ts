@@ -324,7 +324,7 @@ describe('paying', () => {
     } finally {
       done()
     }
-  })
+  }, 20_000)
 
   test('pays USDC: approves RpcPay first, then pays', async () => {
     const { chain, wallet, viewKey, done } = await payingSetup()

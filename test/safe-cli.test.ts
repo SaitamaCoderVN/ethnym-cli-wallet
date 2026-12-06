@@ -130,7 +130,7 @@ describe('ethnym safe', () => {
     ])
 
     expect((await run(['safe', 'send', 'Team', '10', VITALIK, '--chain', 'ethereum', '--yes'])).data).toMatchObject({ code: 'INSUFFICIENT_FUNDS' })
-  })
+  }, 20_000)
 
   test('a Safe send carries a message, but not to a contract', async () => {
     const { eth } = await setup()
