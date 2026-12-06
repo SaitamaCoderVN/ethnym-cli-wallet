@@ -14,7 +14,7 @@ import { safeAbi } from '../src/lib/safe/abi'
 import { parseRef } from '../src/lib/safe/proposals'
 import { APPROVE_HASH_SELECTOR, approvalCall, decodeApproval, packSignatures, plainSafeTx, safeTxHashes } from '../src/lib/safe/safe-tx'
 import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
-import { addRpc, setLogs, useRpc } from '../src/lib/settings-store'
+import { addRpc, setLogs, selectRpc } from '../src/lib/settings-store'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
 import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
@@ -61,7 +61,7 @@ async function device(secret: string, name: string, eth: ReturnType<typeof mockC
   process.env.ETHNYM_HOME = home
   process.env.ETHNYM_PASSWORD = 'pw'
   await importSecretWallet({ secret, name, password: 'pw' })
-  await useRpc((await addRpc({ url: eth.url, chain: 'ethereum' })).id)
+  await selectRpc((await addRpc({ url: eth.url, chain: 'ethereum' })).id)
 }
 
 /** Sends a raw transaction to the mock chain, as another app (or an attacker) would. */
@@ -221,14 +221,14 @@ describe('signing from several devices, on-chain', () => {
     process.env.ETHNYM_HOME = home
     process.env.ETHNYM_PASSWORD = 'pw'
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Alice', password: 'pw' })
-    await useRpc((await addRpc({ url: base.url, chain: 'base' })).id)
+    await selectRpc((await addRpc({ url: base.url, chain: 'base' })).id)
     const created = await run(['safe', 'create', '--name', 'New', '--owner', OWNERS.join(','), '--threshold', '2', '--chain', 'base', '--yes'])
     const address = created.data.address
     // Funds for the Safe to send, as anyone could send them before it's deployed.
     expect((await run(['safe', 'send', 'New', '0.1', VITALIK, '--chain', 'base', '--yes'])).data).toMatchObject({ code: 'INSUFFICIENT_FUNDS' })
     const funded = mockChain({ chainId: 8453, safeContracts: true, balances: { [ANVIL[0]]: parseEther('1'), [address]: parseEther('1') } })
     chains.push(funded)
-    await useRpc((await addRpc({ url: funded.url, chain: 'base' })).id)
+    await selectRpc((await addRpc({ url: funded.url, chain: 'base' })).id)
 
     const proposed = await run(['safe', 'send', 'New', '0.1', VITALIK, '--chain', 'base', '--yes'])
     expect(proposed.data).toMatchObject({ mode: 'proposed', deployed: true, approvedBy: [ANVIL[0]] })

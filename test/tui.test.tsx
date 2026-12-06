@@ -6,7 +6,7 @@ import { encryptSecretPhrase } from '@/lib/ethnym-wallet'
 import { forgetSessionSecrets } from '@/lib/session-secrets'
 import { createShamirBackup, openShamirWallet, shamirWalletAccount } from '@/lib/shamir-wallet'
 import { addContact } from '../src/lib/contacts'
-import { addRpc, useRpc } from '../src/lib/settings-store'
+import { addRpc, selectRpc } from '../src/lib/settings-store'
 import { writeDoc } from '../src/lib/store'
 import { setPollingInterval } from '../src/lib/network'
 import { executeSend, prepareSend } from '../src/lib/send'
@@ -40,7 +40,7 @@ async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] =
       [MINE]: { name: 'Mine', symbol: 'MINE', decimals: 18, balances: {} },
     },
   })
-  await useRpc((await addRpc({ url: chain.url, chain: 'ethereum' })).id)
+  await selectRpc((await addRpc({ url: chain.url, chain: 'ethereum' })).id)
   const instance = render(<App />)
   const resize = async (cols: number) => {
     // ink-testing-library reports no rows, which makes Ink fall back to the real terminal's size.

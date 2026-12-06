@@ -214,7 +214,7 @@ export async function addRpc({ url, name, chain }: { url: string; name?: string 
 }
 
 /** Makes a saved RPC the active one for its chain. */
-export async function useRpc(query: string): Promise<RpcEntry> {
+export async function selectRpc(query: string): Promise<RpcEntry> {
   let entry!: RpcEntry
   updateSettings((settings) => {
     entry = findRpc(settings, query)

@@ -8,7 +8,7 @@ import { setPollingInterval } from '../src/lib/network'
 import { minimumReplacementFees, pendingTransactions } from '../src/lib/pending'
 import { prepareCancel, prepareSpeedUp } from '../src/lib/replace'
 import { executeSend, prepareSend } from '../src/lib/send'
-import { addRpc, setLogs, useRpc } from '../src/lib/settings-store'
+import { addRpc, setLogs, selectRpc } from '../src/lib/settings-store'
 import { loadTransactions } from '../src/lib/transactions'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
 import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
@@ -30,7 +30,7 @@ async function setup() {
     tokens: { [USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: { [ANVIL[0]]: 100_000_000n } } },
   })
   // Every lookup goes to the mock chain, not the network.
-  await useRpc((await addRpc({ url: chain.url, chain: 'ethereum' })).id)
+  await selectRpc((await addRpc({ url: chain.url, chain: 'ethereum' })).id)
   const { wallet } = await resolveWallet()
   const send = async (amount = '0.1', extra: Partial<Parameters<typeof prepareSend>[0]> = {}) =>
     executeSend(await prepareSend({ wallet, chain: 'ethereum', to: VITALIK, asset: { kind: 'native' }, amount, ...extra }), {}, { wait: false })

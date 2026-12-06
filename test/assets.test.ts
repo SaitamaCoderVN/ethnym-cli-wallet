@@ -9,7 +9,7 @@ import {
   removeCustomToken,
 } from '../src/lib/assets'
 import { addContact, contactAddress, findContact, removeContact, searchContacts } from '../src/lib/contacts'
-import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, rpcUrlFor, setOfflineMode, useRpc, validateUrl } from '../src/lib/settings-store'
+import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, rpcUrlFor, setOfflineMode, selectRpc, validateUrl } from '../src/lib/settings-store'
 import { ANVIL, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
 
@@ -84,8 +84,8 @@ describe('settings', () => {
       expect(await addRpc({ url: base.url, chain: 'ethereum' }).catch((e) => e.code)).toBe('CHAIN_MISMATCH')
       const m = await addRpc({ url: mainnet.url, name: 'Local', chain: 'ethereum' })
       const b = await addRpc({ url: base.url, chain: 'base' })
-      await useRpc('local')
-      await useRpc(b.id)
+      await selectRpc('local')
+      await selectRpc(b.id)
       expect(await rpcUrlFor('ethereum')).toBe(mainnet.url)
       expect(await rpcUrlFor('base')).toBe(base.url)
       // The web wallet reads activeRpc for mainnet; other chains go in activeRpcs.

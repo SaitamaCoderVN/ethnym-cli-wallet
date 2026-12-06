@@ -26,7 +26,7 @@ import {
   setInteractiveMode,
   setOfflineMode,
   setUpdateCheck,
-  useRpc,
+  selectRpc,
 } from '../lib/settings-store'
 import { linkSshKey, listSshLinks, pickSshKey, unlinkSshKey } from '../lib/ssh-link'
 import { listSshIdentities } from '../lib/ssh-agent'
@@ -277,7 +277,7 @@ async function rpcMenu(state: MenuState) {
     const url = await ask('URL (http or https)')
     const name = await ask('Name', { optional: true, placeholder: 'Alchemy' })
     const entry = await run(`Checking that it answers for ${state.chain}…`, () => addRpc({ url, name, chain: state.chain }), () => 'Saved')
-    if (await yes('Use it now?')) await useRpc(entry.id)
+    if (await yes('Use it now?')) await selectRpc(entry.id)
     return
   }
   if (pick === 'reset') {
@@ -289,7 +289,7 @@ async function rpcMenu(state: MenuState) {
     { value: 'use', label: 'Use it' },
     { value: 'remove', label: 'Remove it' },
   ])
-  if (what === 'use') await useRpc(entry.id)
+  if (what === 'use') await selectRpc(entry.id)
   else await removeRpc(entry.id)
   p.log.success(what === 'use' ? `${state.chain} now uses ${entry.url}` : 'Removed')
 }

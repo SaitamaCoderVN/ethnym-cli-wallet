@@ -9,7 +9,7 @@ import { executeSafeSend, prepareSafeSend } from '../src/lib/safe/safe-send'
 import { plainSafeTx, safeTxToJson } from '../src/lib/safe/safe-tx'
 import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
 import { SAFE_1_5_0 } from '../src/lib/safe/deployments'
-import { addRpc, useRpc } from '../src/lib/settings-store'
+import { addRpc, selectRpc } from '../src/lib/settings-store'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
 import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
@@ -46,8 +46,8 @@ async function setup() {
   })
   const base = mockChain({ chainId: 8453, safeContracts: true, balances: { [ANVIL[1]]: parseEther('1') } })
   chains.push(eth, base)
-  await useRpc((await addRpc({ url: eth.url, chain: 'ethereum' })).id)
-  await useRpc((await addRpc({ url: base.url, chain: 'base' })).id)
+  await selectRpc((await addRpc({ url: eth.url, chain: 'ethereum' })).id)
+  await selectRpc((await addRpc({ url: base.url, chain: 'base' })).id)
   return { eth, base }
 }
 
@@ -191,8 +191,8 @@ describe('ethnym safe', () => {
     const eth = mockChain({ chainId: 1, safeContracts: true, safes: { [OLD]: { owners: [ANVIL[0], VITALIK], threshold: 1, nonce: 7n, modules: [MODULE] } } })
     const base = mockChain({ chainId: 8453, safeContracts: true })
     chains.push(eth, base)
-    await useRpc((await addRpc({ url: eth.url, chain: 'ethereum' })).id)
-    await useRpc((await addRpc({ url: base.url, chain: 'base' })).id)
+    await selectRpc((await addRpc({ url: eth.url, chain: 'ethereum' })).id)
+    await selectRpc((await addRpc({ url: base.url, chain: 'base' })).id)
 
     expect((await run(['safe', 'import', VITALIK, '--name', 'Nope', '--chain', 'ethereum,base'])).data).toMatchObject({ code: 'NOT_FOUND' })
     const imported = await run(['safe', 'import', OLD, '--name', 'Old', '--chain', 'ethereum,base'])

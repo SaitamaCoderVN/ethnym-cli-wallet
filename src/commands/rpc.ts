@@ -5,7 +5,7 @@ import { canPrompt, confirm } from '../lib/prompt'
 import { checkCredits, newKey, requireRpcAccount, rpcAccount, signIn, signOut, summarize } from '../lib/rpc-account'
 import { executePayment, PAY_CHAIN_NAMES, PAY_WAIT_TEXT, type PreparedPayment, preparePayment } from '../lib/rpc-pay'
 import { creditsSeen, freeAllowances, keyHashOf } from '../lib/rpc-usage'
-import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, useRpc } from '../lib/settings-store'
+import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, selectRpc } from '../lib/settings-store'
 import { resolveWallet } from '../lib/wallets'
 import { showSettings, settingsOutput } from './settings'
 import { chainFrom, chainOption, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
@@ -202,7 +202,7 @@ export function rpcCommands() {
     output: rpcEntry,
     run: async ({ args, options }) => {
       const entry = await addRpc({ url: args.url, name: options.name, chain: await chainFrom(options.chain) })
-      if (options.use) await useRpc(entry.id)
+      if (options.use) await selectRpc(entry.id)
       return entry
     },
   })
@@ -211,7 +211,7 @@ export function rpcCommands() {
     description: 'Make a saved RPC the active one for its chain',
     args: z.object({ rpc: z.string().describe('Id, URL or name') }),
     output: rpcEntry,
-    run: ({ args }) => useRpc(args.rpc),
+    run: ({ args }) => selectRpc(args.rpc),
   })
 
   rpc.command('remove', {

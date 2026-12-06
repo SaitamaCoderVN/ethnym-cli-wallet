@@ -9,7 +9,7 @@ import { chainNames, chains, defaultRpcUrl } from '../../lib/chains'
 import { creditsSeen, describeCredits, describeFreeAllowance, freeAllowanceFor, keyHashOf } from '../../lib/rpc-usage'
 import { checkCredits, rpcAccount, signIn, signOut } from '../../lib/rpc-account'
 import { executePayment, PAY_CHAIN_NAMES, PAY_CHAINS, PAY_WAIT_TEXT, type PayChain, type PayToken, payOptions, type PreparedPayment, preparePayment } from '../../lib/rpc-pay'
-import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, useRpc } from '../../lib/settings-store'
+import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, selectRpc } from '../../lib/settings-store'
 import { linkSshKey, listSshLinks, pickSshKey, type SshLinkSummary, unlinkSshKey } from '../../lib/ssh-link'
 import { type Field, Form, type FormValues } from '../components/Form'
 import { Menu } from '../components/Menu'
@@ -114,7 +114,7 @@ export function RpcPanel() {
       const rpc = rpcs[cursor]
       if (input === 'a') return setMode('add')
       if (input === 'd') return act('Saving…', async () => (await resetRpc(app.chain), `${app.chain} uses zxstim-rpc again`))
-      if (key.return && rpc) return act('Saving…', async () => (await useRpc(rpc.id), `${app.chain} now uses ${rpc.name ?? rpc.url}`))
+      if (key.return && rpc) return act('Saving…', async () => (await selectRpc(rpc.id), `${app.chain} now uses ${rpc.name ?? rpc.url}`))
       if (input === 'x' && rpc) return act('Removing…', async () => (await removeRpc(rpc.id), `Removed ${rpc.name ?? rpc.url}`))
       if (input === 'l' || (input === 'p' && account)) {
         if (!wallet) return setStatus({ tone: 'error', text: 'Select a wallet first' })
