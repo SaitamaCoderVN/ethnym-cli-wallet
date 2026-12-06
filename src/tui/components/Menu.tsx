@@ -1,11 +1,13 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useRef, useState } from 'react'
+import { useKeys } from '../keys'
 
 export type MenuItem<T> = { label: string; value: T }
 
 type Props<T> = {
   items: MenuItem<T>[]
-  onSelect: (value: T) => void
+  /** May be async: a failure shows on the app's problem line. */
+  onSelect: (value: T) => void | Promise<unknown>
   initialIndex?: number
   /** Only an active menu takes keys and highlights its cursor. */
   active?: boolean
@@ -22,14 +24,14 @@ export function Menu<T>({ items, onSelect, initialIndex = 0, active = true }: Pr
     setIndexState(next)
   }
 
-  useInput(
+  useKeys(
     (input, key) => {
       const n = items.length
       if (key.upArrow || input === 'k') setIndex((indexRef.current - 1 + n) % n)
       else if (key.downArrow || input === 'j') setIndex((indexRef.current + 1) % n)
       else if (key.return) {
         const item = items[indexRef.current]
-        if (item) onSelect(item.value)
+        if (item) return onSelect(item.value)
       }
     },
     { isActive: active },

@@ -1,5 +1,6 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useRef, useState } from 'react'
+import { useLoad, useStateFor } from '../data'
 import { type Hex, parseGwei } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { findToken } from '../../lib/assets'
@@ -20,13 +21,13 @@ import {
   type Speed,
 } from '../../lib/send'
 import { loadGasStation } from '../../lib/gas-station'
-import type { Wallet } from '@/types/wallet'
 import { Form, type FormValues } from '../components/Form'
 import { type Passwords, ReviewSign } from '../components/ReviewSign'
 import { Busy } from '../components/Spinner'
 import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
 import { errorText, track } from '../util'
+import { useKeys } from '../keys'
 
 /** In place of a pending transaction: the send form's "change it". */
 type Replacing = { hash: Hex; nonce: number }
@@ -39,27 +40,29 @@ type Step =
 
 const START: FormValues = { what: 'native', speed: 'normal' }
 
+/** A new wallet or chain starts a new send: back to the form, with what was typed. */
+const toForm = (s: Step): Step => (s.kind === 'form' && !s.replace ? s : { kind: 'form', values: s.kind === 'review' || s.kind === 'form' ? s.values : START })
+const noError = () => undefined
+
 export function SendPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
-  const [step, setStep] = useState<Step>({ kind: 'form', values: START })
+  const wallet = app.active
+  // What a send belongs to: the wallet and chain it's from.
+  const key = `${wallet?.id}:${wallet?.address}:${app.chain}`
+  const [step, setStep] = useStateFor<Step>(key, toForm, { kind: 'form', values: START })
   const [busy, setBusy] = useState<string>()
-  const [error, setError] = useState<string>()
-  const [station, setStation] = useState<Wallet | null>(null)
+  const [error, setError] = useStateFor<string | undefined>(key, noError, undefined)
+  const station = useLoad('', loadGasStation).data ?? null
   /** The transaction whose outcome ends the wait: the last one broadcast. */
   const watching = useRef<Hex | null>(null)
-  const wallet = app.active
-
+  // For callbacks that outlive a render: the key now. A send started for
+  // another wallet or chain no longer changes what's shown.
+  const keyNow = useRef(key)
   useEffect(() => {
-    loadGasStation().then(setStation)
-  }, [app.revision])
+    keyNow.current = key
+  }, [key])
 
-  // A new wallet or chain starts a new send.
-  useEffect(() => {
-    watching.current = null
-    setStep((s) => (s.kind === 'form' && !s.replace ? s : { kind: 'form', values: s.kind === 'review' || s.kind === 'form' ? s.values : START }))
-    setError(undefined)
-  }, [wallet?.id, wallet?.address, app.chain])
 
   useEffect(() => setHint(step.kind === 'sent' ? 's speed up · c cancel · e send something else instead' : undefined), [step.kind, setHint])
 
@@ -79,7 +82,7 @@ export function SendPanel() {
     }
   }
 
-  useInput(
+  useKeys(
     (input) => {
       if (step.kind === 'done') {
         watching.current = null
@@ -105,7 +108,10 @@ export function SendPanel() {
   const sign = (prepared: PreparedSend, values: FormValues) => (passwords: Passwords) =>
     new Promise<void>((resolve, reject) => {
       let sent: Broadcast | undefined
+      const signedFor = key
+      const shown = () => keyNow.current === signedFor
       const done = (result: SendResult) => {
+        if (!shown()) return
         watching.current = null
         setStep({ kind: 'done', result, prepared })
         app.refresh()
@@ -117,8 +123,10 @@ export function SendPanel() {
           gasStationPassword: passwords.stationPassword,
           onBroadcast: (b) => {
             sent = b
-            watching.current = b.hash
-            setStep({ kind: 'sent', prepared, sent: b, values })
+            if (shown()) {
+              watching.current = b.hash
+              setStep({ kind: 'sent', prepared, sent: b, values })
+            }
             resolve()
           },
         },
@@ -132,7 +140,7 @@ export function SendPanel() {
         (e) => {
           if (!sent) return reject(e)
           const hash = sent.hash
-          if (watching.current === hash) setStep((s) => (s.kind === 'sent' && s.sent.hash === hash ? { ...s, error: errorText(e) } : s))
+          if (shown() && watching.current === hash) setStep((s) => (s.kind === 'sent' && s.sent.hash === hash ? { ...s, error: errorText(e) } : s))
         },
       )
     })
@@ -179,7 +187,7 @@ export function SendPanel() {
           </Text>
           {sent.explorerUrl && <Text dimColor>{sent.explorerUrl}</Text>}
         </Box>
-        {busy ? <Busy message={busy} /> : <Waiting since={step.sent.hash} />}
+        {busy ? <Busy message={busy} /> : <Waiting key={step.sent.hash} />}
         {step.error && <Text color="red">{step.error}</Text>}
         <Text dimColor>
           Taking too long? s sends it again with a higher fee; c cancels it (0 {symbol} to yourself, with its nonce); e sends something else in its place.
@@ -327,15 +335,14 @@ export function SendPanel() {
   )
 }
 
-/** "Waiting for it to be mined (12s)…", counting from when it's shown. */
-function Waiting({ since }: { since: string }) {
-  const [start, setStart] = useState(Date.now())
-  const [now, setNow] = useState(Date.now())
+/** "Waiting for it to be mined (12s)…", counting from when it's shown: key it by what it waits for. */
+function Waiting() {
+  const [start] = useState(() => Date.now())
+  const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    setStart(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
-  }, [since])
+  }, [])
   return <Busy message={`Waiting for it to be mined (${Math.max(0, Math.round((now - start) / 1000))}s)…`} />
 }
 

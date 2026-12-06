@@ -4,6 +4,7 @@ import { walletLabel } from '@/lib/wallet-meta'
 import { PUBLIC_MESSAGE } from '../../lib/message'
 import type { PreparedSend } from '../../lib/send'
 import { type Asks, askInsteadOfTouchId, signFields, signingMessage, typedPasswords, whoAsks } from '../signing'
+import { useAppState } from '../state'
 import { errorText, isTouchIdFailure, track } from '../util'
 import { Form, type FormValues } from './Form'
 
@@ -17,17 +18,20 @@ export type Passwords = { password?: string | undefined; stationPassword?: strin
  */
 export function ReviewSign({ prepared, onSign, onCancel }: { prepared: PreparedSend; onSign: (passwords: Passwords) => Promise<void>; onCancel: () => void }) {
   const payer = prepared.sponsorship?.gasStation ?? null
+  const { fail } = useAppState()
   const [asks, setAsks] = useState<Asks | null>(null)
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
 
   useEffect(() => {
     let live = true
-    whoAsks(prepared.wallet, payer).then((a) => live && setAsks(a))
+    whoAsks(prepared.wallet, payer)
+      .then((a) => live && setAsks(a))
+      .catch(fail)
     return () => {
       live = false
     }
-  }, [prepared, payer])
+  }, [prepared, payer, fail])
 
   if (!asks) return null
   const to = prepared.recipient.ensName ?? prepared.recipient.walletLabel

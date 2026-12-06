@@ -1,16 +1,19 @@
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { forgetSessionSecrets } from '@/lib/session-secrets'
 import type { Wallet } from '@/types/wallet'
 import type { getBalance } from '../lib/balance'
 import type { ChainName } from '../lib/chains'
 import { defaultChain, loadSettings, setDefaultChain, setOfflineMode } from '../lib/settings-store'
+import { availableUpdate } from '../lib/update'
 import { deselectWallet, loadState, loadWallets, selectedWallet, selectWallet } from '../lib/wallets'
+import { errorText } from './util'
 
 /**
  * What every panel shares: saved wallets, the selection, the session wallet
  * (a hidden or Shamir wallet, held in memory for as long as the UI runs and
  * never saved), the chain and offline mode. `refresh` reloads them after a
- * change; panels that show chain data reload on `revision`.
+ * change; panels that show chain data reload on `revision`. `fail` shows a
+ * failure no panel caught on the app's problem line, until the next key.
  */
 export type AppState = {
   revision: number
@@ -30,6 +33,13 @@ export type AppState = {
   setChain: (chain: ChainName) => Promise<void>
   offline: boolean
   setOffline: (offline: boolean) => Promise<void>
+  /** A newer ethnym the last update check found, if any. */
+  update: string | undefined
+  /** What last failed outside a panel's own status line, until the next key. */
+  problem: string | undefined
+  /** Shows a failure on the problem line: for async work nothing else catches. */
+  fail: (error: unknown) => void
+  dismissProblem: () => void
   /** Balance lookup. Tests pass a fake. */
   lookup?: typeof getBalance | undefined
 }
@@ -49,23 +59,31 @@ export function AppStateProvider({ children, lookup }: { children: ReactNode; lo
   const [session, setSession] = useState<Wallet | null>(null)
   const [chain, setChainState] = useState<ChainName>('ethereum')
   const [offline, setOfflineState] = useState(false)
+  const [problem, setProblem] = useState<string>()
+  const [update, setUpdate] = useState<string>()
 
-  const refresh = useCallback(() => setRevision((r) => r + 1), [])
-
+  const fail = useCallback((error: unknown) => setProblem(errorText(error)), [])
+  const dismissProblem = useCallback(() => setProblem(undefined), [])
+  // Reads what every panel shares. A slower earlier read that ends after a newer one is dropped.
+  const reads = useRef(0)
+  const load = useCallback(async () => {
+    const id = ++reads.current
+    const [list, state, settings, chainName] = await Promise.all([loadWallets(), loadState(), loadSettings(), defaultChain()])
+    if (id !== reads.current) return
+    setWallets(list)
+    setStored(selectedWallet(list, state) ?? null)
+    setChainState(chainName)
+    setOfflineState(settings.offlineMode)
+    setUpdate(availableUpdate())
+  }, [])
   useEffect(() => {
-    let live = true
-    ;(async () => {
-      const [list, state, settings, chainName] = await Promise.all([loadWallets(), loadState(), loadSettings(), defaultChain()])
-      if (!live) return
-      setWallets(list)
-      setStored(selectedWallet(list, state) ?? null)
-      setChainState(chainName)
-      setOfflineState(settings.offlineMode)
-    })().catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [revision])
+    load().catch(fail)
+  }, [load, fail])
+  // After a change: read it all again, and panels reload on the new revision.
+  const refresh = useCallback(() => {
+    setRevision((r) => r + 1)
+    load().catch(fail)
+  }, [load, fail])
 
   const openSession = useCallback((wallet: Wallet | null) => {
     setSession((current) => {
@@ -117,9 +135,13 @@ export function AppStateProvider({ children, lookup }: { children: ReactNode; lo
       setChain,
       offline,
       setOffline,
+      update,
+      problem,
+      fail,
+      dismissProblem,
       lookup,
     }),
-    [revision, refresh, wallets, stored, session, openSession, select, chain, setChain, offline, setOffline, lookup],
+    [revision, refresh, wallets, stored, session, openSession, select, chain, setChain, offline, setOffline, update, problem, fail, dismissProblem, lookup],
   )
   return <AppStateContext.Provider value={value}>{children}</AppStateContext.Provider>
 }

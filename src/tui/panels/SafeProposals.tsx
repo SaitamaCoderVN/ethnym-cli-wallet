@@ -1,5 +1,7 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
+import { useLoad } from '../data'
+import { withProgress } from '../../lib/progress'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import type { Wallet } from '@/types/wallet'
 import { copyToClipboard } from '../../lib/clipboard'
@@ -12,7 +14,6 @@ import {
   listProposals,
   type PreparedApproval,
   type Proposal,
-  type ProposalListing,
   prepareApproval,
   readProposal,
   rejectionFor,
@@ -28,6 +29,7 @@ import { moveCursor, ScrollList } from '../components/ScrollList'
 import { Busy } from '../components/Spinner'
 import { useAppState, usePanel } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
+import { useKeys } from '../keys'
 
 const HINT = 'enter open · p paste a link · c copy link · x forget'
 
@@ -51,28 +53,28 @@ function deviceWallets(app: ReturnType<typeof useAppState>): Wallet[] {
 export function SafeProposalsPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
-  const [listed, setListed] = useState<ProposalListing[] | null>(null)
   const [mode, setMode] = useState<Mode>({ kind: 'list' })
   const [cursor, setCursor] = useState(0)
   const [confirming, setConfirming] = useState<string>()
   const [status, setStatus] = useState<Status>()
-  const [busy, setBusy] = useState<string>()
+  const [actionBusy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
   const [reload, setReload] = useState(0)
 
   useEffect(() => setHint(mode.kind === 'list' ? HINT : undefined), [mode.kind, setHint])
-  // Read from the chain only while the panel is in view.
-  useEffect(() => {
-    if (!active || mode.kind !== 'list') return
-    let live = true
-    track(setBusy, 'Reading proposals from the chain…', () => listProposals())
-      .then((l) => live && setListed(l))
-      .catch((e) => live && setStatus({ tone: 'error', text: errorText(e) }))
-      .finally(() => live && setBusy(undefined))
-    return () => {
-      live = false
-    }
-  }, [active, mode.kind, app.revision, reload])
+  // Read from the chain only while the panel is in view, with what the read says it's doing.
+  const [reading, setReading] = useState<{ at: string; message: string }>()
+  const readingAt = `${reload}#${app.revision}`
+  const proposals = useLoad(
+    String(reload),
+    () => {
+      const at = readingAt
+      return withProgress((message) => setReading({ at, message }), listProposals)
+    },
+    { skip: !active || mode.kind !== 'list', onError: (e) => setStatus({ tone: 'error', text: errorText(e) }) },
+  )
+  const listed = proposals.data ?? null
+  const busy = actionBusy ?? (proposals.loading ? (reading?.at === readingAt ? reading.message : 'Reading proposals from the chain…') : undefined)
 
   const copy = async (share: ShareLink | null) => {
     if (!share) return setStatus({ tone: 'error', text: 'No link for this one yet' })
@@ -101,7 +103,7 @@ export function SafeProposalsPanel() {
 
   const items = (listed ?? []).filter((l) => l.proposal)
 
-  useInput(
+  useKeys(
     async (input, key) => {
       const moved = moveCursor(input, key, cursor, items.length)
       if (moved !== undefined) {
@@ -131,7 +133,7 @@ export function SafeProposalsPanel() {
     { isActive: active && mode.kind === 'list' && !busy },
   )
 
-  useInput(
+  useKeys(
     async (input, key) => {
       if (mode.kind !== 'details') return
       const { proposal, share } = mode
@@ -144,7 +146,7 @@ export function SafeProposalsPanel() {
     { isActive: active && mode.kind === 'details' && !busy },
   )
 
-  useInput(
+  useKeys(
     async (input) => {
       if (mode.kind !== 'done') return
       if (input === 'c' && mode.result.mode === 'approve') return copy(mode.result.share)

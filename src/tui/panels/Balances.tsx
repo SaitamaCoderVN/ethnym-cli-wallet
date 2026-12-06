@@ -1,5 +1,6 @@
-import { Box, Text, useInput } from 'ink'
-import { useEffect, useRef, useState } from 'react'
+import { Box, Text } from 'ink'
+import { useEffect, useState } from 'react'
+import { useLoad } from '../data'
 import { walletLabel } from '@/lib/wallet-meta'
 import {
   addCustomNft,
@@ -18,6 +19,7 @@ import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
 import { Busy } from '../components/Spinner'
 import { errorText, type Status, toneColor, track } from '../util'
+import { useKeys } from '../keys'
 
 type Data = { native: Balance; tokens: TokenBalance[]; nfts: NftHolding[] }
 type State = { status: 'idle' } | { status: 'loading'; message: string } | { status: 'done'; data: Data } | { status: 'error'; message: string }
@@ -38,34 +40,52 @@ export function BalancesPanel() {
   const [busy, setBusy] = useState<string>()
   const [tab, setTab] = useState<'tokens' | 'nfts'>('tokens')
   const [cursor, setCursor] = useState(0)
-  const [state, setState] = useState<State>({ status: 'idle' })
   const [tick, setTick] = useState(0)
-  // Ignore a slow earlier lookup that finishes after a newer one.
-  const latest = useRef(0)
   const target = other ?? app.active?.address
+  // What the lookup says it's doing, for the lookup it came from.
+  const [progress, setProgress] = useState<{ lookup: string; message: string }>()
+  const scope = `${target}:${app.chain}:${tick}`
+  const lookupNow = `${scope}#${app.revision}`
+  const balances = useLoad(
+    scope,
+    async (): Promise<{ ok: true; data: Data } | { ok: false; message: string }> => {
+      if (!target) return { ok: false, message: 'No wallet' }
+      const at = lookupNow
+      const lookup = app.lookup ?? getBalance
+      try {
+        const data = await withProgress(
+          (message) => setProgress({ lookup: at, message }),
+          async () => {
+            const native = await lookup({ target, chain: app.chain })
+            const [tokens, nfts] = await Promise.all([
+              getTokenBalances({ owner: native.address, chain: app.chain }).catch(() => []),
+              getNftHoldings({ owner: native.address, chain: app.chain }).catch(() => []),
+            ])
+            return { native, tokens, nfts }
+          },
+        )
+        return { ok: true, data }
+      } catch (e) {
+        return { ok: false, message: errorText(e) }
+      }
+    },
+    { skip: !target || app.offline },
+  )
+  const state: State = !target
+    ? { status: 'idle' }
+    : app.offline
+      ? { status: 'error', message: 'Offline mode is on, so balances are not loaded.' }
+      : balances.loading || !balances.data
+        ? { status: 'loading', message: progress?.lookup === lookupNow ? progress.message : `Getting balances on ${app.chain}…` }
+        : balances.data.ok
+          ? { status: 'done', data: balances.data.data }
+          : { status: 'error', message: balances.data.message }
 
   useEffect(() => setHint(looking || adding ? undefined : other ? `${HINT} · b back to the wallet` : HINT), [looking, adding, other, setHint])
   useEffect(() => setTyping(looking || adding), [looking, adding, setTyping])
 
-  useEffect(() => {
-    if (!target) return setState({ status: 'idle' })
-    if (app.offline) return setState({ status: 'error', message: 'Offline mode is on, so balances are not loaded.' })
-    const id = ++latest.current
-    setState({ status: 'loading', message: `Getting balances on ${app.chain}…` })
-    const lookup = app.lookup ?? getBalance
-    const show = (message: string) => id === latest.current && setState({ status: 'loading', message })
-    withProgress(show, async () => {
-      const native = await lookup({ target, chain: app.chain })
-      const [tokens, nfts] = await Promise.all([
-        getTokenBalances({ owner: native.address, chain: app.chain }).catch(() => []),
-        getNftHoldings({ owner: native.address, chain: app.chain }).catch(() => []),
-      ])
-      if (id === latest.current) setState({ status: 'done', data: { native, tokens, nfts } })
-    }).catch((e) => id === latest.current && setState({ status: 'error', message: errorText(e) }))
-  }, [target, app.chain, app.offline, app.revision, app.lookup, tick])
-
   const rows = state.status === 'done' ? (tab === 'tokens' ? state.data.tokens.length : state.data.nfts.length) : 0
-  useInput(
+  useKeys(
     (input, key) => {
       const moved = moveCursor(input, key, cursor, rows)
       if (moved !== undefined) return setCursor(moved)

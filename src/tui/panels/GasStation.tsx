@@ -1,26 +1,25 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
+import { useLoad } from '../data'
 import { type Address, getAddress, isAddressEqual } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { gasStationAddress, setGasStation } from '../../lib/gas-station'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { errorText, type Status, toneColor } from '../util'
+import { useKeys } from '../keys'
 
 /** The gas station: the saved wallet that pays the gas for delegated wallets. */
 export function GasStationPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
-  const [current, setCurrent] = useState<Address | null>(null)
+  const current = useLoad('', gasStationAddress).data ?? null
   const [cursor, setCursor] = useState(0)
   const [status, setStatus] = useState<Status>()
   const wallets = app.wallets.filter((w) => !isPasskeyWallet(w))
   const isCurrent = (address: string) => current !== null && isAddressEqual(current, address as Address)
   const saved = current ? wallets.find((w) => isCurrent(w.address)) : undefined
 
-  useEffect(() => {
-    gasStationAddress().then(setCurrent)
-  }, [app.revision])
   useEffect(() => setHint(`↑↓ move · enter make it the gas station${current ? ' · x none' : ''}`), [setHint, current])
 
   const act = async (run: () => Promise<string>) => {
@@ -32,7 +31,7 @@ export function GasStationPanel() {
     }
   }
 
-  useInput(
+  useKeys(
     (input, key) => {
       const moved = moveCursor(input, key, cursor, wallets.length)
       if (moved !== undefined) return setCursor(moved)

@@ -1,6 +1,7 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
-import type { RpcEntry } from '@/types/setting'
+import { useLoad } from '../data'
+import type { Wallet } from '@/types/wallet'
 import { isPasskeyWallet, needsPassword, walletLabel } from '@/lib/wallet-meta'
 import { accountPrivateKey } from '../../lib/account-key'
 import { agentRequest, ensureAgent, unwrap } from '../../lib/agent/client'
@@ -10,25 +11,27 @@ import { creditsSeen, describeCredits, describeFreeAllowance, freeAllowanceFor, 
 import { checkCredits, rpcAccount, signIn, signOut } from '../../lib/rpc-account'
 import { executePayment, PAY_CHAIN_NAMES, PAY_CHAINS, PAY_WAIT_TEXT, type PayChain, type PayToken, payOptions, type PreparedPayment, preparePayment } from '../../lib/rpc-pay'
 import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, selectRpc } from '../../lib/settings-store'
-import { linkSshKey, listSshLinks, pickSshKey, type SshLinkSummary, unlinkSshKey } from '../../lib/ssh-link'
+import { linkSshKey, listSshLinks, pickSshKey, unlinkSshKey } from '../../lib/ssh-link'
 import { type Field, Form, type FormValues } from '../components/Form'
 import { Menu } from '../components/Menu'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { ANSWER_TEXT, previewConfirmDialog } from '../../lib/agent/preview'
-import { type ConfirmPrefs, type ConfirmStyle, confirmPrefs, setConfirmPrefs } from '../../lib/settings-store'
-import { type TouchIdStatus, touchIdStatus } from '../../lib/touchid'
-import { linkTouchId, listTouchIdLinks, type TouchIdLinkSummary, unlinkTouchId } from '../../lib/touchid-link'
+import { type ConfirmStyle, confirmPrefs, setConfirmPrefs } from '../../lib/settings-store'
+import { touchIdStatus } from '../../lib/touchid'
+import { linkTouchId, listTouchIdLinks, unlinkTouchId } from '../../lib/touchid-link'
 import { BLANK_FOR_TOUCH_ID, errorText, knownPassword, passwordFor, type Status, toneColor, track } from '../util'
+import { useKeys } from '../keys'
 
 /** The default chain, and offline mode. */
 export function NetworkPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
   useEffect(() => setHint('↑↓ move · enter use this chain · f offline mode on/off'), [setHint])
-  useInput(
+  useKeys(
     (input) => {
-      if (input === 'f') app.setOffline(!app.offline)
+      if (input === 'f') return app.setOffline(!app.offline)
+      return undefined
     },
     { isActive: active },
   )
@@ -52,18 +55,19 @@ export function NetworkPanel() {
 export function RpcPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
-  const [rpcs, setRpcs] = useState<RpcEntry[]>([])
-  const [current, setCurrent] = useState<RpcEntry | null>(null)
   const [cursor, setCursor] = useState(0)
   const [mode, setMode] = useState<'view' | 'add' | 'login' | 'pay' | 'review'>('view')
   const [review, setReview] = useState<{ prepared: PreparedPayment; password: string }>()
   const [showKey, setShowKey] = useState(false)
   const [status, setStatus] = useState<Status>()
   const [busy, setBusy] = useState<string>()
-  const [known, setKnown] = useState<string>()
   const chainId = chains[app.chain].id
   const wallet = app.active
   const account = rpcAccount()
+  const settings = useLoad(String(chainId), loadSettings).data
+  const rpcs = settings?.rpcList.filter((r) => r.chainId === chainId) ?? []
+  const current = settings ? activeRpcFor(settings, chainId) : null
+  const known = useKnownPassword(wallet)
 
   useEffect(
     () =>
@@ -76,13 +80,6 @@ export function RpcPanel() {
       ),
     [mode, setHint, account],
   )
-  useEffect(() => {
-    loadSettings().then((s) => {
-      setRpcs(s.rpcList.filter((r) => r.chainId === chainId))
-      setCurrent(activeRpcFor(s, chainId))
-    })
-    if (wallet) knownPassword(wallet).then(setKnown)
-  }, [chainId, app.revision, wallet])
 
   const act = async (first: string, run: () => Promise<string>) => {
     try {
@@ -96,7 +93,7 @@ export function RpcPanel() {
     }
   }
 
-  useInput(
+  useKeys(
     (input, key) => {
       if (mode === 'review' && review) {
         if (key.escape) return (setMode('view'), setReview(undefined))
@@ -189,10 +186,10 @@ export function RpcPanel() {
       const token = (v.token ?? options[0]!.token) as PayToken
       const amount = v[`amount-${token}`] ?? options.find((o) => o.token === token)!.tiers[0]!
       try {
-        const password = await passwordOf(v)
+        const typed = await passwordOf(v)
         const prepared = await track(setBusy, 'Preparing the payment…', () => preparePayment({ payer: wallet, chain, token, amount }))
         setStatus(undefined)
-        setReview({ prepared, password })
+        setReview({ prepared, password: typed })
         setMode('review')
       } catch (e) {
         setStatus({ tone: 'error', text: errorText(e) })
@@ -290,25 +287,40 @@ const MAC = process.platform === 'darwin'
 /** The confirmation styles, in the order s cycles through them. Touch ID is macOS only. */
 const STYLES: ConfirmStyle[] = MAC ? ['dialog', 'alert', 'touchid'] : ['dialog', 'alert']
 
+/** The keys the ethnym agent holds; none when it isn't running. */
+async function agentStatusKeys(): Promise<AgentKey[]> {
+  try {
+    const status = await agentRequest({ type: 'status' })
+    return status?.ok ? (status.keys ?? []) : []
+  } catch {
+    return []
+  }
+}
+
+/** The wallet's password if this session already knows it, else undefined. */
+function useKnownPassword(wallet: Wallet | null): string | undefined {
+  return useLoad(wallet?.id ?? '', async () => (wallet ? knownPassword(wallet) : undefined)).data
+}
+
 /** Unlocking: the ethnym agent, ssh-agent links, and Touch ID links. */
 export function UnlockPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
-  const [keys, setKeys] = useState<AgentKey[] | null>(null)
-  const [links, setLinks] = useState<SshLinkSummary[]>([])
-  const [touchLinks, setTouchLinks] = useState<TouchIdLinkSummary[]>([])
-  const [touch, setTouch] = useState<TouchIdStatus>()
   const [mode, setMode] = useState<'view' | 'unlock' | 'link' | 'touchid'>('view')
   const [status, setStatus] = useState<Status>()
   const [busy, setBusy] = useState<string>()
-  const [known, setKnown] = useState<string>()
   const [tick, setTick] = useState(0)
   const wallet = app.stored
-
-  const [prefs, setPrefs] = useState<ConfirmPrefs>()
-  useEffect(() => {
-    confirmPrefs().then(setPrefs)
-  }, [tick])
+  // Read again after every change here (tick) and in the app.
+  const version = String(tick)
+  const prefs = useLoad(version, confirmPrefs).data
+  const links = useLoad(version, listSshLinks).data ?? []
+  const touchLinks = useLoad(version, listTouchIdLinks, { skip: !MAC }).data ?? []
+  const touch = useLoad(version, touchIdStatus, { skip: !MAC }).data
+  const agentKeys = useLoad(version, agentStatusKeys, { skip: process.platform === 'win32' }).data
+  // No agent on Windows; null while it's being asked.
+  const keys = process.platform === 'win32' ? [] : (agentKeys ?? null)
+  const known = useKnownPassword(wallet)
   useEffect(
     () =>
       setHint(
@@ -318,18 +330,6 @@ export function UnlockPanel() {
       ),
     [mode, setHint],
   )
-  useEffect(() => {
-    listSshLinks().then(setLinks)
-    if (MAC) {
-      listTouchIdLinks().then(setTouchLinks)
-      touchIdStatus().then(setTouch)
-    }
-    if (wallet) knownPassword(wallet).then(setKnown)
-    if (process.platform === 'win32') return setKeys([])
-    agentRequest({ type: 'status' })
-      .then((s) => setKeys(s?.ok ? (s.keys ?? []) : []))
-      .catch(() => setKeys([]))
-  }, [tick, app.revision, wallet])
   const touchLinked = Boolean(wallet && touchLinks.some((l) => l.address.toLowerCase() === wallet.address.toLowerCase()))
 
   const act = async (first: string, run: () => Promise<string>) => {
@@ -344,7 +344,7 @@ export function UnlockPanel() {
     }
   }
 
-  useInput(
+  useKeys(
     (input) => {
       if (input === 'd' && prefs) return act('Saving…', async () => (await setConfirmPrefs({ defaultButton: prefs.defaultButton === 'deny' ? 'sign' : 'deny' }), 'Saved'))
       if (input === 's' && prefs) {

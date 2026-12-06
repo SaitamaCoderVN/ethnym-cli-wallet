@@ -1,6 +1,6 @@
 import { writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
 import { type Die, diceHash, diceToWalletSecret, formatRolls, normalizeRolls, rollWarnings } from '@/lib/dice-wallet'
 import { secretToString } from '@/lib/ethnym-wallet'
@@ -37,11 +37,11 @@ import { hasTouchIdLink } from '../../lib/touchid-link'
 import { Form, type FormValues } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
-import { withProgress } from '../../lib/progress'
 import { BLANK_FOR_TOUCH_ID, errorText, knownPassword, passwordFor, type Status, toneColor, track } from '../util'
 import { type AccountBrowser, openAccounts } from '../../lib/accounts'
 import { AccountExplorer } from './Accounts'
 import { ShamirCreate, ShamirOpen } from './Shamir'
+import { useKeys } from '../keys'
 
 type Mode =
   | 'list'
@@ -87,7 +87,7 @@ export function WalletsPanel() {
     setMode(next)
   }
 
-  useInput(
+  useKeys(
     async (input, key) => {
       const moved = moveCursor(input, key, cursor, app.wallets.length)
       if (moved !== undefined) return setCursor(moved)
@@ -325,14 +325,17 @@ function WithPassword({
   onDone: (message: string) => void
   onCancel: () => void
 }) {
+  const { fail } = useAppState()
   const [known, setKnown] = useState<string | undefined | null>(null)
   const [touchId, setTouchId] = useState(false)
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
   useEffect(() => {
-    knownPassword(wallet).then((p) => setKnown(alwaysAsk ? undefined : p))
-    if (!alwaysAsk) hasTouchIdLink(wallet).then(setTouchId)
-  }, [wallet, alwaysAsk])
+    knownPassword(wallet)
+      .then((p) => setKnown(alwaysAsk ? undefined : p))
+      .catch(fail)
+    if (!alwaysAsk) hasTouchIdLink(wallet).then(setTouchId).catch(fail)
+  }, [wallet, alwaysAsk, fail])
   if (known === null) return <Text dimColor>…</Text>
   const asks = needsPassword(wallet) && known === undefined
   const fields = [
@@ -376,6 +379,34 @@ const KIND_OPTIONS = [
   { label: 'Shamir shares', value: 'shamir' },
 ]
 
+/** The new wallet form's fields, for the kind and randomness chosen. */
+const createFields = (v: FormValues) => {
+  if (v.kind === 'shamir') return [{ key: 'kind', label: 'Kind', kind: 'choice' as const, options: KIND_OPTIONS }]
+  const methods = [
+    { label: 'System randomness', value: 'random' },
+    { label: 'Six-sided dice', value: 'd6' },
+    { label: '16-sided dice', value: 'd16' },
+    ...(v.kind === 'private-key' ? [{ label: 'Vanity address', value: 'vanity' }] : []),
+  ]
+  const method = methods.some((m) => m.value === v.method) ? v.method : 'random'
+  return [
+    { key: 'name', label: 'Name', kind: 'text' as const, placeholder: 'Main' },
+    { key: 'kind', label: 'Kind', kind: 'choice' as const, options: KIND_OPTIONS },
+    { key: 'method', label: 'Randomness', kind: 'choice' as const, options: methods },
+    ...(method === 'd6' || method === 'd16'
+      ? [{ key: 'rolls', label: method === 'd6' ? 'Rolls (1-6; 50+ for 12 words, 99+ otherwise)' : 'Rolls (0-9, a-f; 32 for 12 words, 64 otherwise)', kind: 'text' as const }]
+      : []),
+    ...(method === 'vanity'
+      ? [
+          { key: 'prefix', label: 'Address starts with (hex)', kind: 'text' as const, optional: true },
+          { key: 'suffix', label: 'Address ends with (hex)', kind: 'text' as const, optional: true },
+        ]
+      : []),
+    { key: 'password', label: 'Password', kind: 'secret' as const },
+    { key: 'confirm', label: 'Password again', kind: 'secret' as const },
+  ]
+}
+
 function CreateWallet({ onDone, onCancel, onShamir }: { onDone: (m: string) => void; onCancel: () => void; onShamir: () => void }) {
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
@@ -385,7 +416,7 @@ function CreateWallet({ onDone, onCancel, onShamir }: { onDone: (m: string) => v
   const { active } = usePanel()
 
   useEffect(() => () => controller.abort(), [controller])
-  useInput(
+  useKeys(
     (input) => {
       if (!result) return
       if (input === 's' && result.steps) return setShowSteps((v) => !v)
@@ -416,33 +447,6 @@ function CreateWallet({ onDone, onCancel, onShamir }: { onDone: (m: string) => v
         </Text>
       </Box>
     )
-  }
-
-  const fields = (v: FormValues) => {
-    if (v.kind === 'shamir') return [{ key: 'kind', label: 'Kind', kind: 'choice' as const, options: KIND_OPTIONS }]
-    const methods = [
-      { label: 'System randomness', value: 'random' },
-      { label: 'Six-sided dice', value: 'd6' },
-      { label: '16-sided dice', value: 'd16' },
-      ...(v.kind === 'private-key' ? [{ label: 'Vanity address', value: 'vanity' }] : []),
-    ]
-    const method = methods.some((m) => m.value === v.method) ? v.method : 'random'
-    return [
-      { key: 'name', label: 'Name', kind: 'text' as const, placeholder: 'Main' },
-      { key: 'kind', label: 'Kind', kind: 'choice' as const, options: KIND_OPTIONS },
-      { key: 'method', label: 'Randomness', kind: 'choice' as const, options: methods },
-      ...(method === 'd6' || method === 'd16'
-        ? [{ key: 'rolls', label: method === 'd6' ? 'Rolls (1-6; 50+ for 12 words, 99+ otherwise)' : 'Rolls (0-9, a-f; 32 for 12 words, 64 otherwise)', kind: 'text' as const }]
-        : []),
-      ...(method === 'vanity'
-        ? [
-            { key: 'prefix', label: 'Address starts with (hex)', kind: 'text' as const, optional: true },
-            { key: 'suffix', label: 'Address ends with (hex)', kind: 'text' as const, optional: true },
-          ]
-        : []),
-      { key: 'password', label: 'Password', kind: 'secret' as const },
-      { key: 'confirm', label: 'Password again', kind: 'secret' as const },
-    ]
   }
 
   const submit = async (v: FormValues) => {
@@ -488,37 +492,38 @@ function CreateWallet({ onDone, onCancel, onShamir }: { onDone: (m: string) => v
   return (
     <Box flexDirection="column" gap={1}>
       <Text bold>New wallet</Text>
-      <Form fields={fields} initial={{ kind: '12-words', method: 'random' }} onSubmit={submit} onCancel={onCancel} busy={busy} error={error} submitLabel="Create" />
+      <Form fields={createFields} initial={{ kind: '12-words', method: 'random' }} onSubmit={submit} onCancel={onCancel} busy={busy} error={error} submitLabel="Create" />
     </Box>
   )
 }
 
+/** The import form's fields: from a file, or from a secret. */
+const importFields = (v: FormValues) =>
+  v.from === 'file'
+    ? [
+        { key: 'from', label: 'Import', kind: 'choice' as const, options: FROM },
+        { key: 'path', label: 'Keystore or export file (.json)', kind: 'text' as const },
+        { key: 'name', label: 'Name (for a keystore from another wallet)', kind: 'text' as const, optional: true },
+        { key: 'password', label: "Its password (for a keystore from another wallet)", kind: 'secret' as const, optional: true },
+      ]
+    : [
+        { key: 'from', label: 'Import', kind: 'choice' as const, options: FROM },
+        { key: 'name', label: 'Name', kind: 'text' as const },
+        { key: 'secret', label: 'Secret phrase or private key', kind: 'secret' as const },
+        { key: 'password', label: 'New password', kind: 'secret' as const },
+        { key: 'confirm', label: 'Password again', kind: 'secret' as const },
+      ]
+
 function ImportWallet({ onDone, onCancel }: { onDone: (m: string) => void; onCancel: () => void }) {
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
-
-  const fields = (v: FormValues) =>
-    v.from === 'file'
-      ? [
-          { key: 'from', label: 'Import', kind: 'choice' as const, options: FROM },
-          { key: 'path', label: 'Keystore or export file (.json)', kind: 'text' as const },
-          { key: 'name', label: 'Name (for a keystore from another wallet)', kind: 'text' as const, optional: true },
-          { key: 'password', label: "Its password (for a keystore from another wallet)", kind: 'secret' as const, optional: true },
-        ]
-      : [
-          { key: 'from', label: 'Import', kind: 'choice' as const, options: FROM },
-          { key: 'name', label: 'Name', kind: 'text' as const },
-          { key: 'secret', label: 'Secret phrase or private key', kind: 'secret' as const },
-          { key: 'password', label: 'New password', kind: 'secret' as const },
-          { key: 'confirm', label: 'Password again', kind: 'secret' as const },
-        ]
 
   const submit = async (v: FormValues) => {
     setError(undefined)
     try {
       if (v.from === 'file') {
         setBusy('Reading the file…')
-        const json = JSON.parse(await Bun.file((v.path ?? '').trim()).text())
+        const json: unknown = JSON.parse(await Bun.file((v.path ?? '').trim()).text())
         const result = await track(setBusy, 'Importing…', () => importKeystores(json, { name: v.name || undefined, password: async () => v.password ?? '' }))
         const skipped = result.skipped.length ? `, ${result.skipped.length} already here` : ''
         return onDone(`Imported ${result.imported.map((w) => w.label).join(', ') || 'nothing'}${skipped}`)
@@ -537,7 +542,7 @@ function ImportWallet({ onDone, onCancel }: { onDone: (m: string) => void; onCan
   return (
     <Box flexDirection="column" gap={1}>
       <Text bold>Import a wallet</Text>
-      <Form fields={fields} initial={{ from: 'secret' }} onSubmit={submit} onCancel={onCancel} busy={busy} error={error} submitLabel="Import" />
+      <Form fields={importFields} initial={{ from: 'secret' }} onSubmit={submit} onCancel={onCancel} busy={busy} error={error} submitLabel="Import" />
     </Box>
   )
 }
@@ -549,7 +554,7 @@ const FROM = [
 
 function Receive({ wallet, onClose }: { wallet: Wallet; onClose: () => void }) {
   const { active } = usePanel()
-  useInput(() => onClose(), { isActive: active })
+  useKeys(() => onClose(), { isActive: active })
   return (
     <Box flexDirection="column" gap={1}>
       <Text bold>Receive to {walletLabel(wallet)}</Text>
@@ -571,7 +576,7 @@ function Receive({ wallet, onClose }: { wallet: Wallet; onClose: () => void }) {
 function Reveal({ wallet, onClose }: { wallet: Wallet; onClose: () => void }) {
   const [secret, setSecret] = useState<string>()
   const { active } = usePanel()
-  useInput(() => onClose(), { isActive: active && secret !== undefined })
+  useKeys(() => onClose(), { isActive: active && secret !== undefined })
   if (secret) {
     return (
       <Box flexDirection="column" gap={1}>

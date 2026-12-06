@@ -1,5 +1,6 @@
-import { Text, useInput, usePaste } from 'ink'
+import { Text, usePaste } from 'ink'
 import type { Dispatch, SetStateAction } from 'react'
+import { useKeys } from '../keys'
 
 type Props = {
   value: string
@@ -14,9 +15,12 @@ type Props = {
   placeholder?: string | undefined
 }
 
+// One dot per character as the user sees it, emoji and accents included.
+const characters = new Intl.Segmenter()
+
 /** Single-line text input. Typed keys and pasted text both append. */
 export function TextInput({ value, onChange, onSubmit, onCancel, focus = true, mask = false, placeholder }: Props) {
-  useInput(
+  useKeys(
     (input, key) => {
       if (key.return) return onSubmit()
       if (key.escape) return onCancel?.()
@@ -33,7 +37,7 @@ export function TextInput({ value, onChange, onSubmit, onCancel, focus = true, m
 
   return (
     <Text>
-      {value ? (mask ? '•'.repeat([...value].length) : value) : <Text dimColor>{placeholder}</Text>}
+      {value ? (mask ? '•'.repeat([...characters.segment(value)].length) : value) : <Text dimColor>{placeholder}</Text>}
       {focus && <Text inverse> </Text>}
     </Text>
   )

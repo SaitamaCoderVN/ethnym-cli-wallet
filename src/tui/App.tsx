@@ -1,5 +1,5 @@
-import { Box, Text, useApp, useInput, useWindowSize } from 'ink'
-import { useMemo, useRef, useState } from 'react'
+import { Box, Text, useApp, useWindowSize } from 'ink'
+import { type ReactNode, useMemo, useRef, useState } from 'react'
 import { walletLabel } from '@/lib/wallet-meta'
 import type { getBalance } from '../lib/balance'
 import { defaultRpcUrl } from '../lib/chains'
@@ -20,9 +20,9 @@ import { NetworkPanel, RpcPanel, UnlockPanel } from './panels/Settings'
 import { UpdatePanel } from './panels/Update'
 import { DelegationPanel } from './panels/Delegation'
 import { GasStationPanel } from './panels/GasStation'
-import { availableUpdate } from '../lib/update'
 import { WalletsPanel } from './panels/Wallets'
 import { AppStateProvider, PanelContext, useAppState } from './state'
+import { useKeys } from './keys'
 
 export type AppProps = {
   /** Balance lookup. Tests pass a fake; the app uses the RPC. */
@@ -35,6 +35,29 @@ export function App({ lookup }: AppProps) {
       <Shell />
     </AppStateProvider>
   )
+}
+
+/** Each panel's body. A Record, so a new panel id can't be left out. */
+const PANEL_BODIES: Record<PanelId, (def: PanelDef) => ReactNode> = {
+  wallets: () => <WalletsPanel />,
+  send: () => <SendPanel />,
+  balances: () => <BalancesPanel />,
+  'address-book': () => <ContactsPanel />,
+  outgoing: () => <OutgoingPanel />,
+  logs: () => <LogsPanel />,
+  keystore: () => <KeystorePanel />,
+  'device-backup': () => <DeviceBackupPanel />,
+  network: () => <NetworkPanel />,
+  rpc: () => <RpcPanel />,
+  unlock: () => <UnlockPanel />,
+  update: () => <UpdatePanel />,
+  safes: () => <SafesPanel />,
+  'safe-send': () => <SafeSendPanel />,
+  delegation: () => <DelegationPanel />,
+  'gas-station': () => <GasStationPanel />,
+  'safe-pending': () => <SafeProposalsPanel />,
+  incoming: (def) => <Placeholder about={def.about} />,
+  'cloud-sync': (def) => <Placeholder about={def.about} />,
 }
 
 type Nav = { page: number; panel: number; help: boolean }
@@ -73,7 +96,7 @@ function Shell() {
               typingRef.current = { ...typingRef.current, [id]: typing }
               setTypingBy(typingRef.current)
             },
-            setHint: (hint: string | undefined) => setHints((h) => (h[id] === hint ? h : { ...h, [id]: hint })),
+            setHint: (text: string | undefined) => setHints((h) => (h[id] === text ? h : { ...h, [id]: text })),
           },
         ]),
       ) as Record<PanelId, { setTyping: (typing: boolean) => void; setHint: (hint: string | undefined) => void }>,
@@ -85,7 +108,8 @@ function Shell() {
   const typing = Boolean(typingBy[panel.id]) && !nav.help
   const sideBySide = fitsSideBySide(columns, page.panels.length)
 
-  useInput((input, key) => {
+  useKeys((input, key) => {
+    if (app.problem) app.dismissProblem()
     const current = navRef.current
     const currentPage = pages[current.page] ?? pages[0]
     // Tab works everywhere, including while typing.
@@ -98,54 +122,11 @@ function Shell() {
     if (key.escape) setNav({ help: false })
     else if (input === '?') setNav({ help: !current.help })
     else if (input === 'q') exit()
-    else if (input === 'o') app.select(null)
+    else if (input === 'o') return app.select(null)
     else if (/^[1-9]$/.test(input) && Number(input) <= pages.length) setNav({ page: Number(input) - 1, panel: 0, help: false })
   })
 
-  function body(def: PanelDef) {
-    switch (def.id) {
-      case 'wallets':
-        return <WalletsPanel />
-      case 'send':
-        return <SendPanel />
-      case 'balances':
-        return <BalancesPanel />
-      case 'address-book':
-        return <ContactsPanel />
-      case 'outgoing':
-        return <OutgoingPanel />
-      case 'logs':
-        return <LogsPanel />
-      case 'keystore':
-        return <KeystorePanel />
-      case 'device-backup':
-        return <DeviceBackupPanel />
-      case 'network':
-        return <NetworkPanel />
-      case 'rpc':
-        return <RpcPanel />
-      case 'unlock':
-        return <UnlockPanel />
-      case 'update':
-        return <UpdatePanel />
-      case 'safes':
-        return <SafesPanel />
-      case 'safe-send':
-        return <SafeSendPanel />
-      case 'delegation':
-        return <DelegationPanel />
-      case 'gas-station':
-        return <GasStationPanel />
-      case 'safe-pending':
-        return <SafeProposalsPanel />
-      default:
-        return <Placeholder about={def.about} />
-    }
-  }
-
   const wallet = app.active
-  // What the daily check (or a check anywhere) found; read when the app's data reloads.
-  const update = useMemo(() => availableUpdate(), [app.revision])
   return (
     <Box flexDirection="column" paddingX={1}>
       <Text>
@@ -156,9 +137,10 @@ function Shell() {
         </Text>
         {wallet ? <Text color={app.session ? 'magenta' : undefined}>{'  '}{walletLabel(wallet)}</Text> : <Text dimColor>{'  '}no wallet selected</Text>}
         {app.offline ? <Text color="yellow">{'  '}offline</Text> : null}
-        {update ? <Text color="cyan">{'  '}ethnym {update} is out (Settings › Update)</Text> : null}
+        {app.update ? <Text color="cyan">{'  '}ethnym {app.update} is out (Settings › Update)</Text> : null}
       </Text>
       <TabBar items={pages.map((p) => p.label)} active={nav.page} numbered />
+      {app.problem && <Text color="red">{app.problem}</Text>}
 
       <Box flexDirection="column" marginTop={1}>
         {nav.help && <Help />}
@@ -168,7 +150,7 @@ function Shell() {
           <Box gap={1}>
             {page.panels.map((def, i) => (
               <Panel key={def.id} title={def.title} active={i === nav.panel} hidden={!sideBySide && i !== nav.panel}>
-                <PanelContext.Provider value={{ active: i === nav.panel && !nav.help, ...apis[def.id] }}>{body(def)}</PanelContext.Provider>
+                <PanelContext.Provider value={{ active: i === nav.panel && !nav.help, ...apis[def.id] }}>{PANEL_BODIES[def.id](def)}</PanelContext.Provider>
               </Panel>
             ))}
           </Box>

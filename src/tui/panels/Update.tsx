@@ -1,17 +1,20 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
+import { useLoad } from '../data'
 import { loadSettings, setUpdateCheck } from '../../lib/settings-store'
 import { applyUpdate, availableUpdate, checkForUpdate, NPM_UPDATE, type UpdateCheck } from '../../lib/update'
 import { VERSION } from '../../version'
 import { usePanel, useAppState } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
+import { useKeys } from '../keys'
 
 /** This ethnym's version, the latest release, and updating to it. */
 export function UpdatePanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
   const [check, setCheck] = useState<UpdateCheck>()
-  const [daily, setDaily] = useState(true)
+  // The daily check is on unless turned off.
+  const daily = useLoad('', loadSettings).data?.updateCheck !== false
   const [busy, setBusy] = useState<string>()
   const [status, setStatus] = useState<Status>()
   const [updated, setUpdated] = useState<string>()
@@ -19,9 +22,6 @@ export function UpdatePanel() {
   const known = availableUpdate()
   const canInstall = check?.newer && check.install.kind === 'binary' && !updated
 
-  useEffect(() => {
-    loadSettings().then((s) => setDaily(s.updateCheck !== false))
-  }, [app.revision])
   useEffect(() => setHint(`c check now${canInstall ? ' · enter update' : ''} · d daily check on/off`), [setHint, canInstall])
 
   const act = async (run: () => Promise<Status>) => {
@@ -34,7 +34,7 @@ export function UpdatePanel() {
     }
   }
 
-  useInput(
+  useKeys(
     (input, key) => {
       if (input === 'c') {
         return act(async () => {
@@ -66,11 +66,11 @@ export function UpdatePanel() {
       if (input === 'd') {
         return act(async () => {
           await setUpdateCheck(!daily)
-          setDaily(!daily)
           app.refresh()
           return { tone: 'ok', text: `The daily update check is ${daily ? 'off' : 'on'}` }
         })
       }
+      return undefined
     },
     { isActive: active && !busy },
   )

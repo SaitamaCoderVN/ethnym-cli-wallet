@@ -1,6 +1,8 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useRef, useState } from 'react'
+import { useKeys } from '../keys'
 import { usePanel } from '../state'
+import { errorText } from '../util'
 import { Busy } from './Spinner'
 import { TextInput } from './TextInput'
 
@@ -19,7 +21,8 @@ type Props = {
   /** May change with the values, e.g. a field that only appears for one choice. */
   fields: Field[] | ((values: FormValues) => Field[])
   initial?: FormValues
-  onSubmit: (values: FormValues) => void
+  /** May be async: if it fails, the form shows why. */
+  onSubmit: (values: FormValues) => void | Promise<unknown>
   /** Esc. Without it, esc only stops typing (the form stays), and enter or ↑↓ goes back in. */
   onCancel?: (() => void) | undefined
   /** Shown while the submit runs; keys are ignored. */
@@ -44,12 +47,13 @@ export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, bus
   })
   const fields = typeof fieldsOrFn === 'function' ? fieldsOrFn(values) : fieldsOrFn
   const [index, setIndex] = useState(0)
+  // A required field left empty, or why an async submit failed.
   const [missing, setMissing] = useState<string | undefined>()
   const [blurred, setBlurred] = useState(false)
   const cancel = () => (onCancel ? onCancel() : setBlurred(true))
   // Keys can arrive several at once, before a re-render: read the latest here.
+  // Every change to values or index writes it too.
   const latest = useRef({ values, index })
-  latest.current = { values, index }
 
   useEffect(() => {
     setTyping(!blurred)
@@ -57,7 +61,7 @@ export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, bus
   }, [setTyping, blurred])
 
   // A blurred form: enter or ↑↓ goes back into it.
-  useInput(
+  useKeys(
     (_input, key) => {
       if (key.return || key.upArrow || key.downArrow) setBlurred(false)
     },
@@ -92,12 +96,13 @@ export function Form({ fields: fieldsOrFn, initial = {}, onSubmit, onCancel, bus
     }
     setMissing(undefined)
     // Only the fields shown count: a hidden field's old value isn't sent.
-    onSubmit(Object.fromEntries(list.map((f) => [f.key, valueOf(f, vals)])))
+    const result = onSubmit(Object.fromEntries(list.map((f) => [f.key, valueOf(f, vals)])))
+    if (result instanceof Promise) result.catch((e: unknown) => setMissing(errorText(e)))
   }
 
   const next = () => (latest.current.index >= fields.length - 1 ? submit() : move(1))
 
-  useInput(
+  useKeys(
     (_input, key) => {
       if (key.upArrow) return move(-1)
       if (key.downArrow) return move(1)

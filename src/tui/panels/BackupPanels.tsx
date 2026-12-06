@@ -1,18 +1,35 @@
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useState } from 'react'
 import { decryptSecret, importWallet, secretToString } from '@/lib/ethnym-wallet'
 import { type BackupCounts, backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../../lib/backup'
-import { normalizeSecret, withWalletErrors } from '../../lib/wallets'
+import { normalizeSecret, readKeystoreFile, withWalletErrors } from '../../lib/wallets'
 import { Form, type FormValues } from '../components/Form'
 import { usePanel, useAppState } from '../state'
 import { errorText, paint, track } from '../util'
+import { useKeys } from '../keys'
 
 const TOOLS = [
   { label: 'Encrypt', value: 'encrypt' },
   { label: 'Decrypt', value: 'decrypt' },
 ]
+
+/** The keystore tool's fields: decrypt a file, or encrypt a secret into one. */
+const keystoreFields = (v: FormValues) =>
+  v.tool === 'decrypt'
+    ? [
+        { key: 'tool', label: 'Tool', kind: 'choice' as const, options: TOOLS },
+        { key: 'path', label: 'Keystore file (.json)', kind: 'text' as const },
+        { key: 'password', label: 'Password', kind: 'secret' as const },
+      ]
+    : [
+        { key: 'tool', label: 'Tool', kind: 'choice' as const, options: TOOLS },
+        { key: 'name', label: 'Name', kind: 'text' as const },
+        { key: 'secret', label: 'Secret phrase or private key', kind: 'secret' as const },
+        { key: 'password', label: 'Password', kind: 'secret' as const },
+        { key: 'confirm', label: 'Password again', kind: 'secret' as const },
+      ]
 
 /** The keystore tool: a phrase or key to a keystore file and back. Nothing is saved as a wallet. */
 export function KeystorePanel() {
@@ -21,7 +38,7 @@ export function KeystorePanel() {
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<string[]>()
   const [round, setRound] = useState(0)
-  useInput(
+  useKeys(
     () => {
       setResult(undefined)
       setRound((r) => r + 1)
@@ -40,32 +57,12 @@ export function KeystorePanel() {
     )
   }
 
-  const fields = (v: FormValues) =>
-    v.tool === 'decrypt'
-      ? [
-          { key: 'tool', label: 'Tool', kind: 'choice' as const, options: TOOLS },
-          { key: 'path', label: 'Keystore file (.json)', kind: 'text' as const },
-          { key: 'password', label: 'Password', kind: 'secret' as const },
-        ]
-      : [
-          { key: 'tool', label: 'Tool', kind: 'choice' as const, options: TOOLS },
-          { key: 'name', label: 'Name', kind: 'text' as const },
-          { key: 'secret', label: 'Secret phrase or private key', kind: 'secret' as const },
-          { key: 'password', label: 'Password', kind: 'secret' as const },
-          { key: 'confirm', label: 'Password again', kind: 'secret' as const },
-        ]
-
   const submit = async (v: FormValues) => {
     setError(undefined)
     try {
       if (v.tool === 'decrypt') {
         setBusy('Reading the keystore file…')
-        let json: Parameters<typeof decryptSecret>[0]
-        try {
-          json = JSON.parse(await readFile((v.path ?? '').trim(), 'utf8'))
-        } catch {
-          throw new Error("Can't read that file as JSON")
-        }
+        const json = await readKeystoreFile((v.path ?? '').trim())
         setBusy('Decrypting the keystore with its password…')
         await paint()
         const secret = withWalletErrors(() => decryptSecret(json, v.password ?? ''))
@@ -88,7 +85,7 @@ export function KeystorePanel() {
   return (
     <Box flexDirection="column" gap={1}>
       <Text dimColor>Convert a secret phrase or private key to a keystore file, and back.</Text>
-      <Form key={round} fields={fields} initial={{ tool: 'encrypt' }} onSubmit={submit} busy={busy} error={error} submitLabel="Go" />
+      <Form key={round} fields={keystoreFields} initial={{ tool: 'encrypt' }} onSubmit={submit} busy={busy} error={error} submitLabel="Go" />
     </Box>
   )
 }
@@ -99,6 +96,35 @@ const ACTIONS = [
   { label: 'Restore', value: 'restore' },
 ]
 
+/** The device backup's fields, for the action chosen. */
+const backupFields = (v: FormValues) =>
+  v.action === 'restore'
+    ? [
+        { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
+        { key: 'path', label: 'Backup file (.json)', kind: 'text' as const },
+        { key: 'password', label: 'Backup password (none for a plain backup)', kind: 'secret' as const, optional: true },
+      ]
+    : v.action === 'export-plain'
+      ? [
+          { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
+          { key: 'path', label: 'Folder or file', kind: 'text' as const, optional: true, placeholder: '.' },
+          {
+            key: 'ok',
+            label: 'Anyone with this file sees your addresses, contacts, transactions and Safes (wallet keys stay encrypted). Write it?',
+            kind: 'choice' as const,
+            options: [
+              { label: 'No', value: 'no' },
+              { label: 'Yes', value: 'yes' },
+            ],
+          },
+        ]
+      : [
+        { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
+        { key: 'path', label: 'Folder or file', kind: 'text' as const, optional: true, placeholder: '.' },
+        { key: 'password', label: 'Backup password', kind: 'secret' as const },
+        { key: 'confirm', label: 'Password again', kind: 'secret' as const },
+      ]
+
 /** Full-device backup: export (encrypted in the web wallet's format, or plain JSON), and restore (merging). */
 export function DeviceBackupPanel() {
   const app = useAppState()
@@ -107,7 +133,7 @@ export function DeviceBackupPanel() {
   const [error, setError] = useState<string>()
   const [result, setResult] = useState<string>()
   const [round, setRound] = useState(0)
-  useInput(
+  useKeys(
     () => {
       setResult(undefined)
       setRound((r) => r + 1)
@@ -123,34 +149,6 @@ export function DeviceBackupPanel() {
       </Box>
     )
   }
-
-  const fields = (v: FormValues) =>
-    v.action === 'restore'
-      ? [
-          { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
-          { key: 'path', label: 'Backup file (.json)', kind: 'text' as const },
-          { key: 'password', label: 'Backup password (none for a plain backup)', kind: 'secret' as const, optional: true },
-        ]
-      : v.action === 'export-plain'
-        ? [
-            { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
-            { key: 'path', label: 'Folder or file', kind: 'text' as const, optional: true, placeholder: '.' },
-            {
-              key: 'ok',
-              label: 'Anyone with this file sees your addresses, contacts, transactions and Safes (wallet keys stay encrypted). Write it?',
-              kind: 'choice' as const,
-              options: [
-                { label: 'No', value: 'no' },
-                { label: 'Yes', value: 'yes' },
-              ],
-            },
-          ]
-        : [
-          { key: 'action', label: 'Backup', kind: 'choice' as const, options: ACTIONS },
-          { key: 'path', label: 'Folder or file', kind: 'text' as const, optional: true, placeholder: '.' },
-          { key: 'password', label: 'Backup password', kind: 'secret' as const },
-          { key: 'confirm', label: 'Password again', kind: 'secret' as const },
-        ]
 
   const submit = async (v: FormValues) => {
     setError(undefined)
@@ -193,7 +191,7 @@ export function DeviceBackupPanel() {
   return (
     <Box flexDirection="column" gap={1}>
       <Text dimColor>Everything on this device in one file: encrypted with a backup password (the web wallet's format), or plain JSON.</Text>
-      <Form key={round} fields={fields} initial={{ action: 'export', ok: 'no' }} onSubmit={submit} busy={busy} error={error} submitLabel="Go" />
+      <Form key={round} fields={backupFields} initial={{ action: 'export', ok: 'no' }} onSubmit={submit} busy={busy} error={error} submitLabel="Go" />
     </Box>
   )
 }

@@ -1,5 +1,6 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
+import { useLoad, useStateFor } from '../data'
 import { formatUnits } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import type { SafeRecord } from '@/types/safe'
@@ -33,6 +34,7 @@ import { Busy } from '../components/Spinner'
 import { useAppState, usePanel } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
 import { PUBLIC_MESSAGE } from '../../lib/message'
+import { useKeys } from '../keys'
 
 const HINT = 'enter details · n new · i add existing · d deploy · x forget'
 
@@ -47,12 +49,11 @@ function parseChains(text: string | undefined): ChainName[] {
   return [...new Set(names)] as ChainName[]
 }
 
-function useSafes(revision: number): SafeRecord[] {
-  const [safes, setSafes] = useState<SafeRecord[]>([])
-  useEffect(() => {
-    loadSafes().then(setSafes)
-  }, [revision])
-  return safes
+const NO_SAFES: SafeRecord[] = []
+
+/** The saved Safes, read again after every change. */
+function useSafes(): SafeRecord[] {
+  return useLoad('', loadSafes).data ?? NO_SAFES
 }
 
 /** Saved wallets plus the session wallet: the signers this device has. */
@@ -78,7 +79,7 @@ type Mode =
 export function SafesPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
-  const safes = useSafes(app.revision)
+  const safes = useSafes()
   const [mode, setMode] = useState<Mode>({ kind: 'list' })
   const [cursor, setCursor] = useState(0)
   const [confirming, setConfirming] = useState<string>()
@@ -103,7 +104,7 @@ export function SafesPanel() {
     }
   }
 
-  useInput(
+  useKeys(
     async (input, key) => {
       const moved = moveCursor(input, key, cursor, safes.length)
       if (moved !== undefined) {
@@ -165,7 +166,7 @@ export function SafesPanel() {
     { isActive: active && mode.kind === 'list' && !busy },
   )
 
-  useInput(() => setMode({ kind: 'list' }), { isActive: active && mode.kind === 'details' && !busy })
+  useKeys(() => setMode({ kind: 'list' }), { isActive: active && mode.kind === 'details' && !busy })
 
   if (mode.kind === 'details') {
     return (
@@ -379,22 +380,21 @@ type SendStep =
   | { kind: 'review'; prepared: PreparedSafeSend; asks: Wallet[]; values: FormValues }
   | { kind: 'done'; result: SafeSendResult }
 
+const toSafeForm = (s: SendStep): SendStep => (s.kind === 'form' ? s : { kind: 'form', values: s.kind === 'review' ? s.values : { what: 'native' } })
+
 /** Sending from a Safe: with enough signers here it runs; with fewer, it's proposed, and the signers here approve on-chain. */
 export function SafeSendPanel() {
   const app = useAppState()
   const { active } = usePanel()
-  const safes = useSafes(app.revision)
-  const [step, setStep] = useState<SendStep>({ kind: 'form', values: { what: 'native' } })
+  const safes = useSafes()
+  // What a send belongs to: a new wallet or chain goes back to the form, with what was typed.
+  const key = `${app.active?.id}:${app.chain}`
+  const [step, setStep] = useStateFor<SendStep>(key, toSafeForm, { kind: 'form', values: { what: 'native' } })
   const [busy, setBusy] = useState<string>()
-  const [error, setError] = useState<string>()
-
-  useEffect(() => {
-    setStep((s) => (s.kind === 'form' ? s : { kind: 'form', values: s.kind === 'review' ? s.values : { what: 'native' } }))
-    setError(undefined)
-  }, [app.active?.id, app.chain])
+  const [error, setError] = useStateFor<string | undefined>(key, () => undefined, undefined)
 
   const [copied, setCopied] = useState<string>()
-  useInput(
+  useKeys(
     async (input) => {
       if (step.kind === 'done' && step.result.mode === 'proposed' && input === 'c') {
         return setCopied((await copyToClipboard(step.result.share.command)) ? 'Copied the command to the clipboard' : "Couldn't reach the clipboard here")

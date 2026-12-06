@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
 import { addedShareLabel, extractShares, type ShareLabel, shareFileName, shareText, shareTitle } from '@/lib/shamir-share-text'
 import { createShamirBackup, openShamirWallet } from '@/lib/shamir-wallet'
@@ -11,6 +11,7 @@ import { describeScheme, SCHEME_PRESETS, toSlip39 } from '../../lib/shamir-schem
 import { Form, type FormValues } from '../components/Form'
 import { usePanel } from '../state'
 import { errorText, track } from '../util'
+import { useKeys } from '../keys'
 
 type Share = { label: ShareLabel; words: string }
 
@@ -27,12 +28,12 @@ export function ShamirCreate({ onDone }: { onDone: () => void }) {
 
   // While shares are on screen, number keys must not switch pages: that would lose them.
   useEffect(() => {
-    if (!shares) return
+    if (!shares) return undefined
     setTyping(true)
     return () => setTyping(false)
   }, [shares, setTyping])
 
-  useInput(
+  useKeys(
     async (input, key) => {
       if (!shares) return
       if (key.leftArrow) return setAt((i) => Math.max(0, i - 1))

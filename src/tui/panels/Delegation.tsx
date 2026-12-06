@@ -1,56 +1,56 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
+import { useLoad, useStateFor } from '../data'
 import { getAddress, isAddressEqual } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { type Delegate, DELEGATES, DELEGATION_ABOUT, delegateName } from '../../lib/delegates'
-import { type DelegationResult, type DelegationState, delegationState, executeDelegation, type PreparedDelegation, prepareDelegation, stateText } from '../../lib/delegation'
+import { type DelegationResult, delegationState, executeDelegation, type PreparedDelegation, prepareDelegation, stateText } from '../../lib/delegation'
 import { loadGasStation } from '../../lib/gas-station'
-import type { Wallet } from '@/types/wallet'
 import { Form, type FormValues } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { errorText, isTouchIdFailure, type Status, toneColor, track } from '../util'
 import { type Asks, askInsteadOfTouchId, signFields, signingMessage, typedPasswords, whoAsks } from '../signing'
+import { useKeys } from '../keys'
 
 type Step = { kind: 'list' } | { kind: 'review'; prepared: PreparedDelegation; asks: Asks } | { kind: 'done'; result: DelegationResult; prepared: PreparedDelegation }
+
+const toList = (): Step => ({ kind: 'list' })
 
 /** The selected wallet's delegation on the current chain (EIP-7702): the three contracts, and changing or removing it. */
 export function DelegationPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
-  const [step, setStep] = useState<Step>({ kind: 'list' })
   const [cursor, setCursor] = useState(0)
-  const [state, setState] = useState<DelegationState>()
   const [busy, setBusy] = useState<string>()
   const [status, setStatus] = useState<Status>()
   const [error, setError] = useState<string>()
-  const [station, setStation] = useState<Wallet | null>(null)
-  /** The gas station sends the change and pays (g). */
-  const [byStation, setByStation] = useState(false)
+  const station = useLoad('', loadGasStation).data ?? null
   const wallet = app.active
   const usable = wallet && !isPasskeyWallet(wallet) && !app.offline
   const canSponsor = !!wallet && station !== null && station.address.toLowerCase() !== wallet.address.toLowerCase()
-
-  useEffect(() => {
-    loadGasStation().then(setStation)
-  }, [app.revision])
-  useEffect(() => {
-    if (!canSponsor) setByStation(false)
-  }, [canSponsor])
+  /** The gas station sends the change and pays (g): only while it can. */
+  const [wantsStation, setByStation] = useState(false)
+  const byStation = wantsStation && canSponsor
 
   // What it delegates to now: read again for a new wallet, chain, or change.
-  useEffect(() => {
-    setState(undefined)
-    setStep({ kind: 'list' })
-    if (!wallet || app.offline) return
-    let current = true
-    delegationState(getAddress(wallet.address), app.chain)
-      .then((s) => current && setState(s))
-      .catch((e) => current && setStatus({ tone: 'error', text: errorText(e) }))
-    return () => {
-      current = false
-    }
-  }, [wallet?.address, app.chain, app.offline, app.revision])
+  // By address: the wallet object is a new one after every refresh.
+  const address = wallet?.address
+  const scope = `${address}:${app.chain}`
+  const [step, setStep] = useStateFor<Step>(scope, toList, { kind: 'list' })
+  const state = useLoad(
+    scope,
+    async () => {
+      if (!address) return undefined
+      try {
+        return await delegationState(getAddress(address), app.chain)
+      } catch (e) {
+        setStatus({ tone: 'error', text: errorText(e) })
+        return undefined
+      }
+    },
+    { skip: !address || app.offline },
+  ).data
 
   const delegated = state?.kind === 'delegated'
   useEffect(() => {
@@ -77,7 +77,7 @@ export function DelegationPanel() {
     }
   }
 
-  useInput(
+  useKeys(
     (input, key) => {
       if (step.kind === 'done') {
         setStep({ kind: 'list' })
@@ -176,7 +176,7 @@ export function DelegationPanel() {
           <Text>Now: {state ? stateText(state) : <Text dimColor>checking…</Text>}</Text>
           {canSponsor && (
             <Text>
-              Network fee paid by: {byStation ? `the gas station, ${walletLabel(station!)}` : walletLabel(wallet)}
+              Network fee paid by: {byStation ? `the gas station, ${walletLabel(station)}` : walletLabel(wallet)}
               <Text dimColor> (g to switch)</Text>
             </Text>
           )}

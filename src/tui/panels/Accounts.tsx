@@ -1,4 +1,4 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useRef, useState } from 'react'
 import { DERIVATION_SCHEMES, pathLabel, templatePath } from '@/lib/wallet-meta'
 import { type AccountActivity, type AccountBrowser, type AccountRow, accountActivity, parseTemplate, SCHEME_IDS, templateName } from '../../lib/accounts'
@@ -6,6 +6,7 @@ import type { ChainName } from '../../lib/chains'
 import { Form, type FormValues } from '../components/Form'
 import { usePanel } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
+import { useKeys } from '../keys'
 
 const PAGE = 10
 
@@ -45,7 +46,6 @@ export function AccountExplorer({
   const [form, setForm] = useState<'goto' | 'custom'>()
   const [busy, setBusy] = useState<string>()
   const [status, setStatus] = useState<Status>()
-  const [revision, setRevision] = useState(0)
   const request = useRef(0)
   const single = !template.includes('{n}')
 
@@ -78,7 +78,7 @@ export function AccountExplorer({
           .catch(() => setActivity((a) => ({ ...a, ...Object.fromEntries(page.map((r) => [r.address, 'failed' as const])) })))
       })
       .catch((e) => setStatus({ tone: 'error', text: errorText(e) }))
-  }, [browser, template, start, chain, offline, revision])
+  }, [browser, template, start, chain, offline])
 
   const usePath = (next: string) => {
     setTemplate(next)
@@ -93,7 +93,10 @@ export function AccountExplorer({
       const added = await track(setBusy, `Saving ${paths.length === 1 ? 'the account' : `${paths.length} accounts`}…`, () => browser.save(paths))
       setPicked(new Set())
       setStatus({ tone: 'ok', text: added.length ? `Saved ${added.map((a) => a.label).join(', ')}. ${added.at(-1)!.label} is selected.` : 'Already saved.' })
-      setRevision((r) => r + 1)
+      // Read the page again, for what's saved now.
+      const id = ++request.current
+      const page = await browser.page(template, start, PAGE)
+      if (id === request.current) setRows(page)
       onSaved()
     } catch (e) {
       setStatus({ tone: 'error', text: errorText(e) })
@@ -102,7 +105,7 @@ export function AccountExplorer({
     }
   }
 
-  useInput(
+  useKeys(
     (input, key) => {
       if (key.escape) return onClose()
       if (key.upArrow || input === 'k') return setCursor((c) => Math.max(0, c - 1))

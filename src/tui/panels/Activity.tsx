@@ -1,5 +1,6 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
+import { useLoad } from '../data'
 import { formatUnits } from 'viem'
 import type { ActivityRecord } from '@/types/activity'
 import { sentTransactions } from '../../lib/transactions'
@@ -15,6 +16,7 @@ import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
 import { quoted } from '../../lib/message'
+import { useKeys } from '../keys'
 
 function amount(r: ActivityRecord): string {
   if (r.type === 'erc721') return `Token ID: ${r.nftId}`
@@ -25,43 +27,39 @@ function amount(r: ActivityRecord): string {
 
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
 
+const NO_PENDING: Pending[] = []
+const NO_RECORDS: ActivityRecord[] = []
+const NO_LOGS: LogEntry[] = []
+
+const chainName = (id: number) => chainList.find((c) => c.id === id)?.name ?? `chain ${id}`
+
 /** What the active wallet sent with ethnym, newest first, with explorer links: pending ones first, which it can speed up or cancel. */
 export function OutgoingPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
-  const [records, setRecords] = useState<ActivityRecord[]>([])
-  const [pending, setPending] = useState<Pending[]>([])
   const [cursor, setCursor] = useState(0)
   const [reviewing, setReviewing] = useState<PreparedSend | null>(null)
   const [busy, setBusy] = useState<string>()
   const [status, setStatus] = useState<Status>()
   const [reload, setReload] = useState(0)
 
-  useEffect(() => {
-    if (!app.active) {
-      setRecords([])
-      setPending([])
-      return
-    }
-    let live = true
-    const address = app.active.address
-    // Checking the pending ones first moves those mined since into the history.
-    pendingTransactions({ wallet: address, check: !app.offline })
-      .catch(() => [] as Pending[])
-      .then(async (list) => {
-        const sent = await sentTransactions(address)
-        if (!live) return
-        setPending(list)
-        setRecords(sent)
-      })
-    return () => {
-      live = false
-    }
-  }, [app.active, app.revision, app.offline, reload])
+  const address = app.active?.address
+  const history = useLoad(
+    `${address}:${app.offline}:${reload}`,
+    async () => {
+      if (!address) return undefined
+      // Checking the pending ones first moves those mined since into the history.
+      const pending = await pendingTransactions({ wallet: address, check: !app.offline }).catch((): Pending[] => [])
+      return { pending, records: await sentTransactions(address) }
+    },
+    { skip: !address },
+  ).data
+  const pending = history?.pending ?? NO_PENDING
+  const records = history?.records ?? NO_RECORDS
 
   // While something is pending, look again every 15 seconds.
   useEffect(() => {
-    if (!pending.length || app.offline) return
+    if (!pending.length || app.offline) return undefined
     const timer = setInterval(() => setReload((r) => r + 1), 15_000)
     return () => clearInterval(timer)
   }, [pending.length, app.offline])
@@ -83,7 +81,7 @@ export function OutgoingPanel() {
     }
   }
 
-  useInput(
+  useKeys(
     (input, key) => {
       const moved = moveCursor(input, key, cursor, count)
       if (moved !== undefined) {
@@ -107,7 +105,6 @@ export function OutgoingPanel() {
     return <ReviewSign prepared={reviewing} onSign={sign} onCancel={() => setReviewing(null)} />
   }
   const selected = cursor >= pending.length ? records[cursor - pending.length] : undefined
-  const chainName = (id: number) => chainList.find((c) => c.id === id)?.name ?? `chain ${id}`
   return (
     <Box flexDirection="column" gap={1}>
       <ScrollList
@@ -156,7 +153,7 @@ const VIA: Record<LogEntry['via'], string> = { cli: 'CLI', mcp: 'MCP', app: 'app
 function entryLink(e: LogEntry): string | undefined {
   if (!e.txHash) return undefined
   const chainId = e.chain && e.chain in chains ? chains[e.chain as keyof typeof chains].id : undefined
-  return (chainId !== undefined && explorerUrl(chainId, e.txHash as `0x${string}`)) || e.txHash
+  return (chainId !== undefined && explorerUrl(chainId, e.txHash)) || e.txHash
 }
 
 /**
@@ -165,30 +162,22 @@ function entryLink(e: LogEntry): string | undefined {
  * `ethnym settings logs on`.
  */
 export function LogsPanel() {
-  const app = useAppState()
   const { active, setHint } = usePanel()
-  const [on, setOn] = useState<boolean | null>(null)
-  const [entries, setEntries] = useState<LogEntry[]>([])
   const [cursor, setCursor] = useState(0)
   const [confirming, setConfirming] = useState(false)
   const [status, setStatus] = useState<Status>()
   const [reload, setReload] = useState(0)
-
-  useEffect(() => {
-    let live = true
-    Promise.all([logsOn(), loadLogs({ limit: 500 })]).then(([isOn, list]) => {
-      if (!live) return
-      setOn(isOn)
-      setEntries(list)
-    })
-    return () => {
-      live = false
-    }
-  }, [app.revision, reload, active])
+  // Read again when the panel becomes active, after a change here, and after any in the app.
+  const logs = useLoad(`${reload}:${active}`, async () => {
+    const [isOn, list] = await Promise.all([logsOn(), loadLogs({ limit: 500 })])
+    return { on: isOn, entries: list }
+  }).data
+  const on = logs ? logs.on : null
+  const entries = logs?.entries ?? NO_LOGS
 
   useEffect(() => setHint(on ? 't turn off · x clear' : 't turn on'), [on, setHint])
 
-  useInput(
+  useKeys(
     async (input, key) => {
       const moved = moveCursor(input, key, cursor, entries.length)
       if (moved !== undefined) {

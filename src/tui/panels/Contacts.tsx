@@ -1,5 +1,6 @@
-import { Box, Text, useInput } from 'ink'
+import { Box, Text } from 'ink'
 import { useEffect, useState } from 'react'
+import { useLoad } from '../data'
 import type { Contact } from '@/types/contact'
 import { chainList } from '../../lib/chains'
 import { addContact, removeContact, searchContacts } from '../../lib/contacts'
@@ -7,16 +8,19 @@ import { Form, type FormValues } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
+import { useKeys } from '../keys'
 
 const HINT = '↑↓ move · a add · / search · x delete'
 
 /** The address book: search, add (ENS resolved on adding) and delete. */
+const NO_CONTACTS: Contact[] = []
+
 export function ContactsPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
   const [mode, setMode] = useState<'list' | 'add' | 'search'>('list')
   const [query, setQuery] = useState('')
-  const [contacts, setContacts] = useState<Contact[]>([])
+  const contacts = useLoad(query, () => searchContacts(query)).data ?? NO_CONTACTS
   const [cursor, setCursor] = useState(0)
   const [confirming, setConfirming] = useState<string>()
   const [status, setStatus] = useState<Status>()
@@ -24,11 +28,8 @@ export function ContactsPanel() {
   const [error, setError] = useState<string>()
 
   useEffect(() => setHint(mode === 'list' ? HINT : undefined), [mode, setHint])
-  useEffect(() => {
-    searchContacts(query).then(setContacts)
-  }, [query, app.revision])
 
-  useInput(
+  useKeys(
     async (input, key) => {
       const moved = moveCursor(input, key, cursor, contacts.length)
       if (moved !== undefined) {
