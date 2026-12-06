@@ -130,6 +130,7 @@ describe('changing a delegation', () => {
         "Reading Anvil's delegation, nonce and balance on Ethereum…",
         'Estimating gas…',
         "Decrypting Anvil's keystore…",
+        'Reading the nonce…',
         'Signing…',
         'Broadcasting to localhost…',
         'Sent 0x…, waiting for it to be mined (Ns)…',

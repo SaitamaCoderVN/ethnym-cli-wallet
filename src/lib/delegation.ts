@@ -8,6 +8,7 @@ import { gasStationText, requireGasStation } from './gas-station'
 import { WalletError } from './errors'
 import { addLog } from './logs'
 import { settleMined, trackPending } from './pending'
+import { releaseNonce, sentNonce, takeNextNonce } from './nonces'
 import { connect, type Network, rpc } from './network'
 import { report } from './progress'
 import { broadcastRaw, estimate, explorerUrl, isSessionWallet, SPEED_PERCENT, type Speed, waitForReceipt } from './send'
@@ -170,24 +171,36 @@ export async function executeDelegation(
   signerOptions: SignerOptions = {},
   { wait = true, gasStationPassword }: { wait?: boolean; /** The gas station's password, from the UI's own field. */ gasStationPassword?: string | undefined } = {},
 ): Promise<DelegationResult> {
-  const { wallet, delegate, network, chain, transaction, gasStation } = prepared
+  const { wallet, delegate, network, chain, gasStation } = prepared
   const contract = delegate?.address ?? zeroAddress
   const signer = await walletSigner(wallet, signerOptions)
   if (signer.address.toLowerCase() !== wallet.address.toLowerCase()) throw new WalletError('INVALID_SECRET', "The unlocked key isn't this wallet's")
+  const sender = getAddress((gasStation ?? wallet).address)
+  // Take the sender's next nonce now, so another send from this device can't
+  // (nonces.ts). Paying itself, the account's authorization takes the one after.
+  const transaction = await takeNextNonce(network, sender, prepared.transaction)
+  const giveBack = (error: unknown): never => {
+    releaseNonce(transaction.chainId, sender, transaction.nonce)
+    throw error
+  }
   if (signer.via === 'password') report('Signing…')
   let signed: Hex
-  if (gasStation) {
-    const authorization = await signer.signAuthorizationFor({ contract, chainId: transaction.chainId, nonce: prepared.authorizationNonce })
-    const stationSigner = await walletSigner(gasStation, { password: gasStationPassword })
-    if (stationSigner.via === 'password') report('Signing the gas station’s transaction…')
-    signed = await stationSigner.signTransaction({ ...transaction, type: 'eip7702', authorizationList: [authorization] })
-  } else {
-    signed = await signer.signDelegation(transaction, contract)
+  try {
+    if (gasStation) {
+      const authorization = await signer.signAuthorizationFor({ contract, chainId: transaction.chainId, nonce: prepared.authorizationNonce })
+      const stationSigner = await walletSigner(gasStation, { password: gasStationPassword })
+      if (stationSigner.via === 'password') report('Signing the gas station’s transaction…')
+      signed = await stationSigner.signTransaction({ ...transaction, type: 'eip7702', authorizationList: [authorization] })
+    } else {
+      signed = await signer.signDelegation(transaction, contract)
+    }
+  } catch (error) {
+    return giveBack(error)
   }
   const hash = keccak256(signed)
-  const sender = getAddress((gasStation ?? wallet).address)
   const what = delegate ? `Delegated ${walletLabel(wallet)} to ${delegateText(delegate.address)}` : `Removed ${walletLabel(wallet)}'s delegation`
-  await broadcastRaw(network, signed, { nextNonce: true })
+  await broadcastRaw(network, signed, { nextNonce: true }).catch(giveBack)
+  sentNonce(transaction.chainId, sender, transaction.nonce)
   // Kept as pending until it's mined, so it can be sped up (pending.ts). It isn't a send: no history record.
   if (!isSessionWallet(wallet)) {
     trackPending({ chainId: transaction.chainId, hash, sender, nonce: transaction.nonce, wallet: getAddress(wallet.address), text: `${what} on ${chains[chain].name}`, record: null, raw: signed })

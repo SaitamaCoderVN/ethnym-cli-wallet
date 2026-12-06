@@ -25,6 +25,7 @@ import type { TokenListToken } from './assets'
 import { type ChainName, chainList, chains } from './chains'
 import { contactAddress } from './contacts'
 import { WalletError } from './errors'
+import { releaseNonce, sentNonce, takeNextNonce } from './nonces'
 import { connect, estimate, type Network, resolveTarget, rpc, SPEED_PERCENT, type Speed, type Target } from './network'
 import { hostOf, report } from './progress'
 import { decodeMessage, encodeMessage, messageSendGas } from './message'
@@ -394,6 +395,7 @@ export async function prepareCall({
     transaction,
     description: describeTransaction(transaction),
     network,
+    nextNonce: true,
   }
 }
 
@@ -445,19 +447,32 @@ export async function executeSend(
   } = {},
 ): Promise<SendResult> {
   const { wait = true, record = true, log = true, signer: unlocked } = opts
-  const { sponsorship, replaces, transaction } = prepared
+  const { sponsorship, replaces } = prepared
   const hint = tokenHint(prepared)
   const signer = unlocked ?? (await walletSigner(prepared.wallet, { ...signerOptions, hint }))
   if (signer.address.toLowerCase() !== prepared.wallet.address.toLowerCase()) {
     throw new WalletError('INVALID_SECRET', "The unlocked key isn't this wallet's")
   }
+  // The gas station sends a sponsored one: its nonce, its fee.
+  const sender = getAddress(sponsorship ? sponsorship.gasStation.address : prepared.wallet.address)
+  // On the sender's next nonce: take it now, so another send from this device can't (nonces.ts).
+  const taking = prepared.nextNonce ? prepared.network : null
+  const transaction = taking ? await takeNextNonce(taking, sender, prepared.transaction) : prepared.transaction
+  const giveBack = (error: unknown): never => {
+    if (taking) releaseNonce(transaction.chainId, sender, transaction.nonce)
+    throw error
+  }
   let signedTransaction: Hex
-  if (sponsorship && prepared.network) {
-    const stationSigner = await walletSigner(sponsorship.gasStation, { password: opts.gasStationPassword, hint })
-    signedTransaction = await signSponsored(prepared.network, transaction as Parameters<typeof signSponsored>[1], sponsorship, signer, stationSigner)
-  } else {
-    if (signer.via === 'password') report('Signing…')
-    signedTransaction = await signer.signTransaction(transaction)
+  try {
+    if (sponsorship && prepared.network) {
+      const stationSigner = await walletSigner(sponsorship.gasStation, { password: opts.gasStationPassword, hint })
+      signedTransaction = await signSponsored(prepared.network, transaction as Parameters<typeof signSponsored>[1], sponsorship, signer, stationSigner)
+    } else {
+      if (signer.via === 'password') report('Signing…')
+      signedTransaction = await signer.signTransaction(transaction)
+    }
+  } catch (error) {
+    return giveBack(error)
   }
   const hash = keccak256(signedTransaction)
   const text = prepared.text ?? sendText(prepared)
@@ -469,10 +484,9 @@ export async function executeSend(
     return { ...base, broadcast: false, status: null, explorerUrl: null }
   }
 
-  // The gas station sends a sponsored one: its nonce, its fee.
-  const sender = getAddress(sponsorship ? sponsorship.gasStation.address : prepared.wallet.address)
   const { nonce } = transaction
-  await broadcastRaw(prepared.network, signedTransaction, { replacing: Boolean(replaces), nextNonce: prepared.nextNonce === true })
+  await broadcastRaw(prepared.network, signedTransaction, { replacing: Boolean(replaces), nextNonce: Boolean(taking) }).catch(giveBack)
+  if (taking) sentNonce(transaction.chainId, sender, nonce)
   if (!isSessionWallet(prepared.wallet)) {
     trackPending({
       chainId: transaction.chainId,

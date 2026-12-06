@@ -54,6 +54,8 @@ export type StoreDoc =
   | 'update-check'
   | 'rpc-usage'
   | 'rpc-account'
+  /** Nonces taken by transactions being signed or just sent (nonces.ts). */
+  | 'nonces'
 
 const DOCS: readonly StoreDoc[] = ['state', 'address-book', 'custom-tokens', 'custom-nfts', 'settings', 'ssh-links', 'touchid-links', 'safes', 'safe-proposals']
 

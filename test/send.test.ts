@@ -67,6 +67,7 @@ describe('sending', () => {
         'Reading network fees, the nonce and your balance…',
         'Estimating gas…',
         "Decrypting Anvil's keystore…",
+        'Reading the nonce…',
         'Signing…',
         'Broadcasting to localhost…',
         'Sent 0x…, waiting for it to be mined (Ns)…',
