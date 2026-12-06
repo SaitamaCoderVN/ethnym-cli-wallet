@@ -48,9 +48,15 @@ export function agentRequest(
   })
 }
 
-/** Throws the agent's coded error, or returns the successful response. */
-export function unwrap(response: AgentResponse | undefined): Extract<AgentResponse, { ok: true }> {
-  if (!response) throw new WalletError('AGENT_UNAVAILABLE', 'The ethnym agent is not running', { hint: 'Run `ethnym unlock` in a terminal.' })
+/**
+ * Throws the agent's coded error, or returns the successful response. `gone`
+ * is the error when no agent answers: by default, that nothing is unlocked.
+ */
+export function unwrap(
+  response: AgentResponse | undefined,
+  gone = () => new WalletError('AGENT_UNAVAILABLE', 'The ethnym agent is not running', { hint: 'Run `ethnym unlock` in a terminal.' }),
+): Extract<AgentResponse, { ok: true }> {
+  if (!response) throw gone()
   if (!response.ok) throw new WalletError(response.code, response.message)
   return response
 }

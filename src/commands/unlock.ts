@@ -54,6 +54,13 @@ export function registerUnlockCommands(cli: Cli.Cli) {
       const privateKey = await accountPrivateKey(wallet, password)
       await ensureAgent()
       report('Handing the key to the ethnym agent…')
+      // The agent this command just started: telling the person to unlock would
+      // ask for what they just did.
+      const stopped = () =>
+        new WalletError('AGENT_UNAVAILABLE', `The ethnym agent stopped before it took ${label}'s key, so nothing is unlocked`, {
+          retryable: true,
+          hint: '`ethnym agent status` shows whether an agent runs and what it holds. Unlocking again starts a new one.',
+        })
       unwrap(
         await agentRequest({
           type: 'add',
@@ -63,8 +70,9 @@ export function registerUnlockCommands(cli: Cli.Cli) {
           lifetimeSeconds,
           confirm: options.confirm ?? false,
         }),
+        stopped,
       )
-      const status = unwrap(await agentRequest({ type: 'status' }))
+      const status = unwrap(await agentRequest({ type: 'status' }), stopped)
       const key = status.keys?.find((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
       if (!key) throw new WalletError('AGENT_UNAVAILABLE', 'The agent dropped the key')
       return keyOut(key)

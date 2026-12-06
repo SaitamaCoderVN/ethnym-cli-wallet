@@ -30,6 +30,23 @@ function socketDir() {
 }
 
 describe.skipIf(process.platform === 'win32')('ethnym agent', () => {
+  test('unlocking a wallet it holds again replaces the key, and keeps running', async () => {
+    const dir = socketDir()
+    let stopped = false
+    await serveAgent({ socketPath: dir.path, onIdle: () => (stopped = true) })
+    const ask = (request: Parameters<typeof agentRequest>[0]) => agentRequest(request, { socketPath: dir.path })
+    try {
+      unwrap(await ask({ type: 'add', address: ANVIL[1], label: 'Key', privateKey: ANVIL_KEY_1, lifetimeSeconds: 3600, confirm: false }))
+      unwrap(await ask({ type: 'add', address: ANVIL[1], label: 'Key', privateKey: ANVIL_KEY_1, lifetimeSeconds: null, confirm: true }))
+      await Bun.sleep(50)
+      expect(stopped).toBe(false)
+      expect(unwrap(await ask({ type: 'status' })).keys).toEqual([{ address: ANVIL[1], label: 'Key', expiresAt: null, confirm: true }])
+      unwrap(await ask({ type: 'remove-all' }))
+    } finally {
+      dir.done()
+    }
+  })
+
   test('holds a key, signs with it, and stops when the last key is locked', async () => {
     const dir = socketDir()
     let stopped = false

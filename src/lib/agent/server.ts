@@ -46,13 +46,19 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
   const logLock = (held: HeldKey, why: string) =>
     addLog({ action: 'agent.lock', text: `${why} ${held.label} in the agent: ${held.address}`, wallets: [held.address], via: 'agent' })
 
-  const forget = (address: string) => {
+  /**
+   * Drops a key, and stops the agent when it was the last one. Unlocking a
+   * wallet again replaces its key without stopping: stopping in between took
+   * the socket away, so the unlock failed, and the agent lived on holding the
+   * new key where nothing could reach it, until it expired.
+   */
+  const forget = (address: string, { replacing = false }: { replacing?: boolean } = {}) => {
     const held = keys.get(address.toLowerCase())
     if (!held) return
     held.key.fill(0)
     if (held.timer) clearTimeout(held.timer)
     keys.delete(address.toLowerCase())
-    if (keys.size === 0) stop()
+    if (keys.size === 0 && !replacing) stop()
   }
 
   async function handle(request: AgentRequest): Promise<AgentResponse> {
@@ -66,7 +72,7 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
           key.fill(0)
           return { ok: false, code: 'INVALID_SECRET', message: "The key doesn't match the address" }
         }
-        forget(address)
+        forget(address, { replacing: true })
         const held: HeldKey = {
           address,
           label: request.label,
