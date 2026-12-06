@@ -42,7 +42,7 @@
       // bun:test's types say `expect(p).rejects.toThrow()` returns no promise,
       // but it does, and the await is needed: the rule only sees the types.
       "files": ["test/**"],
-      "rules": { "typescript/await-thenable": "off" }
+      "rules": { "typescript/await-thenable": "off", "agent/test-time-limit": "error" }
     },
     {
       "files": ["src/lib/**", "src/types/**"],

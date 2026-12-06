@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { stripVTControlCharacters } from 'node:util'
 import { render } from 'ink-testing-library'
 import { keccak256, parseEther } from 'viem'
@@ -15,8 +15,11 @@ import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
 import { addSafe } from '../src/lib/safe/safes'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
 import { App } from '../src/tui/App'
-import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, SCREEN_WAIT_MS, SLOW_TEST_MS, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
+
+// Every test here drives the app through a whole flow.
+setDefaultTimeout(SLOW_TEST_MS)
 
 useTempHome()
 
@@ -57,8 +60,8 @@ async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] =
       await tick()
     }
   }
-  const waitFor = async (text: string, ms = 5000) => {
-    const end = Date.now() + ms
+  const waitFor = async (text: string) => {
+    const end = Date.now() + SCREEN_WAIT_MS
     while (!frame().includes(text)) {
       if (Date.now() > end) throw new Error(`Timed out waiting for "${text}". Last frame:\n${frame()}`)
       await tick(30)
@@ -341,7 +344,7 @@ describe('the interactive UI', () => {
     } finally {
       await app.done()
     }
-  }, 30_000)
+  })
 
   test('short of signers, a Safe send is proposed: approved on-chain, with a link to share, and listed under Pending', async () => {
     await withAnvil()
@@ -373,7 +376,7 @@ describe('the interactive UI', () => {
     } finally {
       await app.done()
     }
-  }, 30_000)
+  })
 
   test('asks for the password when nothing else unlocks the wallet', async () => {
     await withAnvil()
@@ -383,12 +386,12 @@ describe('the interactive UI', () => {
       await app.waitFor('Password for Anvil')
       await app.press('nope', ENTER)
       // A wrong password costs the keystore's full key derivation.
-      await app.waitFor('Wrong password', 15_000)
+      await app.waitFor('Wrong password')
       expect(app.chain.sent).toHaveLength(0)
     } finally {
       await app.done()
     }
-  }, 30_000)
+  })
 
   test('browses more accounts of a phrase on any path, with balances, and saves the picked ones', async () => {
     await withAnvil()
@@ -531,7 +534,7 @@ describe('the interactive UI', () => {
     } finally {
       await app.done()
     }
-  }, 20_000)
+  })
 
   test('o logs out: the wallet stays saved but is no longer selected', async () => {
     await withAnvil()
@@ -618,7 +621,7 @@ describe('the interactive UI', () => {
       await app.waitFor('Groups: 1 of 1 needed')
       await app.press(ENTER, ENTER)
       // SLIP-39 runs PBKDF2 four times per combine.
-      await app.waitFor(backup.address, 15_000)
+      await app.waitFor(backup.address)
       expect(app.frame()).toContain('Shamir wallet open for this session')
       await app.press(']')
       await app.waitFor(second)
@@ -626,5 +629,5 @@ describe('the interactive UI', () => {
     } finally {
       await app.done()
     }
-  }, 30_000)
+  })
 })

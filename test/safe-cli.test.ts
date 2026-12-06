@@ -11,7 +11,7 @@ import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
 import { SAFE_1_5_0 } from '../src/lib/safe/deployments'
 import { addRpc, selectRpc } from '../src/lib/settings-store'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
-import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, runCli, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, runCli, SLOW_TEST_MS, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
 
 useTempHome()
@@ -130,7 +130,7 @@ describe('ethnym safe', () => {
     ])
 
     expect((await runCli(['safe', 'send', 'Team', '10', VITALIK, '--chain', 'ethereum', '--yes'])).data).toMatchObject({ code: 'INSUFFICIENT_FUNDS' })
-  }, 20_000)
+  }, SLOW_TEST_MS)
 
   test('a Safe send carries a message, but not to a contract', async () => {
     const { eth } = await setup()

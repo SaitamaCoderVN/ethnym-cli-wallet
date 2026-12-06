@@ -25,7 +25,7 @@ import { creditsSeen, freeAllowanceFor, keyHashOf, rememberCredits, resetRpcUsag
 import { withProgress } from '../src/lib/progress'
 import { rpcUrlFor } from '../src/lib/settings-store'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
-import { ANVIL, ANVIL_PHRASE, errorCode, parseJson, useTempHome, VITALIK, walletError } from './helpers'
+import { ANVIL, ANVIL_PHRASE, errorCode, parseJson, SLOW_TEST_MS, useTempHome, VITALIK, walletError } from './helpers'
 import { mockChain } from './mock-chain'
 
 useTempHome()
@@ -331,7 +331,7 @@ describe('paying', () => {
     } finally {
       await done()
     }
-  }, 20_000)
+  }, SLOW_TEST_MS)
 
   test('pays USDC: approves RpcPay first, then pays', async () => {
     const { chain, wallet, viewKey, done } = await payingSetup()

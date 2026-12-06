@@ -12,7 +12,24 @@ type Case = { code: string; /** Where the file sits, for rules that depend on it
 type Cases = { valid: Case[]; invalid: (Case & { messages: string[] })[] }
 
 /** Every rule's cases: code it must allow, and code it must report, with its messages. */
+const TIME_LIMIT = "Don't give a test its own time limit: a slow machine is slow for every test. Pass SLOW_TEST_MS from test/helpers.ts, or call setDefaultTimeout(SLOW_TEST_MS) in a file where every test is slow."
 const cases: Record<string, Cases> = {
+  'test-time-limit': {
+    valid: [
+      { code: "test('fast', () => {})", file: 'test/a.test.ts' },
+      { code: "test('slow', async () => {}, SLOW_TEST_MS)", file: 'test/a.test.ts' },
+      { code: 'setDefaultTimeout(SLOW_TEST_MS)', file: 'test/a.test.ts' },
+      { code: "test.skipIf(windows)('slow', async () => {}, SLOW_TEST_MS)", file: 'test/a.test.ts' },
+      { code: "test.each([1, 2])('n %d', (n) => {})", file: 'test/a.test.ts' },
+    ],
+    invalid: [
+      // 65ee2b4, two of them: CI on Windows was slower.
+      { code: "test('pays', async () => {}, 20_000)", file: 'test/a.test.ts', messages: [TIME_LIMIT] },
+      { code: "it('pays', async () => {}, { timeout: 20_000 })", file: 'test/a.test.ts', messages: [TIME_LIMIT] },
+      { code: "test.skipIf(windows)('slow', async () => {}, 30_000)", file: 'test/a.test.ts', messages: [TIME_LIMIT] },
+      { code: 'setDefaultTimeout(60_000)', file: 'test/a.test.ts', messages: [TIME_LIMIT] },
+    ],
+  },
   // 'no-direct-rpc': {
   //   valid: [{ code: "const network = await connect('base')" }],
   //   invalid: [{ code: 'createPublicClient({ transport: http() })', messages: ['Use connect() from src/lib/network.ts instead of creating a client.'] }],

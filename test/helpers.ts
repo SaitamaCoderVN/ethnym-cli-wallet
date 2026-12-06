@@ -126,3 +126,15 @@ export function useTempHome() {
  * expect<unknown>(value), which oxlint takes for a needless type argument.
  */
 export const expectValue = (value: unknown) => expect(value)
+
+/**
+ * How long a slow test may run: one with a local chain (anvil), several
+ * processes or a UI flow. One budget for all of them: a busy machine or a slow
+ * CI runner is slow everywhere, so raising one test's limit only moves the
+ * failure to the next. Pass it as test()'s third argument, or to
+ * setDefaultTimeout() in a file where every test is slow (agent/test-time-limit).
+ */
+export const SLOW_TEST_MS = 60_000
+
+/** How long a UI test waits for text to appear before it fails, showing the last frame. */
+export const SCREEN_WAIT_MS = 20_000

@@ -10,7 +10,7 @@ import { insertWallets, walletCount } from '../src/lib/wallet-table'
 import { importSecretWallet, listWallets, loadState, loadWallets, resolveWallet, selectWallet } from '../src/lib/wallets'
 import { getAddress } from 'viem'
 import { encryptSecretPhrase } from '../src/lib/ethnym-wallet'
-import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_PHRASE, SLOW_TEST_MS, useTempHome, VITALIK } from './helpers'
 import { stringContaining } from './matchers'
 
 const home = useTempHome()
@@ -121,7 +121,7 @@ for (let i = 0; i < 100; i++) await updateStore('state', { n: 0 }, (s) => ({ ...
   expect(codes).toEqual([0, 0, 0, 0])
   await updateStore<{ n?: number }>('state', {}, (s) => ({ ...s, n: (s.n ?? 0) + 1 }))
   expect(readDoc<{ n: number }>('state', { n: 0 }).n).toBe(401)
-}, 60_000)
+}, SLOW_TEST_MS)
 
 test('thousands of wallets: one row each, found by address or id without reading them all', async () => {
   await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })

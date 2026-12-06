@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { base } from 'viem/chains'
 import { getBalance } from '../src/lib/balance'
-import { mockRpc, VITALIK, useTempHome, walletError } from './helpers'
+import { mockRpc, SLOW_TEST_MS, VITALIK, useTempHome, walletError } from './helpers'
 
 useTempHome()
 
@@ -48,5 +48,5 @@ describe('getBalance', () => {
     const error = await walletError(getBalance({ target: VITALIK, chain: 'ethereum', rpcUrl: 'http://127.0.0.1:1' }))
     expect(error.code).toBe('RPC_ERROR')
     expect(error.retryable).toBe(true)
-  }, 20_000)
+  }, SLOW_TEST_MS)
 })
