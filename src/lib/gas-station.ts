@@ -6,6 +6,7 @@ import { type ChainName, chains } from './chains'
 import { delegateText, parseDelegation } from './delegates'
 import { WalletError } from './errors'
 import { estimate, type Network, rpc, SPEED_PERCENT, type Speed } from './network'
+import { atLeast, type Fees, minimumReplacementFees } from './pending'
 import { report } from './progress'
 import { loadSettings, setGasStationAddress } from './settings-store'
 import type { WalletSigner } from './signer'
@@ -79,12 +80,15 @@ export async function prepareSponsored({
   chain,
   calls,
   speed = 'normal',
+  replacing,
 }: {
   network: Network
   wallet: Wallet
   chain: ChainName
   calls: BatchCall[]
   speed?: Speed | undefined
+  /** In place of the gas station's pending transaction: its nonce, and the fees it pays, to outbid. */
+  replacing?: { nonce: number; fees: Fees } | undefined
 }): Promise<{ sponsorship: Sponsorship; transaction: SponsoredTransaction }> {
   const gasStation = await requireGasStation(wallet)
   const { client } = network
@@ -105,7 +109,7 @@ export async function prepareSponsored({
   }
   const kind = batchKind(delegate.address)
   report(`Reading ${walletLabel(wallet)}'s batch nonce, and the gas station's nonce, fees and balance…`)
-  const [batchNonce, salt, fees, nonce, balance] = await rpc(() =>
+  const [batchNonce, salt, fees, pendingNonce, balance] = await rpc(() =>
     Promise.all([
       kind === 'calibur'
         ? client.readContract({ address: account, abi: caliburReadAbi, functionName: 'getSeq', args: [0n] })
@@ -131,8 +135,11 @@ export async function prepareSponsored({
   report('Estimating gas…')
   // The account running the calls itself: what the batch costs, less the signature check.
   const gas = (await estimate(() => client.estimateGas({ account, to: account, data: ownerExecuteData(delegate.address, calls) }))) + SIGNATURE_GAS
-  const maxFeePerGas = (fees.maxFeePerGas * SPEED_PERCENT[speed]) / 100n
-  const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas * SPEED_PERCENT[speed]) / 100n
+  const scaled = { maxFeePerGas: (fees.maxFeePerGas * SPEED_PERCENT[speed]) / 100n, maxPriorityFeePerGas: (fees.maxPriorityFeePerGas * SPEED_PERCENT[speed]) / 100n }
+  // A replacement takes the pending transaction's nonce, and outbids it. The
+  // batch takes the batch nonce the pending one's has: only one can run.
+  const { maxFeePerGas, maxPriorityFeePerGas } = replacing ? atLeast(scaled, minimumReplacementFees(replacing.fees)) : scaled
+  const nonce = replacing?.nonce ?? pendingNonce
   if (gas * maxFeePerGas > balance) {
     const symbol = chains[chain].nativeCurrency.symbol
     throw new WalletError(

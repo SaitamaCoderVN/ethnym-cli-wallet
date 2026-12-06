@@ -7,6 +7,7 @@ import {
   formatUnits,
   getAddress,
   type Hex,
+  isAddressEqual,
   keccak256,
   parseTransaction,
   parseUnits,
@@ -27,7 +28,18 @@ import { WalletError } from './errors'
 import { connect, estimate, type Network, resolveTarget, rpc, SPEED_PERCENT, type Speed, type Target } from './network'
 import { hostOf, report } from './progress'
 import { decodeMessage, encodeMessage, messageSendGas } from './message'
-import { gasStationText, prepareSponsored, type Sponsorship, signSponsored } from './gas-station'
+import { gasStationText, prepareSponsored, requireGasStation, type Sponsorship, signSponsored } from './gas-station'
+import {
+  atLeast,
+  findPending,
+  type HistoryDraft,
+  minimumReplacementFees,
+  type PendingTarget,
+  refuseLeftSignature,
+  replacementLines,
+  settleMined,
+  trackPending,
+} from './pending'
 import { loadSettings } from './settings-store'
 import { type SignerOptions, walletSigner } from './signer'
 import { findWalletByLabel, loadWallets } from './wallets'
@@ -38,7 +50,9 @@ import { findWalletByLabel, loadWallets } from './wallets'
 // out from the transaction itself. A native send can carry a message
 // (message.ts). In offline mode nothing touches the network: the caller gives
 // the nonce and fees, and gets back a signed transaction for `ethnym
-// broadcast` on an online machine.
+// broadcast` on an online machine. Sends are kept as pending until they're
+// mined (pending.ts), and a send can take a pending one's place: its nonce,
+// with a higher fee (replace.ts has speeding up and cancelling).
 
 export { estimate, SPEED_PERCENT, type Speed } from './network'
 
@@ -69,6 +83,21 @@ export type SendInput = {
    * delegated to Calibur or Ambire, signs a batch instead of a transaction.
    */
   gasStation?: boolean | undefined
+  /**
+   * The hash of a pending transaction to send this in place of: it takes
+   * that one's nonce, with a higher fee. Sent by the same account (the gas
+   * station, with `gasStation`). Online only.
+   */
+  replace?: string | undefined
+}
+
+/** What a send was sent in place of. */
+export type Replaces = {
+  /** The pending transaction it replaces. */
+  hash: Hex
+  kind: 'speed-up' | 'cancel' | 'replace'
+  /** What that one does, when it was sent from here. */
+  text: string | null
 }
 
 export type PreparedSend = {
@@ -87,6 +116,14 @@ export type PreparedSend = {
   message?: string | undefined
   /** When the gas station pays: the batch the wallet signs. `transaction` is then the gas station's. */
   sponsorship?: Sponsorship | undefined
+  /** Sent in place of a pending transaction, with its nonce. */
+  replaces?: Replaces | undefined
+  /** Whose send it is, when not `wallet`'s: a gas station's speed-up is the wallet's it sent for. */
+  owner?: Address | undefined
+  /** Its transaction history record, when the asset doesn't say: a speed-up keeps the send's. Null for none. */
+  record?: HistoryDraft | null | undefined
+  /** What it does, in words, when the asset doesn't say: for logs and the pending list. */
+  text?: string | undefined
 }
 
 /** Wallet labels, then contact names, where an address goes. */
@@ -128,6 +165,7 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     value = 1n
   }
   let call = sendCall(asset, from, recipient.address, value, message)
+  let replacing: PendingTarget | undefined
   const done = (transaction: PreparedSend['transaction'], network: Network | null, notes: string[] = [], sponsorship?: Sponsorship): PreparedSend => ({
     wallet: input.wallet,
     chain: input.chain,
@@ -135,14 +173,20 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     asset,
     value,
     transaction,
-    description: [...describe(transaction, asset), ...notes],
+    description: [...(replacing ? replacementLines(replacing, transactionFees(transaction)) : []), ...describe(transaction, asset), ...notes],
     network,
     ...(text && message ? { message: text } : {}),
     ...(sponsorship ? { sponsorship } : {}),
+    ...(replacing ? { replaces: { hash: replacing.currentHash, kind: 'replace' as const, text: replacing.pending?.latest.text ?? null } } : {}),
   })
 
   if (offline && input.gasStation) {
     throw new WalletError('OFFLINE', 'The gas station sends online only: it needs the batch nonce and its own', { hint: 'Turn offline mode off, or leave out --gas-station.' })
+  }
+  if (offline && input.replace) {
+    throw new WalletError('OFFLINE', 'Replacing a pending transaction reads it from the network', {
+      hint: 'Turn offline mode off, or sign one offline with its --nonce and a fee at least 10% higher.',
+    })
   }
   if (offline) {
     if (!input.offline) {
@@ -162,6 +206,7 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
   const network = await connect(input.chain, input.rpcUrl)
   const { client } = network
   const speed = SPEED_PERCENT[input.speed ?? 'normal']
+  if (input.replace) replacing = await replaceTarget(network, input)
   if (message) await refuseMessageToContract(network, recipient)
 
   if (asset.kind === 'erc20') {
@@ -201,20 +246,23 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
       chain: input.chain,
       calls: [{ to: call.to, value: call.value, data: call.data ?? '0x' }],
       speed: input.speed,
+      replacing: replacing && { nonce: replacing.nonce, fees: replacing.fees },
     })
     return done(transaction, network, [`Paid for by ${gasStationText(sponsorship.gasStation)}`], sponsorship)
   }
 
   report('Reading network fees, the nonce and your balance…')
-  const [fees, nonce, balance] = await rpc(() =>
+  const [fees, pendingNonce, balance] = await rpc(() =>
     Promise.all([
       client.estimateFeesPerGas(),
       client.getTransactionCount({ address: from, blockTag: 'pending' }),
       client.getBalance({ address: from }),
     ]),
   )
-  const maxFeePerGas = (fees.maxFeePerGas * speed) / 100n
-  const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas * speed) / 100n
+  const scaled = { maxFeePerGas: (fees.maxFeePerGas * speed) / 100n, maxPriorityFeePerGas: (fees.maxPriorityFeePerGas * speed) / 100n }
+  // A replacement takes the pending one's nonce, and outbids it.
+  const { maxFeePerGas, maxPriorityFeePerGas } = replacing ? atLeast(scaled, minimumReplacementFees(replacing.fees)) : scaled
+  const nonce = replacing?.nonce ?? pendingNonce
   // A "max" send is estimated with nothing attached, then sends what's left after the fee.
   report('Estimating gas…')
   const gas = await estimate(() => client.estimateGas({ account: from, ...call }))
@@ -230,6 +278,33 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
   }
 
   return done({ chainId, type: 'eip1559' as const, ...call, nonce, gas, maxFeePerGas, maxPriorityFeePerGas }, network)
+}
+
+/**
+ * The pending transaction a send replaces: sent by the same account (the
+ * gas station, when it pays), and not carrying a signature that would stay
+ * valid without it (carriedSignature).
+ */
+async function replaceTarget(network: Network, input: SendInput): Promise<PendingTarget> {
+  const target = await findPending(input.replace ?? '', { network })
+  const wallet = getAddress(input.wallet.address)
+  const station = input.gasStation ? getAddress((await requireGasStation(input.wallet)).address) : null
+  if (!isAddressEqual(target.sender, station ?? wallet)) {
+    const hint =
+      station && isAddressEqual(target.sender, wallet)
+        ? 'The wallet sent it and paid itself: leave out --gas-station.'
+        : !station && target.pending && !isAddressEqual(target.pending.wallet, target.sender) && isAddressEqual(target.pending.wallet, wallet)
+          ? 'The gas station sent it for this wallet: add --gas-station.'
+          : `Send it from that account: --wallet ${target.sender}.`
+    throw new WalletError('INVALID_INPUT', `${target.hash} was sent by ${target.sender}, and only the account that sent it can replace it`, { hint })
+  }
+  refuseLeftSignature(target, station ? wallet : null, 'replace')
+  return target
+}
+
+/** A transaction's fees per gas. */
+export function transactionFees(transaction: { maxFeePerGas?: bigint | undefined; maxPriorityFeePerGas?: bigint | undefined }) {
+  return { maxFeePerGas: transaction.maxFeePerGas ?? 0n, maxPriorityFeePerGas: transaction.maxPriorityFeePerGas ?? 0n }
 }
 
 /**
@@ -332,17 +407,23 @@ export type SendResult = {
   /** The signed transaction, for `ethnym broadcast`. */
   signedTransaction: Hex
   broadcast: boolean
-  /** "success" or "reverted" once mined; null when not waited for or not broadcast. */
+  /** "success" or "reverted" once mined; null when not waited for, not broadcast, or replaced. */
   status: 'success' | 'reverted' | null
+  /** Another transaction with its nonce, mined instead: a speed-up, cancel or replacement sent meanwhile. Null otherwise. */
+  replacedBy: Hex | null
   explorerUrl: string | null
   /** How it was signed: by the ethnym agent, or with the password here. */
   signedWith: 'agent' | 'password'
 }
 
+/** A broadcast transaction, before it's mined. */
+export type Broadcast = { hash: Hex; chain: ChainName; sender: Address; nonce: number; explorerUrl: string | null }
+
 /**
  * Signs a prepared send and, unless offline, broadcasts it and (with `wait`)
- * waits for it to be mined. Records successful sends in the activity list,
- * except a hidden or Shamir wallet's: those leave no trace on the device.
+ * waits for it to be mined. Until then it's kept as pending (pending.ts), and
+ * once mined, a successful send goes into the transaction history. A hidden
+ * or Shamir wallet's sends are neither: they leave no trace on the device.
  */
 export async function executeSend(
   prepared: PreparedSend,
@@ -356,11 +437,13 @@ export async function executeSend(
     signer?: Awaited<ReturnType<typeof walletSigner>> | undefined
     /** The gas station's password, from the UI's own field, when it pays (`prepared.sponsorship`). */
     gasStationPassword?: string | undefined
+    /** Called once it's broadcast, before waiting: the app offers to speed it up from then on. */
+    onBroadcast?: ((sent: Broadcast) => void) | undefined
   } = {},
 ): Promise<SendResult> {
   const { wait = true, record = true, log = true, signer: unlocked } = opts
-  const { asset, sponsorship } = prepared
-  const hint = asset.kind === 'erc20' ? { symbol: asset.token.symbol, decimals: asset.token.decimals } : undefined
+  const { sponsorship, replaces, transaction } = prepared
+  const hint = tokenHint(prepared)
   const signer = unlocked ?? (await walletSigner(prepared.wallet, { ...signerOptions, hint }))
   if (signer.address.toLowerCase() !== prepared.wallet.address.toLowerCase()) {
     throw new WalletError('INVALID_SECRET', "The unlocked key isn't this wallet's")
@@ -368,40 +451,78 @@ export async function executeSend(
   let signedTransaction: Hex
   if (sponsorship && prepared.network) {
     const stationSigner = await walletSigner(sponsorship.gasStation, { password: opts.gasStationPassword, hint })
-    signedTransaction = await signSponsored(prepared.network, prepared.transaction as Parameters<typeof signSponsored>[1], sponsorship, signer, stationSigner)
+    signedTransaction = await signSponsored(prepared.network, transaction as Parameters<typeof signSponsored>[1], sponsorship, signer, stationSigner)
   } else {
     if (signer.via === 'password') report('Signing…')
-    signedTransaction = await signer.signTransaction(prepared.transaction)
+    signedTransaction = await signer.signTransaction(transaction)
   }
   const hash = keccak256(signedTransaction)
-  const base = { hash, signedTransaction, signedWith: signer.via, explorerUrl: explorerUrl(prepared.transaction.chainId, hash) }
+  const text = prepared.text ?? sendText(prepared)
+  const base = { hash, signedTransaction, signedWith: signer.via, explorerUrl: explorerUrl(transaction.chainId, hash), replacedBy: null }
   if (!prepared.network) {
     if (log) {
-      await addLog({ action: 'sign', text: `Signed, offline and not sent: ${sendText(prepared)}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
+      await addLog({ action: 'sign', text: `Signed, offline and not sent: ${text}`, wallets: [prepared.wallet], chain: prepared.chain, txHash: hash })
     }
     return { ...base, broadcast: false, status: null, explorerUrl: null }
   }
 
-  await broadcastRaw(prepared.network, signedTransaction)
-  const receipt = wait ? await waitForReceipt(prepared.network, hash) : null
-  if (record && receipt?.status !== 'reverted' && !isSessionWallet(prepared.wallet)) {
-    await recordTransaction(activityRecord(prepared, hash, receipt))
+  // The gas station sends a sponsored one: its nonce, its fee.
+  const sender = getAddress(sponsorship ? sponsorship.gasStation.address : prepared.wallet.address)
+  const { nonce } = transaction
+  await broadcastRaw(prepared.network, signedTransaction, { replacing: Boolean(replaces) })
+  if (!isSessionWallet(prepared.wallet)) {
+    trackPending({
+      chainId: transaction.chainId,
+      hash,
+      sender,
+      nonce,
+      wallet: prepared.owner ?? getAddress(prepared.wallet.address),
+      text,
+      record: prepared.record !== undefined ? prepared.record : record ? activityRecord(prepared, hash, null) : null,
+      raw: signedTransaction,
+    })
   }
+  opts.onBroadcast?.({ hash, chain: prepared.chain, sender, nonce, explorerUrl: base.explorerUrl })
+  const receipt = wait
+    ? await waitForReceipt(prepared.network, hash, { from: sender, nonce, to: transaction.to ?? null, value: transaction.value ?? 0n, input: transaction.data ?? '0x' })
+    : null
+  const replacedBy = receipt && receipt.transactionHash.toLowerCase() !== hash ? receipt.transactionHash : null
+  if (receipt) settleMined(transaction.chainId, sender, nonce, receipt)
   if (log) {
-    const outcome = receipt?.status === 'reverted' ? ' (it reverted)' : receipt ? '' : ' (not waited for)'
+    const outcome = replacedBy
+      ? ` (${replacedBy} took its place and was mined)`
+      : receipt?.status === 'reverted'
+        ? ' (it reverted)'
+        : receipt
+          ? ''
+          : ' (not waited for)'
     const paid = sponsorship ? `, gas paid by ${gasStationText(sponsorship.gasStation)}` : ''
+    const old = replaces && `${replaces.hash}${replaces.text ? ` (${replaces.text})` : ''}`
     await addLog({
-      action: 'send',
-      text: `Sent ${sendText(prepared)}${paid}${outcome}`,
+      action: replaces ? (`send.${replaces.kind}` as const) : 'send',
+      text:
+        replaces?.kind === 'speed-up'
+          ? `Sped up ${old}: sent it again with a higher fee${outcome}`
+          : replaces?.kind === 'cancel'
+            ? `Cancelled ${old}: sent ${text} in its place${outcome}`
+            : `Sent ${text}${paid}${old ? ` in place of ${old}` : ''}${outcome}`,
       wallets: sponsorship ? [prepared.wallet, sponsorship.gasStation] : [prepared.wallet],
       chain: prepared.chain,
       txHash: hash,
     })
   }
-  if (receipt?.status === 'reverted') {
+  if (receipt?.status === 'reverted' && !replacedBy) {
     throw new WalletError('TX_REVERTED', `The transaction was mined but reverted: ${hash}`, { hint: base.explorerUrl ?? undefined })
   }
-  return { ...base, broadcast: true, status: receipt ? receipt.status : null }
+  return { ...base, broadcast: true, status: receipt && !replacedBy ? receipt.status : null, replacedBy }
+}
+
+/** A token's symbol and decimals, for describing a transfer of it before signing: from the asset, or the history record a speed-up keeps. */
+function tokenHint(prepared: PreparedSend) {
+  const { asset, record } = prepared
+  if (asset.kind === 'erc20') return { symbol: asset.token.symbol, decimals: asset.token.decimals }
+  if (record?.type === 'erc20' && record.tokenSymbol) return { symbol: record.tokenSymbol, decimals: record.tokenDecimals }
+  return undefined
 }
 
 /** What's sent, in words: "0.1 ETH", "25 USDC", "the NFT #7 of 0x…". */
@@ -428,7 +549,8 @@ function sendText(prepared: PreparedSend): string {
   return `${amountText(asset, value, prepared.chain)} ${from} to ${targetText(recipient)}${prepared.message ? ', with a message' : ''}`
 }
 
-function isSessionWallet(wallet: Wallet) {
+/** A hidden or Shamir wallet: it leaves no trace on the device. */
+export function isSessionWallet(wallet: Wallet) {
   return hasPassphrase(wallet) || isShamirWallet(wallet)
 }
 
@@ -462,25 +584,59 @@ export function explorerUrl(chainId: number, hash: string): string | null {
   return explorer ? `${explorer}/tx/${hash}` : null
 }
 
-export async function broadcastRaw(network: Network, serializedTransaction: Hex): Promise<void> {
+/**
+ * Sends a signed transaction to the network. A node that turns down a
+ * replacement says why: it doesn't outbid the pending one enough, or the
+ * nonce was used meanwhile.
+ */
+export async function broadcastRaw(network: Network, serializedTransaction: Hex, { replacing = false }: { replacing?: boolean } = {}): Promise<void> {
   report(`Broadcasting to ${hostOf(network.rpcUrl)}…`)
-  await rpc(() => network.client.sendRawTransaction({ serializedTransaction }))
+  try {
+    await network.client.sendRawTransaction({ serializedTransaction })
+  } catch (error) {
+    // viem keeps the node's own words in the details.
+    const said = error instanceof BaseError ? `${error.shortMessage} ${error.details ?? ''}` : String(error)
+    if (/replacement transaction underpriced|replacement.*underpriced/i.test(said)) {
+      throw new WalletError('REPLACEMENT_UNDERPRICED', "The network wants a higher fee to replace the pending transaction than this one's", {
+        hint: 'Try again with a higher fee: --speed fast, or --max-fee and --priority-fee.',
+      })
+    }
+    if (replacing && /nonce too low|already been used|nonce.*used/i.test(said)) {
+      throw new WalletError('NOT_PENDING', 'The pending transaction was mined, or replaced, before this one reached the network', {
+        hint: 'Nothing is waiting with that nonce now.',
+      })
+    }
+    return rpc(() => Promise.reject(error))
+  }
 }
 
-export async function waitForReceipt(network: Network, hash: Hex): Promise<TransactionReceipt> {
+/** The sent transaction's sender, nonce and call: they find a transaction that took its place. */
+export type SentTransaction = { from: Address; nonce: number; to?: Address | null | undefined; value?: bigint | undefined; input?: Hex | undefined }
+
+/**
+ * Waits up to 3 minutes for a transaction to be mined, and returns its
+ * receipt; or, given what was sent, the receipt of a transaction that took
+ * its place (sped up, cancelled or replaced with the same nonce): check
+ * `transactionHash`.
+ */
+export async function waitForReceipt(network: Network, hash: Hex, sent?: SentTransaction): Promise<TransactionReceipt> {
   const started = Date.now()
   const tick = () => report(`Sent ${hash.slice(0, 10)}…, waiting for it to be mined (${Math.round((Date.now() - started) / 1000)}s)…`)
   tick()
   const timer = setInterval(tick, 1000)
   try {
-    const receipt = await network.client.waitForTransactionReceipt({ hash, timeout: 180_000 })
-    report(`Mined in block ${receipt.blockNumber}`)
+    const receipt = await network.client.waitForTransactionReceipt({ hash, timeout: 180_000, ...(sent ? { replacement: sent } : {}) })
+    report(
+      receipt.transactionHash.toLowerCase() === hash.toLowerCase()
+        ? `Mined in block ${receipt.blockNumber}`
+        : `${receipt.transactionHash.slice(0, 10)}… took its place, mined in block ${receipt.blockNumber}`,
+    )
     return receipt
   } catch (error) {
     if (error instanceof BaseError && /timed out|timeout/i.test(error.shortMessage)) {
       throw new WalletError('TX_TIMEOUT', `Sent, but not mined within 3 minutes: ${hash}`, {
         retryable: false,
-        hint: 'It may still be mined. Check it on the explorer before sending again.',
+        hint: `It's still pending and may be mined yet. To hurry it, \`ethnym speed-up ${hash}\`; to stop it, \`ethnym cancel ${hash}\`.`,
       })
     }
     return rpc(() => Promise.reject(error))

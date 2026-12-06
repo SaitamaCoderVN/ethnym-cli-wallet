@@ -1,4 +1,4 @@
-import { formatUnits, parseGwei } from 'viem'
+import { formatUnits, type Hex, parseGwei } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { sentTransactions } from '../lib/transactions'
 import { logLine, clearLogs, loadLogs } from '../lib/logs'
@@ -7,8 +7,11 @@ import { getBalance } from '../lib/balance'
 import { chainList, chains } from '../lib/chains'
 import { addContact, loadContacts, removeContact, searchContacts } from '../lib/contacts'
 import { WalletError } from '../lib/errors'
+import { type Pending, pendingTransactions } from '../lib/pending'
+import { prepareCancel, prepareSpeedUp } from '../lib/replace'
 import {
   type Asset,
+  type Broadcast,
   executeSend,
   explorerUrl,
   type OfflineFees,
@@ -17,12 +20,14 @@ import {
   prepareRawSend,
   prepareMessage,
   prepareSend,
+  type SendResult,
   type Speed,
 } from '../lib/send'
 import { loadSettings, setLogs } from '../lib/settings-store'
 import { loadGasStation } from '../lib/gas-station'
 import type { MenuState } from '.'
-import { ask, choose, p, run, showQr, signWithPasswords, yes } from './kit'
+import { ask, choose, p, run, Shown, showQr, signWithPasswords, yes } from './kit'
+import type { ChainName } from '../lib/chains'
 import { PUBLIC_MESSAGE, quoted } from '../lib/message'
 
 function needWallet(state: MenuState) {
@@ -95,17 +100,25 @@ async function pickRecipient(state: MenuState): Promise<string> {
   return picked || ask('Address or ENS name', { placeholder: 'vitalik.eth' })
 }
 
-export async function sendMenu(state: MenuState) {
+/** In place of a pending transaction: its hash and nonce. */
+type Replacing = { hash: Hex; nonce: number }
+
+export async function sendMenu(state: MenuState, replace?: Replacing) {
   const wallet = needWallet(state)
   if (isPasskeyWallet(wallet)) throw new WalletError('PASSKEY_UNSUPPORTED', 'Passkey wallets only sign in the web wallet')
   const symbol = chains[state.chain].nativeCurrency.symbol
-  const kind = await choose('What do you want to send?', [
+  const pending = replace || state.offline ? [] : await pendingTransactions({ wallet: wallet.address, check: false })
+  if (replace) p.log.info(`In place of ${replace.hash}: its nonce (${replace.nonce}), with a higher fee, so only one of the two can be mined.`)
+  const kind = await choose(replace ? 'What do you want to send instead?' : 'What do you want to send?', [
     { value: 'native', label: symbol },
     { value: 'erc20', label: 'A token' },
     { value: 'erc721', label: 'An NFT' },
     { value: 'message', label: 'A message', hint: `0 ${symbol}, with text anyone can read` },
-    { value: 'raw', label: 'A raw transaction (JSON)' },
+    // Raw JSON sets its own nonce.
+    ...(replace ? [] : [{ value: 'raw', label: 'A raw transaction (JSON)' }]),
+    ...(pending.length ? [{ value: 'pending', label: 'Speed up or cancel a pending one…', hint: 'sent, and not seen mined yet' }] : []),
   ])
+  if (kind === 'pending') return pendingMenu(state)
 
   let prepared: PreparedSend
   if (kind === 'raw') {
@@ -165,7 +178,7 @@ export async function sendMenu(state: MenuState) {
         { value: false, label: walletLabel(wallet) },
         { value: true, label: `The gas station, ${walletLabel(station)}`, hint: 'the wallet must delegate to Calibur or Ambire (Delegation…)' },
       ]))
-    const common = { wallet, chain: state.chain, to, speed, offline, gasStation }
+    const common = { wallet, chain: state.chain, to, speed, offline, gasStation, replace: replace?.hash }
     prepared = await run(
       `Checking the send to ${to}…`,
       () => (onlyMessage ? prepareMessage({ ...common, message: message ?? '' }) : prepareSend({ ...common, asset, amount, message })),
@@ -173,6 +186,15 @@ export async function sendMenu(state: MenuState) {
     )
   }
 
+  await reviewAndSend(state, prepared)
+}
+
+/**
+ * Shows the review, then signs and sends it, and waits for it to be mined.
+ * One that isn't mined in 3 minutes can be sped up, cancelled or replaced.
+ */
+async function reviewAndSend(state: MenuState, prepared: PreparedSend): Promise<void> {
+  const { wallet } = prepared
   const known = prepared.recipient.ensName ?? prepared.recipient.walletLabel
   p.note(
     [
@@ -185,20 +207,75 @@ export async function sendMenu(state: MenuState) {
     'Review',
   )
   if (!(await yes(prepared.network ? 'Sign and send it?' : 'Sign it (offline, not sent)?', false))) return
-  const result = await signWithPasswords(wallet, prepared.sponsorship?.gasStation ?? null, (password, gasStationPassword) =>
-    run('Signing…', () => executeSend(prepared, { password }, { gasStationPassword }), (r) => (r.broadcast ? (r.status === 'success' ? 'Confirmed' : 'Sent') : 'Signed, not sent')),
+  let sent: Broadcast | undefined
+  let result: SendResult
+  try {
+    result = await signWithPasswords(wallet, prepared.sponsorship?.gasStation ?? null, (password, gasStationPassword) =>
+      run(
+        'Signing…',
+        () => executeSend(prepared, { password }, { gasStationPassword, onBroadcast: (b) => (sent = b) }),
+        (r) => (!r.broadcast ? 'Signed, not sent' : r.replacedBy ? `Mined instead: ${r.replacedBy}` : r.status === 'success' ? 'Confirmed' : 'Sent'),
+      ),
+    )
+  } catch (error) {
+    // Not mined in 3 minutes: it's still pending.
+    if (sent && error instanceof Shown && (error.original as { code?: string })?.code === 'TX_TIMEOUT') return replaceMenu(state, sent.hash, sent.chain, sent.nonce)
+    throw error
+  }
+  if (!result.broadcast) p.note(`ethnym broadcast ${result.signedTransaction}`, 'Broadcast it from an online machine')
+  else if (result.replacedBy) p.log.warn(`${result.replacedBy} took its place (the same nonce), so ${result.hash} can't be mined now.`)
+  else p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
+}
+
+/** The wallet's pending transactions: pick one to speed up, cancel or replace. */
+export async function pendingMenu(state: MenuState) {
+  const wallet = needWallet(state)
+  const list = await run(
+    'Checking pending transactions…',
+    () => pendingTransactions({ wallet: wallet.address, check: !state.offline }),
+    (l) => (l.length ? `${l.length} waiting to be mined` : 'Nothing pending'),
   )
-  if (result.broadcast) p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
-  else p.note(`ethnym broadcast ${result.signedTransaction}`, 'Broadcast it from an online machine')
+  if (!list.length) return p.log.info(`Nothing sent from ${walletLabel(wallet)} is waiting to be mined.`)
+  const picked =
+    list.length === 1
+      ? list[0]!
+      : await choose<Pending>(
+          'Which one?',
+          list.map((pd) => ({ value: pd, label: pd.latest.text, hint: `nonce ${pd.nonce} on ${pd.chain}${pd.checked ? '' : ', not checked'}` })),
+        )
+  return replaceMenu(state, picked.latest.hash, picked.chain, picked.nonce)
+}
+
+/** What to do with a transaction that's waiting to be mined. */
+async function replaceMenu(state: MenuState, hash: Hex, chain: ChainName, nonce: number): Promise<void> {
+  const symbol = chains[chain].nativeCurrency.symbol
+  const action = await choose(`${hash} is waiting to be mined. Do something about it?`, [
+    { value: 'speed-up' as const, label: 'Speed it up', hint: 'send it again, with a higher fee' },
+    { value: 'cancel' as const, label: 'Cancel it', hint: `0 ${symbol} to yourself in its place, with a higher fee` },
+    { value: 'replace' as const, label: 'Send something else in its place…' },
+    { value: 'leave' as const, label: 'Leave it', hint: 'it may be mined yet' },
+  ])
+  if (action === 'leave') return
+  if (action === 'replace') return sendMenu({ ...state, chain }, { hash, nonce })
+  const input = { hash, chain, wallet: state.active }
+  const prepared = await run(
+    action === 'speed-up' ? 'Preparing the speed-up…' : 'Preparing the cancel…',
+    () => (action === 'speed-up' ? prepareSpeedUp(input) : prepareCancel(input)),
+    () => 'Ready to review',
+  )
+  return reviewAndSend(state, prepared)
 }
 
 export async function activityMenu(state: MenuState) {
   const on = (await loadSettings()).logs === true
+  const pending = state.active ? await pendingTransactions({ wallet: state.active.address, check: false }) : []
   const action = await choose('Activity', [
     { value: 'sent' as const, label: state.active ? `Sent from ${walletLabel(state.active)}` : 'Sent transactions', hint: 'with ethnym' },
+    ...(pending.length ? [{ value: 'pending' as const, label: 'Pending', hint: 'not seen mined yet: speed up, cancel or replace' }] : []),
     { value: 'logs' as const, label: `Logs${on ? '' : ' (off)'}`, hint: 'everything done here, to look back on' },
   ])
   if (action === 'logs') return logsMenu()
+  if (action === 'pending') return pendingMenu(state)
   return sentMenu(state)
 }
 
@@ -240,6 +317,11 @@ async function logsMenu() {
 
 async function sentMenu(state: MenuState) {
   const wallet = needWallet(state)
+  // Checking the pending ones first moves those mined since into the history.
+  const pending = state.offline ? [] : await run('Checking pending transactions…', () => pendingTransactions({ wallet: wallet.address }), (l) => (l.length ? `${l.length} waiting to be mined` : 'Nothing pending'))
+  if (pending.length) {
+    p.note(pending.map((pd) => `${pd.latest.text}\n  nonce ${pd.nonce} on ${pd.chain}: ${pd.latest.hash}`).join('\n'), 'Waiting to be mined')
+  }
   const records = await sentTransactions(wallet.address)
   if (!records.length) return p.log.info('Nothing sent from this wallet with ethnym yet.')
   p.note(

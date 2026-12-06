@@ -20,6 +20,9 @@ import { report } from './progress'
  *   transactions  transactions sent from here: the web wallet's IndexedDB
  *                 activity table (transactions.ts)
  *   logs          what was done here, when logs are on (logs.ts)
+ *   pending       transactions sent from here and not mined yet, until they
+ *                 are, or are replaced (pending.ts). Not in backups: they're
+ *                 settled within minutes, and the chain has the outcome.
  *
  * Every read-then-write runs in one transaction (`transact`, `updateStore`), so
  * the app, the CLI and the agent can write at once without losing a change.
@@ -99,6 +102,28 @@ export const MIGRATIONS: readonly Migration[] = [
         CREATE INDEX transactions_by_sender ON transactions (from_address, timestamp);
         CREATE TABLE logs (id INTEGER PRIMARY KEY, time TEXT NOT NULL, entry TEXT NOT NULL);
         CREATE INDEX logs_by_time ON logs (time);
+      `),
+  },
+  {
+    version: 2,
+    about: 'Pending transactions: sent from here, not mined yet',
+    // One row per transaction sent; a sped-up, cancelled or replaced one shares
+    // its chain, sender and nonce with what replaced it (pending.ts).
+    up: (db) =>
+      db.exec(`
+        CREATE TABLE pending (
+          id INTEGER PRIMARY KEY,
+          chain_id INTEGER NOT NULL,
+          tx_hash TEXT NOT NULL,
+          sender TEXT NOT NULL,
+          nonce INTEGER NOT NULL,
+          wallet TEXT NOT NULL,
+          sent_at INTEGER NOT NULL,
+          entry TEXT NOT NULL,
+          UNIQUE (chain_id, tx_hash)
+        );
+        CREATE INDEX pending_by_sender ON pending (chain_id, sender, nonce);
+        CREATE INDEX pending_by_wallet ON pending (wallet);
       `),
   },
 ]

@@ -7,9 +7,10 @@ import { type Delegate, DELEGATES, delegateName, delegateText, type DelegationSt
 import { gasStationText, requireGasStation } from './gas-station'
 import { WalletError } from './errors'
 import { addLog } from './logs'
+import { settleMined, trackPending } from './pending'
 import { connect, type Network, rpc } from './network'
 import { report } from './progress'
-import { broadcastRaw, estimate, explorerUrl, SPEED_PERCENT, type Speed, waitForReceipt } from './send'
+import { broadcastRaw, estimate, explorerUrl, isSessionWallet, SPEED_PERCENT, type Speed, waitForReceipt } from './send'
 import { type SignerOptions, walletSigner } from './signer'
 
 // EIP-7702 delegation: an account (an address with a key) runs a contract's
@@ -155,8 +156,10 @@ function describeDelegation(lines: string[], delegate: Delegate | null, current:
 
 export type DelegationResult = {
   hash: Hex
-  /** "success" or "reverted" once mined; null when not waited for. */
+  /** "success" or "reverted" once mined; null when not waited for, or replaced. */
   status: 'success' | 'reverted' | null
+  /** Another transaction with its nonce, mined instead (sped up or cancelled meanwhile). Null otherwise. */
+  replacedBy: Hex | null
   explorerUrl: string | null
   signedWith: 'agent' | 'password'
 }
@@ -182,24 +185,32 @@ export async function executeDelegation(
     signed = await signer.signDelegation(transaction, contract)
   }
   const hash = keccak256(signed)
+  const sender = getAddress((gasStation ?? wallet).address)
+  const what = `${delegate ? `Delegated ${walletLabel(wallet)} to ${delegateText(delegate.address)}` : `Removed ${walletLabel(wallet)}'s delegation`}`
   await broadcastRaw(network, signed)
-  const receipt = wait ? await waitForReceipt(network, hash) : null
+  // Kept as pending until it's mined, so it can be sped up (pending.ts). It isn't a send: no history record.
+  if (!isSessionWallet(wallet)) {
+    trackPending({ chainId: transaction.chainId, hash, sender, nonce: transaction.nonce, wallet: getAddress(wallet.address), text: `${what} on ${chains[chain].name}`, record: null, raw: signed })
+  }
+  const receipt = wait ? await waitForReceipt(network, hash, { from: sender, nonce: transaction.nonce, to: transaction.to ?? null, value: transaction.value ?? 0n, input: transaction.data ?? '0x' }) : null
+  const replacedBy = receipt && receipt.transactionHash.toLowerCase() !== hash ? receipt.transactionHash : null
+  if (receipt) settleMined(transaction.chainId, sender, transaction.nonce, receipt)
   const was = prepared.current.kind === 'delegated' ? ` (it delegated to ${delegateText(prepared.current.contract)})` : ''
-  const outcome = receipt?.status === 'reverted' ? ' (it reverted)' : receipt ? '' : ' (not waited for)'
+  const outcome = replacedBy ? ` (${replacedBy} took its place and was mined)` : receipt?.status === 'reverted' ? ' (it reverted)' : receipt ? '' : ' (not waited for)'
   const paid = gasStation ? `, paid by ${gasStationText(gasStation)}` : ''
   await addLog({
     action: delegate ? 'delegation.set' : 'delegation.remove',
-    text: `${delegate ? `Delegated ${walletLabel(wallet)} to ${delegateText(delegate.address)}` : `Removed ${walletLabel(wallet)}'s delegation`}${was} on ${chains[chain].name}${paid}${outcome}`,
+    text: `${what}${was} on ${chains[chain].name}${paid}${outcome}`,
     wallets: gasStation ? [wallet, gasStation] : [wallet],
     chain,
     txHash: hash,
   })
   const url = explorerUrl(transaction.chainId, hash)
-  if (receipt?.status === 'reverted') {
+  if (receipt?.status === 'reverted' && !replacedBy) {
     // The authorization takes effect even when the call to the account reverts.
     throw new WalletError('TX_REVERTED', `The transaction was mined but reverted: ${hash}`, {
       hint: `The delegation may have changed anyway: check with \`ethnym delegation show --chain ${chain}\`.${url ? ` ${url}` : ''}`,
     })
   }
-  return { hash, status: receipt ? receipt.status : null, explorerUrl: url, signedWith: signer.via }
+  return { hash, status: receipt && !replacedBy ? receipt.status : null, replacedBy, explorerUrl: url, signedWith: signer.via }
 }

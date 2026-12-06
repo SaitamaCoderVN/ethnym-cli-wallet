@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { Cli, z } from 'incur'
-import { formatUnits, type Hex, parseGwei } from 'viem'
+import { formatGwei, formatUnits, type Hex, parseGwei } from 'viem'
 import { walletLabel } from '@/lib/wallet-meta'
 import { sentTransactions } from '../lib/transactions'
+import { pendingTransactions } from '../lib/pending'
+import { prepareCancel, prepareSpeedUp } from '../lib/replace'
 import { findToken } from '../lib/assets'
 import { chainList, chains } from '../lib/chains'
 import { addContact, removeContact, searchContacts } from '../lib/contacts'
@@ -16,6 +18,7 @@ import {
   explorerUrl,
   type OfflineFees,
   type PreparedSend,
+  type SendResult,
   parseRawTransaction,
   prepareMessage,
   prepareRawSend,
@@ -43,6 +46,12 @@ const sendOptions = {
   gas: z.string().optional().describe('Offline mode: the gas limit, e.g. 21000 to send ETH'),
   maxFee: z.string().optional().describe('Offline mode: the most to pay per gas, in gwei'),
   priorityFee: z.string().optional().describe('Offline mode: the tip per gas, in gwei'),
+  replace: z
+    .string()
+    .optional()
+    .describe(
+      'Send this in place of a pending transaction, given by its hash: it takes that one\'s nonce, with a fee at least 10% higher, and only one of the two can be mined',
+    ),
 }
 
 const sendOutput = z.object({
@@ -60,6 +69,8 @@ const sendOutput = z.object({
   symbol: z.string(),
   message: z.string().nullable().describe('The message sent with it, or null'),
   gasStation: z.string().nullable().describe('The gas station that sent it and paid the fee, or null'),
+  replaces: z.string().nullable().describe('The pending transaction it was sent in place of (--replace), or null'),
+  replacedBy: z.string().nullable().describe('Another transaction with its nonce, mined instead of it while waiting, or null'),
 })
 
 const sendOptionsSchema = z.object(sendOptions)
@@ -99,7 +110,7 @@ async function confirmSend(prepared: PreparedSend, yes: boolean | undefined): Pr
 async function send(asset: Asset | 'message', to: string, amount: string | undefined, options: SendOptions & { message?: string | undefined }) {
   const { wallet } = await resolveWallet(options.wallet)
   const chain = await chainFrom(options.chain)
-  const common = { wallet, chain, rpcUrl: options.rpc, to, speed: options.speed, offline: offlineFees(options), gasStation: options.gasStation }
+  const common = { wallet, chain, rpcUrl: options.rpc, to, speed: options.speed, offline: offlineFees(options), gasStation: options.gasStation, replace: options.replace }
   const prepared =
     asset === 'message' ? await prepareMessage({ ...common, message: options.message ?? '' }) : await prepareSend({ ...common, asset, amount, message: options.message })
   await confirmSend(prepared, options.yes)
@@ -120,6 +131,83 @@ async function send(asset: Asset | 'message', to: string, amount: string | undef
     ...shown,
     message: prepared.message ?? null,
     gasStation: prepared.sponsorship?.gasStation.address ?? null,
+    replaces: prepared.replaces?.hash ?? null,
+  }
+}
+
+const replaceOptions = z.object({
+  wallet: z.string().optional().describe('Without a hash: the wallet whose pending transaction it is (default: the selected wallet)'),
+  chain: z
+    .enum(Object.keys(chains) as [keyof typeof chains, ...(keyof typeof chains)[]])
+    .optional()
+    .describe('Chain to look the hash up on, for one sent from elsewhere (default: where it was sent, else your default chain)'),
+  rpc: rpcOption,
+  speed: z
+    .enum(['slow', 'normal', 'fast'])
+    .default('fast')
+    .describe("Network fee: 0.9×, 1× or 1.1× the network's going rate, and always at least 10% more than the pending one pays"),
+  maxFee: z.string().optional().describe('The most to pay per gas, in gwei, instead of --speed'),
+  priorityFee: z.string().optional().describe('The tip per gas, in gwei, instead of --speed'),
+  yes: z.boolean().optional().describe("Don't ask before sending. Required without a terminal"),
+  wait: waitOption,
+  passwordFile: passwordFileOption,
+})
+type ReplaceOptions = z.infer<typeof replaceOptions>
+
+const replaceOutput = z.object({
+  hash: z.string(),
+  replaces: z.string().describe('The pending transaction it takes the place of'),
+  nonce: z.number(),
+  status: z.enum(['success', 'reverted']).nullable().describe('null when not waited for, or replaced'),
+  replacedBy: z.string().nullable().describe('Another transaction with its nonce, mined instead of it while waiting (the one it replaced, if that was mined first), or null'),
+  broadcast: z.boolean(),
+  signedTransaction: z.string(),
+  explorerUrl: z.string().nullable(),
+  signedWith: z.enum(['agent', 'password']),
+  from: z.string(),
+  chain: z.string(),
+  maxFee: z.string().describe('Max fee per gas, in gwei'),
+  priorityFee: z.string().describe('Tip per gas, in gwei'),
+})
+
+/** The pending transaction to replace: the one given, or the wallet's only one. */
+async function pendingHash(hash: string | undefined, options: ReplaceOptions): Promise<string> {
+  if (hash) return hash
+  const { wallet } = await resolveWallet(options.wallet)
+  const list = await pendingTransactions({ wallet: wallet.address, chain: options.chain, rpcUrl: options.rpc })
+  if (list.length === 1) return list[0]!.latest.hash
+  if (!list.length) {
+    throw new WalletError('NOT_FOUND', `Nothing sent from ${walletLabel(wallet)} with ethnym is pending`, { hint: 'For one sent from elsewhere, pass its hash (and --chain).' })
+  }
+  throw new WalletError('INVALID_INPUT', `${walletLabel(wallet)} has ${list.length} pending transactions: pass the hash of one. ${list.map((p) => `${p.latest.hash} (nonce ${p.nonce} on ${p.chain}): ${p.latest.text}`).join('; ')}`, {
+    hint: 'The one with the lowest nonce holds up the others.',
+  })
+}
+
+function replaceFees(options: ReplaceOptions) {
+  try {
+    return {
+      ...(options.maxFee !== undefined ? { maxFeePerGas: parseGwei(options.maxFee) } : {}),
+      ...(options.priorityFee !== undefined ? { maxPriorityFeePerGas: parseGwei(options.priorityFee) } : {}),
+    }
+  } catch {
+    throw new WalletError('INVALID_INPUT', '--max-fee and --priority-fee are gwei amounts, like 25 or 1.5')
+  }
+}
+
+async function replace(kind: 'speed-up' | 'cancel', hash: string | undefined, options: ReplaceOptions) {
+  const input = { hash: await pendingHash(hash, options), chain: options.chain, rpcUrl: options.rpc, speed: options.speed, ...replaceFees(options) }
+  const prepared = kind === 'speed-up' ? await prepareSpeedUp(input) : await prepareCancel(input)
+  await confirmSend(prepared, options.yes)
+  const result: SendResult = await executeSend(prepared, { passwordFile: options.passwordFile }, { wait: options.wait })
+  return {
+    ...result,
+    replaces: prepared.replaces!.hash,
+    nonce: prepared.transaction.nonce,
+    from: prepared.wallet.address,
+    chain: prepared.chain,
+    maxFee: formatGwei(prepared.transaction.maxFeePerGas ?? 0n),
+    priorityFee: formatGwei(prepared.transaction.maxPriorityFeePerGas ?? 0n),
   }
 }
 
@@ -138,6 +226,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
       { args: { amount: '0.01', to: 'vitalik.eth' }, description: 'Send ETH on your default chain' },
       { args: { amount: '25', to: 'alice' }, options: { token: 'USDC', chain: 'base' }, description: 'Send USDC to a contact on Base' },
       { args: { amount: '0.01', to: 'alice' }, options: { message: 'gm' }, description: 'Send ETH with a message' },
+      { args: { amount: '0.02', to: 'alice' }, options: { replace: '0x5c50…' }, description: 'Send 0.02 instead of a pending send' },
     ],
     run: async ({ args, options }) => {
       const chain = await chainFrom(options.chain)
@@ -158,6 +247,31 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
     output: sendOutput,
     examples: [{ args: { to: 'alice', text: 'gm' }, description: 'Send alice a message on your default chain' }],
     run: async ({ args, options }) => send('message', args.to, undefined, { ...options, message: args.text }),
+  })
+
+  cli.command('speed-up', {
+    description:
+      "Speed up a pending transaction: send it again with its nonce and a higher fee, so it's mined sooner. Without a hash, the wallet's pending transaction, if it has one",
+    args: z.object({ hash: z.string().optional().describe('The pending transaction (default: the only one pending from the wallet)') }),
+    options: replaceOptions,
+    alias: { chain: 'c', yes: 'y' },
+    output: replaceOutput,
+    examples: [
+      { description: "Speed up the selected wallet's pending transaction" },
+      { args: { hash: '0x5c50…' }, options: { maxFee: '40', priorityFee: '2' }, description: 'Pay up to 40 gwei per gas, with a 2 gwei tip' },
+    ],
+    run: async ({ args, options }) => replace('speed-up', args.hash, options),
+  })
+
+  cli.command('cancel', {
+    description:
+      "Cancel a pending transaction: send 0 ETH to yourself in its place, with its nonce and a higher fee, so it can't be mined. It works only until the pending one is mined",
+    args: z.object({ hash: z.string().optional().describe('The pending transaction (default: the only one pending from the wallet)') }),
+    options: replaceOptions,
+    alias: { chain: 'c', yes: 'y' },
+    output: replaceOutput,
+    examples: [{ description: "Cancel the selected wallet's pending transaction" }],
+    run: async ({ args, options }) => replace('cancel', args.hash, options),
   })
 
   cli.command('send-nft', {
@@ -191,7 +305,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
       passwordFile: passwordFileOption,
     }),
     alias: { yes: 'y' },
-    output: sendOutput.omit({ amount: true, symbol: true, message: true, gasStation: true }),
+    output: sendOutput.omit({ amount: true, symbol: true, message: true, gasStation: true, replaces: true }),
     run: async ({ args, options }) => {
       const json = args.file
         ? await readFile(args.file, 'utf8').catch(() => {
@@ -222,12 +336,27 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
   })
 
   cli.command('transactions', {
-    description: 'List transactions sent from a wallet with ethnym, newest first. Everything else done with ethnym is in the logs: `ethnym logs`',
+    description:
+      'List transactions sent from a wallet with ethnym, newest first: the pending ones (not mined yet, checked with the network), then the history. Everything else done with ethnym is in the logs: `ethnym logs`',
     args: z.object({ target: z.string().optional().describe('Wallet label or address (default: the selected wallet)') }),
     options: z.object({ chain: chainOption.describe('Only this chain (default: every chain)') }),
     mcp: readOnly,
     output: z.object({
       address: z.string(),
+      pending: z
+        .array(
+          z.object({
+            hash: z.string().describe('The last one sent with its nonce: what speed-up and cancel replace'),
+            chain: z.string(),
+            nonce: z.number(),
+            what: z.string().describe('What it does, e.g. "0.1 ETH from Main to 0x…"'),
+            sent: z.string().describe('ISO time it was first sent'),
+            sentWith: z.array(z.string()).describe('Every transaction sent with its nonce, first to last: the first, then what replaced it'),
+            checked: z.boolean().describe("false when the network couldn't be asked: it may be mined already"),
+            explorerUrl: z.string().nullable(),
+          }),
+        )
+        .describe('Sent and not mined yet, newest first. Speed one up with `ethnym speed-up`, or cancel it with `ethnym cancel`'),
       transactions: z.array(
         z.object({
           hash: z.string(),
@@ -244,9 +373,21 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
     }),
     run: async ({ args, options }) => {
       const owner = await ownerAddress(args.target, 'ethereum')
+      // Checking the pending ones first moves those mined since into the history.
+      const pending = await pendingTransactions({ wallet: owner.address, chain: options.chain })
       const records = await sentTransactions(owner.address, options.chain ? chains[options.chain].id : undefined)
       return {
         address: owner.address,
+        pending: pending.map((p) => ({
+          hash: p.latest.hash,
+          chain: chains[p.chain].name,
+          nonce: p.nonce,
+          what: p.latest.text,
+          sent: new Date(p.sent[0]!.sentAt).toISOString(),
+          sentWith: p.sent.map((e) => e.hash),
+          checked: p.checked,
+          explorerUrl: explorerUrl(p.chainId, p.latest.hash),
+        })),
         transactions: records.map((r) => {
           const chain = chainList.find((c) => c.id === r.chainId)
           return {

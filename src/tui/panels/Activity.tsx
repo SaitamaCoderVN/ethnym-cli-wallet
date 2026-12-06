@@ -5,11 +5,15 @@ import type { ActivityRecord } from '@/types/activity'
 import { sentTransactions } from '../../lib/transactions'
 import { type LogEntry, logsOn, clearLogs, loadLogs } from '../../lib/logs'
 import { chainList, chains } from '../../lib/chains'
-import { explorerUrl } from '../../lib/send'
+import { executeSend, explorerUrl, type PreparedSend } from '../../lib/send'
+import { type Pending, pendingTransactions } from '../../lib/pending'
+import { prepareCancel, prepareSpeedUp } from '../../lib/replace'
+import { type Passwords, ReviewSign } from '../components/ReviewSign'
+import { Busy } from '../components/Spinner'
 import { setLogs } from '../../lib/settings-store'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
-import { type Status, toneColor } from '../util'
+import { errorText, type Status, toneColor, track } from '../util'
 import { quoted } from '../../lib/message'
 
 function amount(r: ActivityRecord): string {
@@ -21,28 +25,89 @@ function amount(r: ActivityRecord): string {
 
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'medium' })
 
-/** What the active wallet sent with ethnym, newest first, with explorer links. */
+/** What the active wallet sent with ethnym, newest first, with explorer links: pending ones first, which it can speed up or cancel. */
 export function OutgoingPanel() {
   const app = useAppState()
-  const { active } = usePanel()
+  const { active, setHint } = usePanel()
   const [records, setRecords] = useState<ActivityRecord[]>([])
+  const [pending, setPending] = useState<Pending[]>([])
   const [cursor, setCursor] = useState(0)
+  const [reviewing, setReviewing] = useState<PreparedSend | null>(null)
+  const [busy, setBusy] = useState<string>()
+  const [status, setStatus] = useState<Status>()
+  const [reload, setReload] = useState(0)
 
   useEffect(() => {
-    if (!app.active) return setRecords([])
-    sentTransactions(app.active.address).then(setRecords)
-  }, [app.active, app.revision])
+    if (!app.active) {
+      setRecords([])
+      setPending([])
+      return
+    }
+    let live = true
+    const address = app.active.address
+    // Checking the pending ones first moves those mined since into the history.
+    pendingTransactions({ wallet: address, check: !app.offline })
+      .catch(() => [] as Pending[])
+      .then(async (list) => {
+        const sent = await sentTransactions(address)
+        if (!live) return
+        setPending(list)
+        setRecords(sent)
+      })
+    return () => {
+      live = false
+    }
+  }, [app.active, app.revision, app.offline, reload])
+
+  // While something is pending, look again every 15 seconds.
+  useEffect(() => {
+    if (!pending.length || app.offline) return
+    const timer = setInterval(() => setReload((r) => r + 1), 15_000)
+    return () => clearInterval(timer)
+  }, [pending.length, app.offline])
+
+  const count = pending.length + records.length
+  const selectedPending = cursor < pending.length ? pending[cursor] : undefined
+  useEffect(() => setHint(selectedPending && !reviewing ? 's speed up · c cancel' : undefined), [selectedPending, reviewing, setHint])
+
+  const prepare = async (p: Pending, kind: 'speed-up' | 'cancel') => {
+    setStatus(undefined)
+    try {
+      const input = { hash: p.latest.hash, chain: p.chain, wallet: app.active ?? undefined }
+      setReviewing(await track(setBusy, kind === 'speed-up' ? 'Preparing the speed-up…' : 'Preparing the cancel…', () => (kind === 'speed-up' ? prepareSpeedUp(input) : prepareCancel(input))))
+    } catch (e) {
+      setStatus({ tone: 'error', text: errorText(e) })
+      setReload((r) => r + 1)
+    } finally {
+      setBusy(undefined)
+    }
+  }
 
   useInput(
     (input, key) => {
-      const moved = moveCursor(input, key, cursor, records.length)
-      if (moved !== undefined) setCursor(moved)
+      const moved = moveCursor(input, key, cursor, count)
+      if (moved !== undefined) {
+        setStatus(undefined)
+        return setCursor(moved)
+      }
+      if (selectedPending && !busy && (input === 's' || input === 'c')) void prepare(selectedPending, input === 's' ? 'speed-up' : 'cancel')
     },
-    { isActive: active },
+    { isActive: active && !reviewing },
   )
 
   if (!app.active) return <Text dimColor>Select a wallet to see what it sent.</Text>
-  const selected = records[cursor]
+  if (reviewing) {
+    const sign = async ({ password, stationPassword }: Passwords) => {
+      // It's watched from the list: no need to wait here.
+      const result = await executeSend(reviewing, { password }, { gasStationPassword: stationPassword, wait: false })
+      setReviewing(null)
+      setStatus({ tone: 'ok', text: `${reviewing.replaces?.kind === 'cancel' ? 'Cancel sent' : 'Sped up'}: ${result.hash}` })
+      setReload((r) => r + 1)
+    }
+    return <ReviewSign prepared={reviewing} onSign={sign} onCancel={() => setReviewing(null)} />
+  }
+  const selected = cursor >= pending.length ? records[cursor - pending.length] : undefined
+  const chainName = (id: number) => chainList.find((c) => c.id === id)?.name ?? `chain ${id}`
   return (
     <Box flexDirection="column" gap={1}>
       <ScrollList
@@ -50,20 +115,37 @@ export function OutgoingPanel() {
         active={active}
         height={5}
         empty={<Text dimColor>Nothing sent from this wallet with ethnym yet.</Text>}
-        items={records.map((r) => ({
-          key: `${r.chainId}:${r.txHash}`,
-          node: (
-            <Box flexDirection="column">
-              <Text>
-                {amount(r)} <Text dimColor>· {chainList.find((c) => c.id === r.chainId)?.name ?? `chain ${r.chainId}`} · {time.format(r.timestamp)}</Text>
-              </Text>
-              <Text dimColor>To {r.ensName ? `${r.ensName} (${r.to})` : r.to}</Text>
-            </Box>
-          ),
-        }))}
+        items={[
+          ...pending.map((p) => ({
+            key: `pending:${p.chainId}:${p.sender}:${p.nonce}`,
+            node: (
+              <Box flexDirection="column">
+                <Text>
+                  <Text color="yellow">Pending</Text> <Text dimColor>· {chainName(p.chainId)} · nonce {p.nonce} · {time.format(p.sent[0]!.sentAt)}{p.sent.length > 1 ? ` · sent ${p.sent.length} times` : ''}{p.checked ? '' : ' · not checked'}</Text>
+                </Text>
+                <Text dimColor>{p.latest.text}</Text>
+              </Box>
+            ),
+          })),
+          ...records.map((r) => ({
+            key: `${r.chainId}:${r.txHash}`,
+            node: (
+              <Box flexDirection="column">
+                <Text>
+                  {amount(r)} <Text dimColor>· {chainName(r.chainId)} · {time.format(r.timestamp)}</Text>
+                </Text>
+                <Text dimColor>To {r.ensName ? `${r.ensName} (${r.to})` : r.to}</Text>
+              </Box>
+            ),
+          })),
+        ]}
       />
+      {selectedPending && <Text dimColor>{explorerUrl(selectedPending.chainId, selectedPending.latest.hash) ?? selectedPending.latest.hash}</Text>}
+      {selectedPending && <Text dimColor>Taking too long? s sends it again with a higher fee; c cancels it.</Text>}
       {selected?.message && <Text wrap="wrap">Message: {quoted(selected.message)}</Text>}
       {selected && <Text dimColor>{explorerUrl(selected.chainId, selected.txHash) ?? selected.txHash}</Text>}
+      {busy && <Busy message={busy} />}
+      {status && <Text color={toneColor[status.tone]}>{status.text}</Text>}
     </Box>
   )
 }

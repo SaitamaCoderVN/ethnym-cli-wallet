@@ -59,6 +59,9 @@ export const LOG_ACTIONS = [
   'logs.clear',
   'delegation.set',
   'delegation.remove',
+  'send.speed-up',
+  'send.cancel',
+  'send.replace',
 ] as const
 
 export type LogAction = (typeof LOG_ACTIONS)[number]

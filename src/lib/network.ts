@@ -34,6 +34,13 @@ export async function estimate<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+let pollingInterval: number | undefined
+
+/** For tests: how often waiting for a transaction polls, in ms. undefined puts viem's back (4 s). */
+export function setPollingInterval(ms: number | undefined): void {
+  pollingInterval = ms
+}
+
 /**
  * A client for a chain, on its RPC (an override, the chain's custom RPC, or
  * zxstim-rpc), after checking the RPC really serves that chain: a wrong one
@@ -42,7 +49,11 @@ export async function estimate<T>(fn: () => Promise<T>): Promise<T> {
 export async function connect(chain: ChainName, rpcOverride?: string): Promise<Network> {
   await assertOnline()
   const rpcUrl = await rpcUrlFor(chain, rpcOverride)
-  const client = createPublicClient({ chain: chains[chain], transport: http(rpcUrl, { batch: true }) }) as PublicClient
+  const client = createPublicClient({
+    chain: chains[chain],
+    transport: http(rpcUrl, { batch: true }),
+    ...(pollingInterval ? { pollingInterval } : {}),
+  }) as PublicClient
   report(`Connecting to ${hostOf(rpcUrl)} (${chains[chain].name})…`)
   const chainId = await rpc(() => client.getChainId())
   if (chainId !== chains[chain].id) {

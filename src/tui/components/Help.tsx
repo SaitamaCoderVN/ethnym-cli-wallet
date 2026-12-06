@@ -8,6 +8,7 @@ const keys: [string, string][] = [
   ['↑↓  j k', 'move in a list'],
   ['enter', 'select, or start typing in a field'],
   ['esc', 'stop typing, cancel a form, or close this list'],
+  ['s  c', 'on a pending send (Send, Outgoing): speed it up, or cancel it'],
   ['o', 'log out: deselect the wallet and close a session wallet'],
   ['?', 'show or hide this list'],
   ['q', 'quit (ctrl+c works too)'],

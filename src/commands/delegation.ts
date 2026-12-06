@@ -31,7 +31,8 @@ type ChangeOptions = z.infer<z.ZodObject<typeof changeOptions>>
 
 const changeOutput = z.object({
   hash: z.string(),
-  status: z.enum(['success', 'reverted']).nullable().describe('null when not waited for'),
+  status: z.enum(['success', 'reverted']).nullable().describe('null when not waited for, or replaced'),
+  replacedBy: z.string().nullable().describe('Another transaction with its nonce, mined instead (it was sped up or cancelled meanwhile), or null'),
   explorerUrl: z.string().nullable(),
   signedWith: z.enum(['agent', 'password']),
   address: z.string().describe('The account (full address)'),

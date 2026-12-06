@@ -136,8 +136,11 @@ test('thousands of wallets: one row each, found by address or id without reading
 })
 
 describe('upgrading the database', () => {
+  // The version this ethnym writes, and a newer one's.
+  const now = MIGRATIONS.at(-1)!.version
+  const next = now + 1
   const v2: Migration = {
-    version: 2,
+    version: next,
     about: 'A table',
     up: (db) => db.exec("CREATE TABLE extra (x TEXT); INSERT INTO extra VALUES ('ran')"),
   }
@@ -149,15 +152,15 @@ describe('upgrading the database', () => {
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
     setMigrations([...MIGRATIONS, v2])
     expect(walletCount()).toBe(1)
-    expect(stored(database())).toBe('2')
+    expect(stored(database())).toBe(String(next))
     expect(database().query('SELECT x FROM extra').all()).toEqual([{ x: 'ran' }])
     // The copy is the database as it was, readable only by the user.
     const [copy] = snapshots()
-    expect(copy).toMatch(/^ethnym-v1-.*\.db$/)
+    expect(copy).toMatch(new RegExp(`^ethnym-v${now}-.*\\.db$`))
     const file = join(home.path(), 'pre-migration', copy!)
     if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
     const before = new Database(file, { readonly: true })
-    expect(stored(before)).toBe('1')
+    expect(stored(before)).toBe(String(now))
     expect(before.query('SELECT count(*) AS n FROM wallets').get()).toEqual({ n: 1 })
     before.close()
     // Opening it again runs nothing more.
@@ -174,7 +177,7 @@ describe('upgrading the database', () => {
     await expect(listWallets()).rejects.toMatchObject({ code: 'DATABASE_TOO_NEW', hint: expect.stringContaining('ethnym update') })
     setMigrations([...MIGRATIONS, v2])
     expect(walletCount()).toBe(1)
-    expect(stored(database())).toBe('2')
+    expect(stored(database())).toBe(String(next))
   })
 
   test('a step that fails changes nothing, and says where the copy is', async () => {
@@ -182,7 +185,7 @@ describe('upgrading the database', () => {
     setMigrations([
       ...MIGRATIONS,
       {
-        version: 2,
+        version: next,
         about: 'Breaks halfway',
         up: (db) => {
           db.exec('CREATE TABLE half (x TEXT)')
@@ -193,18 +196,18 @@ describe('upgrading the database', () => {
     await expect(listWallets()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: expect.stringContaining('boom'), hint: expect.stringContaining('pre-migration') })
     setMigrations(null)
     expect(walletCount()).toBe(1)
-    expect(stored(database())).toBe('1')
+    expect(stored(database())).toBe(String(now))
     expect(database().query("SELECT name FROM sqlite_master WHERE name = 'half'").get()).toBeNull()
   })
 
   test('keeps the newest three copies', async () => {
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
     const steps = [...MIGRATIONS]
-    for (let version = 2; version <= 6; version++) {
+    for (let version = next; version <= now + 5; version++) {
       steps.push({ version, about: `Step ${version}`, up: () => {} })
       setMigrations([...steps])
       expect(walletCount()).toBe(1)
     }
-    expect(snapshots().map((f) => f.split('-')[1]).sort()).toEqual(['v3', 'v4', 'v5'])
+    expect(snapshots().map((f) => f.split('-')[1]).sort()).toEqual([now + 2, now + 3, now + 4].map((v) => `v${v}`).sort())
   })
 })

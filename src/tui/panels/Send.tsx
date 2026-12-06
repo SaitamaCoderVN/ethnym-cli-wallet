@@ -1,12 +1,14 @@
 import { Box, Text, useInput } from 'ink'
-import { useEffect, useState } from 'react'
-import { parseGwei } from 'viem'
+import { useEffect, useRef, useState } from 'react'
+import { type Hex, parseGwei } from 'viem'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { findToken } from '../../lib/assets'
 import { chains } from '../../lib/chains'
 import { WalletError } from '../../lib/errors'
+import { prepareCancel, prepareSpeedUp } from '../../lib/replace'
 import {
   type Asset,
+  type Broadcast,
   executeSend,
   type OfflineFees,
   type PreparedSend,
@@ -20,24 +22,32 @@ import {
 import { loadGasStation } from '../../lib/gas-station'
 import type { Wallet } from '@/types/wallet'
 import { Form, type FormValues } from '../components/Form'
+import { type Passwords, ReviewSign } from '../components/ReviewSign'
+import { Busy } from '../components/Spinner'
 import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
-import { errorText, isTouchIdFailure, track } from '../util'
-import { type Asks, askInsteadOfTouchId, signFields, signingMessage, typedPasswords, whoAsks } from '../signing'
-import { PUBLIC_MESSAGE } from '../../lib/message'
+import { errorText, track } from '../util'
+
+/** In place of a pending transaction: the send form's "change it". */
+type Replacing = { hash: Hex; nonce: number }
 
 type Step =
-  | { kind: 'form'; values: FormValues }
-  | { kind: 'review'; prepared: PreparedSend; asks: Asks; values: FormValues }
+  | { kind: 'form'; values: FormValues; replace?: Replacing | undefined; back?: Step | undefined }
+  | { kind: 'review'; prepared: PreparedSend; values: FormValues; back: Step }
+  | { kind: 'sent'; prepared: PreparedSend; sent: Broadcast; values: FormValues; error?: string | undefined }
   | { kind: 'done'; result: SendResult; prepared: PreparedSend }
+
+const START: FormValues = { what: 'native', speed: 'normal' }
 
 export function SendPanel() {
   const app = useAppState()
-  const { active } = usePanel()
-  const [step, setStep] = useState<Step>({ kind: 'form', values: { what: 'native', speed: 'normal' } })
+  const { active, setHint } = usePanel()
+  const [step, setStep] = useState<Step>({ kind: 'form', values: START })
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
   const [station, setStation] = useState<Wallet | null>(null)
+  /** The transaction whose outcome ends the wait: the last one broadcast. */
+  const watching = useRef<Hex | null>(null)
   const wallet = app.active
 
   useEffect(() => {
@@ -46,13 +56,86 @@ export function SendPanel() {
 
   // A new wallet or chain starts a new send.
   useEffect(() => {
-    setStep((s) => (s.kind === 'form' ? s : { kind: 'form', values: s.kind === 'review' ? s.values : { what: 'native', speed: 'normal' } }))
+    watching.current = null
+    setStep((s) => (s.kind === 'form' && !s.replace ? s : { kind: 'form', values: s.kind === 'review' || s.kind === 'form' ? s.values : START }))
     setError(undefined)
   }, [wallet?.id, wallet?.address, app.chain])
 
-  useInput(() => setStep({ kind: 'form', values: { what: 'native', speed: 'normal' } }), {
-    isActive: active && step.kind === 'done',
-  })
+  useEffect(() => setHint(step.kind === 'sent' ? 's speed up · c cancel · e send something else instead' : undefined), [step.kind, setHint])
+
+  /** Prepares a speed-up or cancel of the transaction waiting now, and reviews it. */
+  const replaceWith = async (sent: Extract<Step, { kind: 'sent' }>, kind: 'speed-up' | 'cancel') => {
+    setError(undefined)
+    try {
+      const input = { hash: sent.sent.hash, chain: sent.prepared.chain, wallet: wallet ?? undefined }
+      const prepared = await track(setBusy, kind === 'speed-up' ? 'Preparing the speed-up…' : 'Preparing the cancel…', () =>
+        kind === 'speed-up' ? prepareSpeedUp(input) : prepareCancel(input),
+      )
+      setStep({ kind: 'review', prepared, values: sent.values, back: sent })
+    } catch (e) {
+      setStep({ ...sent, error: errorText(e) })
+    } finally {
+      setBusy(undefined)
+    }
+  }
+
+  useInput(
+    (input) => {
+      if (step.kind === 'done') {
+        watching.current = null
+        return setStep({ kind: 'form', values: START })
+      }
+      if (step.kind !== 'sent' || busy) return
+      if (input === 's') void replaceWith(step, 'speed-up')
+      if (input === 'c') void replaceWith(step, 'cancel')
+      if (input === 'e') {
+        setError(undefined)
+        setStep({ kind: 'form', values: step.values, replace: { hash: step.sent.hash, nonce: step.sent.nonce }, back: step })
+      }
+    },
+    { isActive: active && (step.kind === 'done' || step.kind === 'sent') },
+  )
+
+  /**
+   * Signs and sends, then shows it waiting to be mined; resolves once it's
+   * broadcast (or signed, offline), and rejects when it couldn't be sent.
+   * Its outcome counts only while it's the one being watched: a speed-up
+   * sent meanwhile is watched instead.
+   */
+  const sign = (prepared: PreparedSend, values: FormValues) => (passwords: Passwords) =>
+    new Promise<void>((resolve, reject) => {
+      let sent: Broadcast | undefined
+      const done = (result: SendResult) => {
+        watching.current = null
+        setStep({ kind: 'done', result, prepared })
+        app.refresh()
+      }
+      executeSend(
+        prepared,
+        { password: passwords.password },
+        {
+          gasStationPassword: passwords.stationPassword,
+          onBroadcast: (b) => {
+            sent = b
+            watching.current = b.hash
+            setStep({ kind: 'sent', prepared, sent: b, values })
+            resolve()
+          },
+        },
+      ).then(
+        (result) => {
+          if (!sent) {
+            done(result)
+            resolve()
+          } else if (watching.current === sent.hash) done(result)
+        },
+        (e) => {
+          if (!sent) return reject(e)
+          const hash = sent.hash
+          if (watching.current === hash) setStep((s) => (s.kind === 'sent' && s.sent.hash === hash ? { ...s, error: errorText(e) } : s))
+        },
+      )
+    })
 
   if (!wallet) return <Text dimColor>Select a wallet in Wallets to send from it.</Text>
   if (isPasskeyWallet(wallet)) return <Text color="yellow">{walletLabel(wallet)} is a passkey wallet: only the web wallet can sign with it.</Text>
@@ -63,72 +146,55 @@ export function SendPanel() {
     const { result } = step
     return (
       <Box flexDirection="column" gap={1}>
-        {result.broadcast ? (
-          <Text color="green">{result.status === 'success' ? 'Confirmed' : 'Sent'}: {result.hash}</Text>
-        ) : (
+        {!result.broadcast ? (
           <Box flexDirection="column">
             <Text color="green">Signed, not sent (offline mode). Broadcast it from an online machine:</Text>
             <Text>ethnym broadcast {result.signedTransaction}</Text>
           </Box>
+        ) : result.replacedBy ? (
+          <Box flexDirection="column">
+            <Text color="yellow">Mined instead: {result.replacedBy}</Text>
+            <Text dimColor>It had the same nonce, so {result.hash} can't be mined now.</Text>
+          </Box>
+        ) : (
+          <Text color="green">
+            {result.status === 'success' ? 'Confirmed' : 'Sent'}: {result.hash}
+          </Text>
         )}
-        {result.broadcast && result.explorerUrl && <Text dimColor>{result.explorerUrl}</Text>}
+        {result.broadcast && !result.replacedBy && result.explorerUrl && <Text dimColor>{result.explorerUrl}</Text>}
         {step.prepared.sponsorship && <Text dimColor>The gas station, {walletLabel(step.prepared.sponsorship.gasStation)}, paid the fee.</Text>}
         <Text dimColor>Signed with {result.signedWith === 'agent' ? 'the ethnym agent' : 'the password'}. Any key for a new send.</Text>
       </Box>
     )
   }
 
-  if (step.kind === 'review') {
-    const { prepared, asks } = step
-    const payer = prepared.sponsorship?.gasStation ?? null
-    const to = prepared.recipient.ensName ?? prepared.recipient.walletLabel
-    const send = async (v: FormValues) => {
-      setError(undefined)
-      try {
-        const { password, stationPassword } = typedPasswords(asks, v)
-        const result = await track(setBusy, signingMessage(asks), () => executeSend(prepared, { password }, { gasStationPassword: stationPassword }))
-        setStep({ kind: 'done', result, prepared })
-        app.refresh()
-      } catch (e) {
-        const more = isTouchIdFailure(e) ? await askInsteadOfTouchId(asks, prepared.wallet, payer) : asks
-        if (more.wallet !== asks.wallet || more.station !== asks.station) {
-          // Touch ID was cancelled or couldn't ask: the password works too.
-          setStep({ ...step, asks: more })
-          setError(`${errorText(e)}. Type the password instead.`)
-        } else setError(errorText(e))
-      } finally {
-        setBusy(undefined)
-      }
-    }
+  if (step.kind === 'sent') {
+    const { sent, prepared } = step
+    const what = prepared.replaces?.kind === 'speed-up' ? 'Sped up' : prepared.replaces?.kind === 'cancel' ? 'Cancel sent' : 'Sent'
     return (
       <Box flexDirection="column" gap={1}>
         <Box flexDirection="column">
-          <Text bold>Review</Text>
-          <Text>From: {walletLabel(prepared.wallet)}</Text>
-          <Text>      {prepared.wallet.address}</Text>
-          {prepared.description.map((line) => (
-            <Text key={line}>{line}</Text>
-          ))}
-          {to && <Text dimColor>({to} is {prepared.recipient.address})</Text>}
-          {prepared.message && <Text color="yellow">{PUBLIC_MESSAGE}</Text>}
-          {!prepared.network && <Text color="yellow">Offline: it will be signed, not sent.</Text>}
+          <Text color="green">
+            {what}: {sent.hash}
+          </Text>
+          {sent.explorerUrl && <Text dimColor>{sent.explorerUrl}</Text>}
         </Box>
-        {/* Keyed: the edit form sits in the same place, and React would reuse its state. */}
-        <Form
-          key={`review-${asks.wallet}-${asks.station}`}
-          fields={signFields(asks, prepared.wallet, payer)}
-          onSubmit={send}
-          onCancel={() => setStep({ kind: 'form', values: step.values })}
-          busy={busy}
-          error={error}
-          submitLabel={prepared.network ? 'Sign and send' : 'Sign'}
-        />
+        {busy ? <Busy message={busy} /> : <Waiting since={step.sent.hash} />}
+        {step.error && <Text color="red">{step.error}</Text>}
+        <Text dimColor>
+          Taking too long? s sends it again with a higher fee; c cancels it (0 {symbol} to yourself, with its nonce); e sends something else in its place.
+        </Text>
       </Box>
     )
   }
 
+  if (step.kind === 'review') {
+    return <ReviewSign key={step.prepared.transaction.nonce + step.prepared.description.join()} prepared={step.prepared} onSign={sign(step.prepared, step.values)} onCancel={() => setStep(step.back)} />
+  }
+
   // A wallet delegated to Calibur or Ambire can have the gas station send for it (gas-station.ts).
   const canSponsor = !app.offline && station !== null && station.address.toLowerCase() !== wallet.address.toLowerCase()
+  const replace = step.replace
   const fields = (v: FormValues) => {
     const what = v.what ?? 'native'
     return [
@@ -141,7 +207,8 @@ export function SendPanel() {
           { label: 'Token', value: 'erc20' },
           { label: 'NFT', value: 'erc721' },
           { label: 'Message', value: 'message' },
-          { label: 'Raw JSON', value: 'raw' },
+          // Raw JSON sets its own nonce.
+          ...(replace ? [] : [{ label: 'Raw JSON', value: 'raw' }]),
         ],
       },
       ...(what === 'erc20' ? [{ key: 'token', label: 'Token (symbol or contract address)', kind: 'text' as const, placeholder: 'USDC' }] : []),
@@ -163,7 +230,7 @@ export function SendPanel() {
         : [
             {
               key: 'speed',
-              label: 'Speed',
+              label: replace ? 'Speed (at least 10% more than the pending one pays)' : 'Speed',
               kind: 'choice' as const,
               options: [
                 { label: 'Slow', value: 'slow' },
@@ -201,40 +268,31 @@ export function SendPanel() {
     setError(undefined)
     try {
       await withProgress(setBusy, async () => {
-      const sponsored = canSponsor && v.payer === 'station'
-      let prepared: PreparedSend
-      if (v.what === 'raw') {
-        prepared = await prepareRawSend(wallet, parseRawTransaction(v.json ?? ''))
-      } else if (v.what === 'message') {
-        prepared = await prepareMessage({
+        const sponsored = canSponsor && v.payer === 'station'
+        const common = {
           wallet,
           chain: app.chain,
           to: v.to ?? '',
-          message: v.message ?? '',
           speed: (v.speed as Speed) ?? 'normal',
           offline: app.offline ? offlineFees(v) : undefined,
           gasStation: sponsored,
-        })
-      } else {
-        const asset: Asset =
-          v.what === 'erc20'
-            ? { kind: 'erc20', token: await findToken(app.chain, v.token ?? '') }
-            : v.what === 'erc721'
-              ? { kind: 'erc721', contract: (v.collection ?? '').trim() as `0x${string}`, tokenId: parseTokenId(v.tokenId) }
-              : { kind: 'native' }
-        prepared = await prepareSend({
-          wallet,
-          chain: app.chain,
-          to: v.to ?? '',
-          asset,
-          amount: v.amount,
-          message: asset.kind === 'native' ? v.message : undefined,
-          speed: (v.speed as Speed) ?? 'normal',
-          offline: app.offline ? offlineFees(v) : undefined,
-          gasStation: sponsored,
-        })
-      }
-      setStep({ kind: 'review', prepared, asks: await whoAsks(wallet, prepared.sponsorship?.gasStation ?? null), values: v })
+          replace: replace?.hash,
+        }
+        let prepared: PreparedSend
+        if (v.what === 'raw') {
+          prepared = await prepareRawSend(wallet, parseRawTransaction(v.json ?? ''))
+        } else if (v.what === 'message') {
+          prepared = await prepareMessage({ ...common, message: v.message ?? '' })
+        } else {
+          const asset: Asset =
+            v.what === 'erc20'
+              ? { kind: 'erc20', token: await findToken(app.chain, v.token ?? '') }
+              : v.what === 'erc721'
+                ? { kind: 'erc721', contract: (v.collection ?? '').trim() as `0x${string}`, tokenId: parseTokenId(v.tokenId) }
+                : { kind: 'native' }
+          prepared = await prepareSend({ ...common, asset, amount: v.amount, message: asset.kind === 'native' ? v.message : undefined })
+        }
+        setStep({ kind: 'review', prepared, values: v, back: { ...step, values: v } })
       })
     } catch (e) {
       setError(errorText(e))
@@ -245,12 +303,40 @@ export function SendPanel() {
 
   return (
     <Box flexDirection="column" gap={1}>
-      <Text dimColor>
-        From {walletLabel(wallet)} on {app.chain}
-      </Text>
-      <Form key="edit" fields={fields} initial={step.values} onSubmit={review} busy={busy} error={error} submitLabel="Review" />
+      {replace ? (
+        <Box flexDirection="column">
+          <Text color="yellow">In place of {replace.hash}</Text>
+          <Text dimColor>Its nonce ({replace.nonce}), with a higher fee: only one of the two can be mined. Esc goes back.</Text>
+        </Box>
+      ) : (
+        <Text dimColor>
+          From {walletLabel(wallet)} on {app.chain}
+        </Text>
+      )}
+      <Form
+        key={replace ? `replace-${replace.hash}` : 'edit'}
+        fields={fields}
+        initial={step.values}
+        onSubmit={review}
+        onCancel={step.back ? () => setStep(step.back!) : undefined}
+        busy={busy}
+        error={error}
+        submitLabel="Review"
+      />
     </Box>
   )
+}
+
+/** "Waiting for it to be mined (12s)…", counting from when it's shown. */
+function Waiting({ since }: { since: string }) {
+  const [start, setStart] = useState(Date.now())
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    setStart(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [since])
+  return <Busy message={`Waiting for it to be mined (${Math.max(0, Math.round((now - start) / 1000))}s)…`} />
 }
 
 function parseTokenId(text: string | undefined): bigint {

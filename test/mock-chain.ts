@@ -97,6 +97,7 @@ export function mockChain({
   revertOnEstimate = false,
   safeContracts = false,
   safes = {},
+  mempool = false,
 }: {
   chainId?: number
   balances?: Record<string, bigint>
@@ -107,6 +108,12 @@ export function mockChain({
   safeContracts?: boolean
   /** Safes already deployed, by address. */
   safes?: Record<string, MockSafe>
+  /**
+   * Hold sent transactions in a mempool until `mine()`, as a busy network
+   * would: one with a pending one's sender and nonce replaces it when it pays
+   * 10% more (both fees, as geth wants), and is refused otherwise.
+   */
+  mempool?: boolean
 }) {
   const lower = (a: string) => a.toLowerCase()
   const eth = new Map(Object.entries(balances).map(([a, v]) => [lower(a), v]))
@@ -124,8 +131,56 @@ export function mockChain({
     maxFeePerGas: bigint
     authorizations?: Authorization[]
     status?: 'success' | 'reverted'
+    nonce: number
+    gas: bigint
+    maxPriorityFeePerGas: bigint
+    /** As signed, for eth_getTransactionByHash. */
+    authorizationList?: unknown[]
+    /** The block it was mined in; null while it waits in the mempool. */
+    blockNumber: bigint | null
+    /** Replaced in the mempool by another with its nonce: gone, as nodes forget them. */
+    dropped?: boolean
   }[] = []
   let block = 100n
+  /** Each block's transactions, by hash. */
+  const blocks = new Map<bigint, Hex[]>()
+  const waiting = (from: string) => sent.filter((t) => t.blockNumber === null && !t.dropped && lower(t.from) === lower(from))
+  const known = (hash: string) => sent.find((t) => t.hash === hash && !t.dropped)
+  /** Mines what's waiting, in nonce order: one block. */
+  function mine() {
+    block++
+    const included: Hex[] = []
+    for (;;) {
+      const next = sent.find((t) => t.blockNumber === null && !t.dropped && t.nonce === (nonces.get(lower(t.from)) ?? 0))
+      if (!next) break
+      apply(next)
+      next.blockNumber = block
+      included.push(next.hash)
+    }
+    blocks.set(block, included)
+  }
+  const txJson = (tx: (typeof sent)[number]) => ({
+    hash: tx.hash,
+    from: tx.from,
+    to: tx.to ?? null,
+    input: tx.data ?? '0x',
+    value: toHex(tx.value),
+    nonce: toHex(tx.nonce),
+    gas: toHex(tx.gas),
+    maxFeePerGas: toHex(tx.maxFeePerGas),
+    maxPriorityFeePerGas: toHex(tx.maxPriorityFeePerGas),
+    type: tx.authorizationList ? '0x4' : '0x2',
+    chainId: toHex(chainId),
+    accessList: [],
+    ...(tx.authorizationList ? { authorizationList: tx.authorizationList } : {}),
+    blockNumber: tx.blockNumber === null ? null : toHex(tx.blockNumber),
+    blockHash: tx.blockNumber === null ? null : keccak256(toHex(tx.blockNumber)),
+    transactionIndex: tx.blockNumber === null ? null : '0x0',
+    v: '0x0',
+    r: `0x${'1'.repeat(64)}`,
+    s: `0x${'2'.repeat(64)}`,
+    yParity: '0x0',
+  })
   const baseFee = parseGwei('10')
 
   // Safe's contracts and the Safes on this chain.
@@ -492,11 +547,11 @@ export function mockChain({
     }
   }
 
-  const blockJson = () => ({
-    number: toHex(block),
-    hash: keccak256(toHex(block)),
-    parentHash: keccak256(toHex(block - 1n)),
-    timestamp: toHex(1_700_000_000n + block),
+  const blockJson = (n = block, full = false) => ({
+    number: toHex(n),
+    hash: keccak256(toHex(n)),
+    parentHash: keccak256(toHex(n - 1n)),
+    timestamp: toHex(1_700_000_000n + n),
     baseFeePerGas: toHex(baseFee),
     gasLimit: toHex(30_000_000n),
     gasUsed: '0x0',
@@ -510,7 +565,7 @@ export function mockChain({
     stateRoot: keccak256('0x01'),
     transactionsRoot: keccak256('0x02'),
     receiptsRoot: keccak256('0x03'),
-    transactions: [],
+    transactions: (blocks.get(n) ?? []).map((hash) => (full ? txJson(known(hash)!) : hash)),
     uncles: [],
   })
 
@@ -520,12 +575,20 @@ export function mockChain({
         return toHex(chainId)
       case 'eth_blockNumber':
         return toHex(block)
-      case 'eth_getBlockByNumber':
-        return blockJson()
+      case 'eth_getBlockByNumber': {
+        const n = typeof params[0] === 'string' && params[0].startsWith('0x') ? BigInt(params[0]) : block
+        return n > block ? null : blockJson(n, params[1] === true)
+      }
       case 'eth_getBalance':
         return toHex(eth.get(lower(params[0])) ?? 0n)
-      case 'eth_getTransactionCount':
-        return toHex(nonces.get(lower(params[0])) ?? 0)
+      case 'eth_getTransactionCount': {
+        const confirmed = nonces.get(lower(params[0])) ?? 0
+        if (params[1] !== 'pending') return toHex(confirmed)
+        // The mempool's in a row from there count too.
+        let next = confirmed
+        while (waiting(params[0]).some((t) => t.nonce === next)) next++
+        return toHex(next)
+      }
       case 'eth_maxPriorityFeePerGas':
         return toHex(parseGwei('1'))
       case 'eth_gasPrice':
@@ -578,7 +641,23 @@ export function mockChain({
           to: parsed.to ? getAddress(parsed.to) : undefined,
           value: parsed.value ?? 0n,
           data: parsed.data,
-          maxFeePerGas: parsed.maxFeePerGas ?? 0n,
+          maxFeePerGas: parsed.maxFeePerGas ?? parsed.gasPrice ?? 0n,
+          maxPriorityFeePerGas: parsed.maxPriorityFeePerGas ?? parsed.gasPrice ?? 0n,
+          nonce: parsed.nonce ?? 0,
+          gas: parsed.gas ?? 0n,
+          blockNumber: null as bigint | null,
+          ...(parsed.type === 'eip7702'
+            ? {
+                authorizationList: (parsed.authorizationList ?? []).map((a) => ({
+                  address: a.address,
+                  chainId: toHex(a.chainId),
+                  nonce: toHex(a.nonce),
+                  r: a.r,
+                  s: a.s,
+                  yParity: toHex(a.yParity ?? 0),
+                })),
+              }
+            : {}),
           authorizations:
             parsed.type === 'eip7702'
               ? await Promise.all(
@@ -591,24 +670,38 @@ export function mockChain({
                 )
               : undefined,
         }
+        if (mempool) {
+          if (tx.nonce < (nonces.get(lower(tx.from)) ?? 0)) throw { code: -32000, message: 'nonce too low' }
+          const pending = waiting(tx.from).find((t) => t.nonce === tx.nonce)
+          if (pending) {
+            const outbids = (fee: bigint, old: bigint) => fee > old && fee >= (old * 110n) / 100n
+            if (!outbids(tx.maxFeePerGas, pending.maxFeePerGas) || !outbids(tx.maxPriorityFeePerGas, pending.maxPriorityFeePerGas)) {
+              throw { code: -32000, message: 'replacement transaction underpriced' }
+            }
+            pending.dropped = true
+          }
+          sent.push(tx)
+          return tx.hash
+        }
         sent.push(tx)
         apply(tx)
         block++
+        tx.blockNumber = block
+        blocks.set(block, [tx.hash])
         return tx.hash
       }
       case 'eth_getTransactionByHash': {
-        const tx = sent.find((t) => t.hash === params[0])
-        if (!tx) return null
-        return { hash: tx.hash, from: tx.from, to: tx.to ?? null, input: tx.data ?? '0x', value: toHex(tx.value), blockNumber: toHex(block), nonce: '0x0', type: '0x2' }
+        const tx = known(params[0])
+        return tx ? txJson(tx) : null
       }
       case 'eth_getTransactionReceipt': {
-        const tx = sent.find((t) => t.hash === params[0])
-        if (!tx) return null
+        const tx = known(params[0])
+        if (!tx || tx.blockNumber === null) return null
         return {
           transactionHash: tx.hash,
           transactionIndex: '0x0',
-          blockHash: keccak256(toHex(block)),
-          blockNumber: toHex(block),
+          blockHash: keccak256(toHex(tx.blockNumber)),
+          blockNumber: toHex(tx.blockNumber),
           from: tx.from,
           to: tx.to ?? null,
           cumulativeGasUsed: '0x5208',
@@ -651,6 +744,10 @@ export function mockChain({
     codeOf: (a: string) => code.get(lower(a)) ?? '0x',
     batchNonceOf: (a: string) => batchNonces.get(lower(a)) ?? 0n,
     nonceOf: (a: string) => nonces.get(lower(a)) ?? 0,
+    /** With `mempool`: mines what's waiting, in one block. */
+    mine,
+    /** What waits in the mempool, by hash. */
+    mempoolHashes: () => sent.filter((t) => t.blockNumber === null && !t.dropped).map((t) => t.hash),
     stop: () => server.stop(true),
   }
 }

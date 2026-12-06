@@ -116,11 +116,22 @@ ethnym send 0.01 alice --message "Thanks for lunch"
 ethnym message alice "gm"                        # 0 ETH with the text: costs only the fee
 ethnym send-nft 0xCollection… 7 alice
 ethnym sign-tx tx.json                           # the web wallet's raw JSON form
-ethnym transactions                              # what this wallet sent, with explorer links
+ethnym transactions                              # what this wallet sent: pending ones first, then mined
+ethnym speed-up                                  # send a pending one again, with a higher fee
+ethnym cancel 0x5c50…                            # 0 ETH to yourself in its place
+ethnym send 0.02 alice --replace 0x5c50…         # something else in its place
 ethnym contacts add alice alice.eth              # ENS is resolved when added
 ```
 
 Every send is EIP-1559, estimated and checked against the balance (or NFT ownership) before signing, and shown for confirmation at a terminal. Without a terminal it needs `--yes`.
+
+**Pending transactions.** A send is kept as pending from the moment it's broadcast until it's mined; then it moves into `ethnym transactions`' history. One that's taking too long can be replaced, with its nonce and a fee at least 10% higher (what nodes ask before they swap one for the other):
+
+- `ethnym speed-up` sends the same transaction again. `--speed` (fast by default) or `--max-fee` and `--priority-fee` set the fee.
+- `ethnym cancel` sends 0 ETH to yourself in its place.
+- `--replace <hash>` on `send`, `message` and `send-nft` sends something else in its place.
+
+Without a hash, `speed-up` and `cancel` take the wallet's pending transaction, if it has only one. Only one transaction can be mined with a nonce: whichever is mined first, the others are dropped. Waiting for a send (`--wait`) notices when another took its place, and says which (`replacedBy`). The app's Send panel offers `s` speed up, `c` cancel and `e` send something else while a send waits; Activity → Outgoing lists the pending ones first, with `s` and `c`. The menus have them under Send and Activity, and after a send that isn't mined in 3 minutes. A transaction carrying a signature that would outlive it, an EIP-7702 authorization or a gas station batch, can be sped up but not cancelled. A gas station batch can be replaced with another one for the same wallet, `--gas-station --replace`, which uses the same batch nonce.
 
 **Messages.** `ethnym send --message` (`-m`) sends up to 1024 bytes of text with ETH (the native currency), from a wallet or a Safe; `ethnym message` sends the text on its own, as 0 ETH. The app and the menus have both (a Message field when sending ETH, and Message as a kind of send). It's the transaction's data, so anyone can read it on-chain, for good: explorers show it as the input data (on Etherscan, "View Input As" UTF-8). Token and NFT sends don't carry one. A contract would read the message as a call, so messages go only to addresses without code: a contract, or an account delegating to one (EIP-7702), is refused before anything is signed. In offline mode that can't be checked, and the gas limit must cover the message: 21,000 plus 40 per byte. Messages can't contain control characters, or characters that reorder text, so the review shows exactly what's sent. `ethnym transactions` lists them.
 

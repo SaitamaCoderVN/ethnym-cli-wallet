@@ -7,6 +7,8 @@ import { forgetSessionSecrets } from '@/lib/session-secrets'
 import { createShamirBackup, openShamirWallet, shamirWalletAccount } from '@/lib/shamir-wallet'
 import { addContact } from '../src/lib/contacts'
 import { addRpc, useRpc } from '../src/lib/settings-store'
+import { setPollingInterval } from '../src/lib/network'
+import { executeSend, prepareSend } from '../src/lib/send'
 import { insertWallets } from '../src/lib/wallet-table'
 import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
 import { addSafe } from '../src/lib/safe/safes'
@@ -144,6 +146,55 @@ describe('the interactive UI', () => {
       await app.press(ENTER)
       await app.waitFor('Confirmed')
       expect(app.chain.sent).toHaveLength(1)
+    } finally {
+      app.done()
+    }
+  })
+
+  test('a send waiting to be mined: s sends it again with a higher fee, and the speed-up is confirmed', async () => {
+    await withAnvil()
+    process.env.ETHNYM_PASSWORD = 'pw'
+    setPollingInterval(20)
+    const app = await renderApp(100, { mempool: true })
+    try {
+      await app.press(TAB)
+      await app.waitFor('From Anvil on ethereum')
+      await app.press(ENTER, VITALIK, ENTER, '0.1', ENTER, ENTER, ENTER)
+      await app.waitFor('Review')
+      await app.press(ENTER)
+      await app.waitFor('Waiting for it to be mined')
+      expect(app.frame()).toContain(`Sent: ${app.chain.sent[0]!.hash}`)
+      await app.press('s')
+      await app.waitFor('Speeds up')
+      expect(app.frame()).toContain('with its nonce (0) and a higher fee')
+      await app.press(ENTER)
+      await app.waitFor('Sped up:')
+      const faster = app.chain.sent[1]!.hash
+      expect(app.chain.mempoolHashes()).toEqual([faster])
+      app.chain.mine()
+      await app.waitFor(`Confirmed: ${faster}`)
+    } finally {
+      app.done()
+      setPollingInterval(undefined)
+    }
+  })
+
+  test('Outgoing lists a pending send first; c cancels it', async () => {
+    await withAnvil()
+    process.env.ETHNYM_PASSWORD = 'pw'
+    const app = await renderApp(100, { mempool: true })
+    try {
+      const { wallet } = await (await import('../src/lib/wallets')).resolveWallet()
+      await executeSend(await prepareSend({ wallet, chain: 'ethereum', to: VITALIK, asset: { kind: 'native' }, amount: '0.1' }), {}, { wait: false })
+      await app.press('3')
+      await app.waitFor('Pending')
+      expect(app.frame()).toContain(`0.1 ETH from Anvil to ${VITALIK}`)
+      await app.press('c')
+      await app.waitFor('Cancels')
+      await app.press(ENTER)
+      await app.waitFor('Cancel sent:')
+      await app.waitFor('sent 2 times')
+      expect(app.chain.sent[1]).toMatchObject({ to: ANVIL[0], value: 0n, nonce: 0 })
     } finally {
       app.done()
     }
