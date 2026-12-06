@@ -61,13 +61,14 @@ const LEGACY_EXTENSION = record({
 
 describe("secretPhraseMeta", () => {
   test("describes a secret-phrase wallet on the default path", () => {
-    expect(secretPhraseMeta()).toEqual({
+    const { note, ...meta } = secretPhraseMeta();
+    expect(meta).toEqual({
       walletVersion: WALLET_VERSION,
       type: "secret-phrase",
       path: "m/44'/60'/0'/0/0",
       hasPassphrase: false,
-      note: expect.any(String),
     });
+    expect(typeof note).toBe("string");
   });
 
   test("walletVersion is an integer", () => {
@@ -81,11 +82,12 @@ describe("secretPhraseMeta", () => {
 
 describe("privateKeyMeta", () => {
   test("describes a private-key wallet, with no path or passphrase", () => {
-    expect(privateKeyMeta()).toEqual({
+    const { note, ...meta } = privateKeyMeta();
+    expect(meta).toEqual({
       walletVersion: WALLET_VERSION,
       type: "private-key",
-      note: expect.any(String),
     });
+    expect(typeof note).toBe("string");
   });
 });
 

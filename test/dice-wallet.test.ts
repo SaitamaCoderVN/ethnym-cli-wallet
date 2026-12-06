@@ -50,7 +50,7 @@ describe("roll counts", () => {
 
 describe("rolls input", () => {
   test("spaces and separators are removed, and hex is lowercased", () => {
-    expect(normalizeRolls(" 36152 26411,3-6 ", "d6")).toBe("3615226411" + "36");
+    expect(normalizeRolls(" 36152 26411,3-6 ", "d6")).toBe("361522641136");
     expect(normalizeRolls("3F A0 9c", "d16")).toBe("3fa09c");
   });
 
@@ -158,7 +158,7 @@ describe("pattern warnings", () => {
     // Rolls 19 and 28 are a 6 and a 3, so the 1s make a run of exactly 8.
     const rolls = ROLLS_50.slice(0, 20) + "11111111" + ROLLS_50.slice(28);
     expect(rollWarnings(rolls, "d6")).toContain("The same number came up 8 times in a row.");
-    expect(rollWarnings("3fa09c1e7b2d4" + "aaaaa" + "8a56f0e9c3b1d", "d16")[0]).toMatch(/5 times in a row/);
+    expect(rollWarnings(["3fa09c1e7b2d4", "aaaaa", "8a56f0e9c3b1d"].join(""), "d16")[0]).toMatch(/5 times in a row/);
   });
 
   test("counting instead of rolling", () => {

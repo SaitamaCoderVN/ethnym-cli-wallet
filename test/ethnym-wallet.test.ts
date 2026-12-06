@@ -2,6 +2,7 @@
  * Tests for the shared wallet functions in src/lib/ethnym-wallet.ts.
  */
 import { describe, test, expect, beforeAll } from "bun:test";
+import { expectValue } from "./helpers";
 import { Keystore, Bytes } from "ox";
 import type { Hex } from "viem";
 import { mnemonicToAccount, privateKeyToAccount } from "viem/accounts";
@@ -56,7 +57,7 @@ function quickRecord(meta: Record<string, unknown>, phrase = PHRASE, address: st
 }
 
 function quickPrivateKeyRecord(): WalletKeystore {
-  return { ...quickKeystore(PRIVATE_KEY), meta: privateKeyMeta(), name: "Key", address: ADDRESS } as WalletKeystore;
+  return { ...quickKeystore(PRIVATE_KEY), meta: privateKeyMeta(), name: "Key", address: ADDRESS };
 }
 
 describe("private key input", () => {
@@ -99,7 +100,7 @@ describe("createWallet", () => {
     const secret = decryptSecret(wallet, PASSWORD);
     expect(secret.type).toBe("secret-phrase");
     expect(secretToString(secret).split(" ")).toHaveLength(words);
-    expect<unknown>(decryptWalletToAccount(wallet, PASSWORD).address).toBe(wallet.address);
+    expectValue(decryptWalletToAccount(wallet, PASSWORD).address).toBe(wallet.address);
   });
 
   test("private-key creates a private-key wallet", () => {
@@ -107,8 +108,8 @@ describe("createWallet", () => {
     expect(wallet.meta).toEqual(privateKeyMeta());
     const secret = decryptSecret(wallet, PASSWORD);
     expect(secret.type).toBe("private-key");
-    expect<unknown>(parsePrivateKey(secretToString(secret))).toBe(secretToString(secret));
-    expect<unknown>(decryptWalletToAccount(wallet, PASSWORD).address).toBe(wallet.address);
+    expectValue(parsePrivateKey(secretToString(secret))).toBe(secretToString(secret));
+    expectValue(decryptWalletToAccount(wallet, PASSWORD).address).toBe(wallet.address);
   });
 
   test("creates a different wallet each time", () => {
@@ -248,8 +249,9 @@ const VECTOR_SEED =
 const VECTOR_ROOT = HDKey.fromMasterSeed(Bytes.fromHex(VECTOR_SEED));
 const VECTOR_ADDRESS = hdKeyToAccount(VECTOR_ROOT).address;
 
+const base = () => quickRecord(secretPhraseMeta(), VECTOR_PHRASE, mnemonicToAccount(VECTOR_PHRASE).address);
+
 describe("hidden wallets (a passphrase, the Trezor way)", () => {
-  const base = () => quickRecord(secretPhraseMeta(), VECTOR_PHRASE, mnemonicToAccount(VECTOR_PHRASE).address);
 
   test("opens the phrase with the passphrase as BIP-39 says, for the session only", async () => {
     const wallet = base();
@@ -393,7 +395,7 @@ describe("more accounts", () => {
     ]);
     const legacy = phraseAccounts(PHRASE, "", "m/44'/60'/0'/{n}", 40, 2);
     expect(legacy.map((a) => a.path)).toEqual(["m/44'/60'/0'/40", "m/44'/60'/0'/41"]);
-    expect(legacy[1]!.address).toBe(mnemonicToAccount(PHRASE, { path: "m/44'/60'/0'/41" as `m/44'/60'/${string}` }).address);
+    expect(legacy[1]!.address).toBe(mnemonicToAccount(PHRASE, { path: "m/44'/60'/0'/41" }).address);
     expect(phraseAccounts(PHRASE, "", "m/44'/60'/5'/0/9", 0, 10)).toHaveLength(1);
   });
 
@@ -448,7 +450,7 @@ describe("more accounts", () => {
     expect(sharesSecret(a, b)).toBe(false);
 
     const passkey = { id: "1", meta: { walletVersion: 1, type: "passkey", credentialId: "0x01" } } as unknown as PasskeyWallet;
-    const samePasskey = { ...passkey, id: "2" } as PasskeyWallet;
+    const samePasskey = { ...passkey, id: "2" };
     const otherPasskey = { ...passkey, meta: { ...passkey.meta, credentialId: "0x02" } } as PasskeyWallet;
     expect(sharesSecret(passkey, samePasskey)).toBe(true);
     expect(sharesSecret(passkey, otherPasskey)).toBe(false);

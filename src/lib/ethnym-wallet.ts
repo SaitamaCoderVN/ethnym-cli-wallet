@@ -46,7 +46,7 @@ export function looksLikePrivateKey(input: string): boolean {
 /** Returns `input` as a 0x-prefixed private key, or undefined if it isn't a valid one. */
 export function parsePrivateKey(input: string): Hex | undefined {
   if (!looksLikePrivateKey(input)) return undefined;
-  const privateKey = `0x${input.trim().replace(/^0x/i, "").toLowerCase()}` as Hex;
+  const privateKey: Hex = `0x${input.trim().replace(/^0x/i, "").toLowerCase()}`;
   try {
     // Rejects keys outside the secp256k1 curve order, such as zero.
     privateKeyToAccount(privateKey);
@@ -149,7 +149,7 @@ export function decryptSecret(
   const key = Keystore.toKey(keystore, { password });
   let plaintext: Hex;
   try {
-    plaintext = Keystore.decrypt(keystore, key) as Hex;
+    plaintext = Keystore.decrypt(keystore, key);
   } catch {
     // The keystore's MAC doesn't match: almost always a wrong password.
     throw new Error("Wrong password.");
@@ -324,6 +324,9 @@ export function canAddAccounts(wallet: Wallet): boolean {
   return canOpenHiddenWallet(wallet);
 }
 
+// Records of a type this app doesn't know, and Shamir wallets, have no keystore.
+const ciphertext = (wallet: Wallet) => (wallet as Partial<WalletKeystore>).crypto?.ciphertext;
+
 /**
  * Whether two records hold the same secret: the same passkey, or the same
  * encrypted keystore (as accounts added with addWalletAccount() do).
@@ -332,8 +335,6 @@ export function sharesSecret(a: Wallet, b: Wallet): boolean {
   if (isPasskeyWallet(a) || isPasskeyWallet(b)) {
     return isPasskeyWallet(a) && isPasskeyWallet(b) && a.meta.credentialId === b.meta.credentialId;
   }
-  // Records of a type this app doesn't know, and Shamir wallets, have no keystore.
-  const ciphertext = (wallet: Wallet) => (wallet as Partial<WalletKeystore>).crypto?.ciphertext;
   return ciphertext(a) !== undefined && ciphertext(a) === ciphertext(b);
 }
 

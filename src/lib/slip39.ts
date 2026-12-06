@@ -214,8 +214,8 @@ export function normalizeShare(mnemonic: string): string {
 // ── Shamir's secret sharing over GF(256) ─────────────────────────────────────
 
 const [EXP_TABLE, LOG_TABLE] = (() => {
-  const exp = new Array<number>(255).fill(0);
-  const log = new Array<number>(256).fill(0);
+  const exp = Array.from({ length: 255 }, () => 0);
+  const log = Array.from({ length: 256 }, () => 0);
   let poly = 1;
   for (let i = 0; i < 255; i++) {
     exp[i] = poly;
@@ -226,6 +226,9 @@ const [EXP_TABLE, LOG_TABLE] = (() => {
   }
   return [exp, log];
 })();
+
+/** A nonzero byte's logarithm in GF(256). */
+const gfLog = (n: number) => LOG_TABLE[n]!;
 
 type RawShare = { x: number; data: Uint8Array };
 
@@ -238,18 +241,17 @@ function interpolate(shares: RawShare[], x: number): Uint8Array {
   const known = shares.find((share) => share.x === x);
   if (known) return known.data;
 
-  const log = (n: number) => LOG_TABLE[n]!;
   // The logarithm of the product of (x_i - x) for every share.
-  const logProduct = shares.reduce((sum, share) => sum + log(share.x ^ x), 0);
+  const logProduct = shares.reduce((sum, share) => sum + gfLog(share.x ^ x), 0);
   const result = new Uint8Array(shares[0]!.data.length);
   for (const share of shares) {
     // The logarithm of the Lagrange basis polynomial evaluated at x.
     const logBasis =
-      (((logProduct - log(share.x ^ x) - shares.reduce((sum, other) => sum + log(share.x ^ other.x), 0)) % 255) +
+      (((logProduct - gfLog(share.x ^ x) - shares.reduce((sum, other) => sum + gfLog(share.x ^ other.x), 0)) % 255) +
         255) %
       255;
     share.data.forEach((value, i) => {
-      if (value !== 0) result[i]! ^= EXP_TABLE[(log(value) + logBasis) % 255]!;
+      if (value !== 0) result[i]! ^= EXP_TABLE[(gfLog(value) + logBasis) % 255]!;
     });
   }
   return result;
@@ -307,10 +309,10 @@ export function passphraseError(passphrase: string): string | undefined {
     : "Use only letters, digits, spaces and the symbols on a US keyboard (printable ASCII)";
 }
 
-async function pbkdf2(password: Uint8Array, salt: Uint8Array, iterations: number, length: number) {
+async function pbkdf2(password: Uint8Array, saltBytes: Uint8Array, iterations: number, length: number) {
   const key = await crypto.subtle.importKey("raw", new Uint8Array(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits(
-    { name: "PBKDF2", hash: "SHA-256", salt: new Uint8Array(salt), iterations },
+    { name: "PBKDF2", hash: "SHA-256", salt: new Uint8Array(saltBytes), iterations },
     key,
     length * 8,
   );
@@ -494,8 +496,8 @@ export function shareProgress(mnemonics: string[]): ShareProgress {
     .map(([index, shares]) => {
       const threshold = shares[0]!.memberThreshold;
       return { index, have: shares.length, threshold, complete: shares.length >= threshold };
-    })
-    .sort((a, b) => a.index - b.index);
+    });
+  summary.sort((a, b) => a.index - b.index);
   const complete = summary.filter((group) => group.complete).slice(0, groupThreshold);
   const ready = first !== undefined && complete.length >= groupThreshold;
   return {

@@ -1,6 +1,8 @@
 import { describe, test, expect, vi } from "bun:test";
 import { toBase64, fromBase64, encrypt, decrypt, KDF_ITERATIONS } from "@/lib/crypto";
 
+const isBase64 = (s: string) => /^[A-Za-z0-9+/]*={0,2}$/.test(s);
+
 // ── toBase64 / fromBase64 ────────────────────────────────────────────────────
 
 describe("toBase64", () => {
@@ -100,7 +102,6 @@ describe("encrypt + decrypt", () => {
 
   test("produces base64-encoded output fields", async () => {
     const encrypted = await encrypt("data", "pass");
-    const isBase64 = (s: string) => /^[A-Za-z0-9+/]*={0,2}$/.test(s);
     expect(isBase64(encrypted.kdfSalt)).toBe(true);
     expect(isBase64(encrypted.iv)).toBe(true);
     expect(isBase64(encrypted.data)).toBe(true);
@@ -108,7 +109,7 @@ describe("encrypt + decrypt", () => {
 
   test("output object has exactly the expected keys", async () => {
     const encrypted = await encrypt("data", "pass");
-    expect(Object.keys(encrypted).sort()).toEqual(["data", "iv", "kdfSalt"]);
+    expect(Object.keys(encrypted).toSorted()).toEqual(["data", "iv", "kdfSalt"]);
   });
 
   test("each encrypt call produces a different ciphertext (random salt+iv)", async () => {

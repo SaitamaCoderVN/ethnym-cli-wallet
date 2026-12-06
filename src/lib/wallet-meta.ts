@@ -119,13 +119,13 @@ export function pathLabel(path: string): string {
  */
 export function secretPhraseMeta({
   path = DEFAULT_DERIVATION_PATH,
-  hasPassphrase = false,
+  hasPassphrase: passphrase = false,
 }: { path?: string; hasPassphrase?: boolean } = {}): SecretPhraseMeta {
   return {
     walletVersion: WALLET_VERSION,
     type: "secret-phrase",
     path,
-    hasPassphrase,
+    hasPassphrase: passphrase,
     note: "BIP-39 secret phrase, encrypted with the wallet password (Ethereum v3 keystore).",
   };
 }

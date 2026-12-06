@@ -3,6 +3,7 @@
  * written out and read back (src/lib/shamir-share-text.ts).
  */
 import { describe, test, expect } from "bun:test";
+import { expectValue } from "./helpers";
 import { HDKey, hdKeyToAccount } from "viem/accounts";
 import { createShamirBackup, openShamirWallet, shamirWalletAccount } from "@/lib/shamir-wallet";
 import { combineShares, parseShare, shareProgress } from "@/lib/slip39";
@@ -35,7 +36,7 @@ describe("Shamir wallets", () => {
     // The record holds no secret: it lives in memory for the session.
     expect(JSON.stringify(wallet)).not.toMatch(/[0-9a-f]{64}/);
 
-    expect<unknown>((await unlockWallet(wallet, "")).address).toBe(backup.address);
+    expectValue((await unlockWallet(wallet, "")).address).toBe(backup.address);
     forgetSessionSecrets(wallet.id);
   });
 
@@ -44,7 +45,7 @@ describe("Shamir wallets", () => {
     const [[share]] = backup.groups as [[string]];
     expect(share.split(" ")).toHaveLength(33);
     const masterSecret = await combineShares([share]);
-    expect<unknown>(hdKeyToAccount(HDKey.fromMasterSeed(masterSecret)).address).toBe(backup.address);
+    expectValue(hdKeyToAccount(HDKey.fromMasterSeed(masterSecret)).address).toBe(backup.address);
   });
 
   test("a passphrase opens a hidden wallet", async () => {
@@ -66,7 +67,7 @@ describe("Shamir wallets", () => {
     expect(second.id).toBe(wallet.id);
     expect(second.address).toBe(hdKeyToAccount(HDKey.fromMasterSeed(masterSecret), { addressIndex: 1 }).address);
     expect(walletLabel(second)).toBe("Savings · Account 2");
-    expect<unknown>((await unlockWallet(second, "")).address).toBe(second.address);
+    expectValue((await unlockWallet(second, "")).address).toBe(second.address);
     expect(shamirWalletAccount(second, 0).address).toBe(backup.address);
 
     forgetSessionSecrets(wallet.id);
@@ -89,18 +90,19 @@ describe("Shamir wallets", () => {
   });
 });
 
+const label = (change: Partial<ShareLabel> = {}): ShareLabel => ({
+  name: "Family savings",
+  groupIndex: 0,
+  groupCount: 1,
+  groupName: "",
+  groupThreshold: 1,
+  memberIndex: 1,
+  memberCount: 3,
+  memberThreshold: 2,
+  ...change,
+});
+
 describe("share text", () => {
-  const label = (change: Partial<ShareLabel> = {}): ShareLabel => ({
-    name: "Family savings",
-    groupIndex: 0,
-    groupCount: 1,
-    groupName: "",
-    groupThreshold: 1,
-    memberIndex: 1,
-    memberCount: 3,
-    memberThreshold: 2,
-    ...change,
-  });
 
   test("titles and file names say where the share sits", () => {
     expect(shareTitle(label())).toBe("Share 2 of 3");
@@ -116,15 +118,15 @@ describe("share text", () => {
     const [shares] = backup.groups as [string[]];
     const text = shareText(shares[0]!, label());
     expect(text).toContain("Any 2 of the 3 shares restore the wallet.");
-    expect<unknown>(extractShares(text)).toEqual({ shares: [shares[0]], errors: [] });
+    expectValue(extractShares(text)).toEqual({ shares: [shares[0]], errors: [] });
 
     // Several shares pasted at once, around other text.
     const pasted = `${shareText(shares[0]!, label())}\n\n---\n${shareText(shares[1]!, label({ memberIndex: 1 }))}`;
-    expect<unknown>(extractShares(pasted).shares).toEqual([shares[0], shares[1]]);
+    expectValue(extractShares(pasted).shares).toEqual([shares[0], shares[1]]);
 
     // A share typed across several lines, in capitals.
     const typed = shares[2]!.toUpperCase().split(" ");
-    expect<unknown>(extractShares(`${typed.slice(0, 10).join(" ")}\n${typed.slice(10).join(" ")}`).shares).toEqual([shares[2]]);
+    expectValue(extractShares(`${typed.slice(0, 10).join(" ")}\n${typed.slice(10).join(" ")}`).shares).toEqual([shares[2]]);
   });
 
   test("says why a line that looks like a share isn't one", async () => {

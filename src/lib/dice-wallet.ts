@@ -18,9 +18,14 @@ export type Die = "d6" | "d16";
 
 const FACES: Record<Die, string> = { d6: "123456", d16: "0123456789abcdef" };
 
+const segmenter = new Intl.Segmenter();
+
+/** A string's characters as a person sees them: an emoji is one, not two. */
+const characters = (text: string): string[] => Array.from(segmenter.segment(text), (s) => s.segment);
+
 /** The faces of a die, in keypad order. */
 export function dieFaces(die: Die): string[] {
-  return [...FACES[die]];
+  return characters(FACES[die]);
 }
 
 /**
@@ -52,7 +57,7 @@ function plural(n: number, word: string): string {
 
 /** Why the (normalized) rolls can't make this wallet yet, or undefined if they can. */
 export function rollsError(rolls: string, die: Die, kind: NewWalletKind): string | undefined {
-  const invalid = [...rolls].find((roll) => !FACES[die].includes(roll));
+  const invalid = characters(rolls).find((roll) => !FACES[die].includes(roll));
   if (invalid !== undefined) {
     return die === "d6"
       ? `"${invalid}" isn't a six-sided roll: use 1–6`
@@ -113,7 +118,7 @@ export function diceToWalletSecret(rolls: string, die: Die, kind: NewWalletKind)
  */
 export function rollWarnings(rolls: string, die: Die): string[] {
   const faces = FACES[die];
-  if (rolls.length < 12 || [...rolls].some((roll) => !faces.includes(roll))) return [];
+  if (rolls.length < 12 || characters(rolls).some((roll) => !faces.includes(roll))) return [];
   const warnings: string[] = [];
 
   let longest = 1;
@@ -135,8 +140,8 @@ export function rollWarnings(rolls: string, die: Die): string[] {
   // least 5 expected rolls per face, so not for the 16-sided die's 32–64 rolls.
   const expected = rolls.length / faces.length;
   if (expected >= 5) {
-    const chiSquare = [...faces].reduce((sum, face) => {
-      const count = [...rolls].filter((roll) => roll === face).length;
+    const chiSquare = characters(faces).reduce((sum, face) => {
+      const count = characters(rolls).filter((roll) => roll === face).length;
       return sum + (count - expected) ** 2 / expected;
     }, 0);
     if (chiSquare > 20.5) {

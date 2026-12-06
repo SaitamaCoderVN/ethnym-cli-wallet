@@ -50,8 +50,8 @@ export function matchesVanity(address: string, { prefix, suffix }: VanityPattern
  */
 function hashMatcher({ prefix, suffix }: VanityPattern): (hash: Uint8Array) => boolean {
   const checks: [position: number, nibble: number][] = [
-    ...[...prefix].map((char, i): [number, number] => [i, parseInt(char, 16)]),
-    ...[...suffix].map((char, i): [number, number] => [40 - suffix.length + i, parseInt(char, 16)]),
+    ...prefix.split("").map((char, i): [number, number] => [i, parseInt(char, 16)]),
+    ...suffix.split("").map((char, i): [number, number] => [40 - suffix.length + i, parseInt(char, 16)]),
   ];
   return (hash) => {
     for (const [position, nibble] of checks) {

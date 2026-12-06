@@ -3,6 +3,7 @@
  * (tests/fixtures/slip39-vectors.json, from trezor/python-shamir-mnemonic).
  */
 import { describe, test, expect } from "bun:test";
+import { expectValue } from "./helpers";
 import { Bytes } from "ox";
 import { HDKey } from "viem/accounts";
 import vectors from "./fixtures/slip39-vectors.json";
@@ -40,7 +41,7 @@ describe("official test vectors", () => {
 describe("words", () => {
   test("1024 sorted words, each unique by its first four letters", () => {
     expect(SLIP39_WORDS).toHaveLength(1024);
-    expect<unknown>([...SLIP39_WORDS].sort()).toEqual(SLIP39_WORDS);
+    expectValue(SLIP39_WORDS.toSorted()).toEqual(SLIP39_WORDS);
     expect(new Set(SLIP39_WORDS.map((word) => word.slice(0, 4))).size).toBe(1024);
   });
 
@@ -50,7 +51,7 @@ describe("words", () => {
       .split(" ")
       .map((word) => word.slice(0, 4))
       .join("  ");
-    expect<unknown>(normalizeShare(`  ${short.toUpperCase()}\n`)).toBe(mnemonic);
+    expectValue(normalizeShare(`  ${short.toUpperCase()}\n`)).toBe(mnemonic);
   });
 
   test("an unknown word is named", () => {

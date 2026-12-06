@@ -5,7 +5,7 @@
  * encrypt → serialize → parse → decrypt round-trip,
  * independent of the React component that builds it.
  */
-import { describe, test, expect, vi } from "bun:test";
+import { describe, test, expect } from "bun:test";
 import { setSystemTime } from "bun:test";
 import { encrypt, decrypt, KDF_ITERATIONS, toBase64, fromBase64 } from "@/lib/crypto";
 
@@ -143,15 +143,15 @@ describe("WalletBackup shape", () => {
 
   test("top-level keys are exactly the expected set (no email)", async () => {
     const b = await buildBackup(SAMPLE_PAYLOAD, "pass");
-    expect(Object.keys(b).sort()).toEqual(
-      ["createdAt", "data", "encryption", "format", "version"].sort()
+    expect(Object.keys(b).toSorted()).toEqual(
+      ["createdAt", "data", "encryption", "format", "version"].toSorted()
     );
   });
 
   test("top-level keys include email when provided", async () => {
     const b = await buildBackup(SAMPLE_PAYLOAD, "pass", "x@y.com");
-    expect(Object.keys(b).sort()).toEqual(
-      ["createdAt", "data", "email", "encryption", "format", "version"].sort()
+    expect(Object.keys(b).toSorted()).toEqual(
+      ["createdAt", "data", "email", "encryption", "format", "version"].toSorted()
     );
   });
 });
@@ -173,13 +173,14 @@ describe("backup round-trip", () => {
     const password = "p4$$w0rd";
     const b = await buildBackup(SAMPLE_PAYLOAD, password);
     const serialized = JSON.stringify(b);
-    const parsed: WalletBackup = JSON.parse(serialized);
+    const parsed: unknown = JSON.parse(serialized);
+    expect(parsed).toEqual(b);
 
     const decrypted = await decrypt(
       {
-        kdfSalt: parsed.encryption.kdfSalt,
-        iv: parsed.encryption.iv,
-        data: parsed.data,
+        kdfSalt: b.encryption.kdfSalt,
+        iv: b.encryption.iv,
+        data: b.data,
       },
       password
     );
@@ -192,7 +193,7 @@ describe("backup round-trip", () => {
       { kdfSalt: b.encryption.kdfSalt, iv: b.encryption.iv, data: b.data },
       "pass"
     );
-    const obj = JSON.parse(decrypted);
+    const obj: unknown = JSON.parse(decrypted);
     expect(obj).toHaveProperty("wallets");
     expect(obj).toHaveProperty("contacts");
     expect(obj).toHaveProperty("activity");
@@ -254,6 +255,6 @@ describe("backup format stability", () => {
 
   test("serialized backup is valid JSON", async () => {
     const b = await buildBackup(SAMPLE_PAYLOAD, "pass");
-    expect(() => JSON.parse(JSON.stringify(b))).not.toThrow();
+    expect((): unknown => JSON.parse(JSON.stringify(b))).not.toThrow();
   });
 });
