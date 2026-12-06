@@ -14,7 +14,10 @@
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "noFallthroughCasesInSwitch": true,
-    "skipLibCheck": true
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "allowJs": true,
+    "checkJs": true
   },
-  "include": ["src", "test", "scripts"]
+  "include": ["src", "test", "scripts", "tools", ".claude/hooks", "npm"]
 }

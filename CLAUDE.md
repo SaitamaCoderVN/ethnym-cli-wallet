@@ -9,6 +9,7 @@ bun install
 bun test                     # all tests; no network
 bun test test/tui.test.tsx   # one file
 bun run typecheck            # TypeScript 7 (tsc)
+bun run lint                 # oxlint, type-aware, under Bun (tools/lint/oxlint.ts)
 bun run dev -- <args>        # run from source
 bun run build                # dist/ethnym for this machine
 ```
@@ -17,6 +18,8 @@ Use Bun only. Never run Node, npm or npx. The one exception is the release workf
 
 ## Rules
 
+- **Run `bun run lint` before saying you're done.** An edit hook lints each file you change. Lint errors are instructions: fix the root cause. Never add `oxlint-disable`/`eslint-disable` comments, or loosen `.oxlintrc.json`, without asking.
+- **A mistake corrected twice becomes a check, not a line here.** Run `/pstack:correct`: a rule in `tools/lint/agent-rules.js` (its message names the fix; tests in `agent-rules.test.ts`), or a type, or a test.
 - **Wallet logic lives in `src/lib/`.** `src/commands/` (incur) and `src/tui/` are thin layers over it, and neither talks to the RPC directly. A new feature is a `lib/` function, then an incur command, then a UI screen.
 - **Storage is one SQLite database,** `~/.ethnym/ethnym.db` (`src/lib/store.ts`, `bun:sqlite`). Dev builds (`bun run build`, `bun run dev`) use `~/.ethnym-dev` instead and never update themselves, so they can't touch an installed ethnym's wallets or upgrade its database; only `bun run build:all` (`RELEASE_BUILD`, `src/version.ts`) makes release builds. Test against the real `~/.ethnym` only with an installed release, or with `ETHNYM_HOME` set on purpose. The database holds web-wallet-shaped JSON documents, plus tables for wallets, sent transactions and logs. The app, the CLI and the agent write at once, so every read-then-write goes in one `transact()` (or `updateStore`). Its function is synchronous: do network calls and key derivation before it, and re-check inside. Never copy the live database for a backup; backups export JSON (`src/lib/backup.ts`), and new data belongs in them. A schema change is a new step at the end of `MIGRATIONS` in `store.ts`: never edit a step that has shipped, and keep the JSON import writing the latest shape.
 - **Some files are shared with the web wallet** (`../ethnym-web-wallet`): every `src/lib` or `src/types` file whose header says "Keep this file identical across the ETHnym apps", and their tests. Change them there and copy them over; don't fork them. CLI behavior goes in `wallets.ts` and friends, and `withWalletErrors` turns their plain errors into coded ones. `passkey-wallet.ts` is a CLI stub: WebAuthn for ethnym.com can't run in a terminal.

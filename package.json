@@ -17,6 +17,8 @@
   "scripts": {
     "dev": "bun src/index.ts",
     "typecheck": "tsc --noEmit",
+    "lint": "bun tools/lint/oxlint.ts --type-aware --type-check",
+    "lint:fix": "bun tools/lint/oxlint.ts --type-aware --fix",
     "test": "bun test",
     "build": "bun scripts/build.ts",
     "build:all": "bun scripts/build.ts --all",
@@ -37,6 +39,8 @@
     "@types/bun": "1.4.5",
     "@types/react": "19.3.0",
     "ink-testing-library": "4.0.0",
+    "oxlint": "1.96.0",
+    "oxlint-tsgolint": "7.0.2009",
     "typescript": "7.0.2"
   },
   "overrides": {
