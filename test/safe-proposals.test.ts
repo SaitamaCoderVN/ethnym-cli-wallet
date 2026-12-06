@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { concat, encodeFunctionData, getAddress, type Hex, hexToNumber, keccak256, parseEther, parseGwei, size, slice } from 'viem'
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts'
-import cli from '../src/cli'
 import { agentRequest, unwrap } from '../src/lib/agent/client'
 import { approvalProblems, describeTransaction } from '../src/lib/agent/describe'
 import { serveAgent } from '../src/lib/agent/server'
@@ -16,7 +16,7 @@ import { APPROVE_HASH_SELECTOR, approvalCall, decodeApproval, packSignatures, pl
 import { newSafeSetup, predictSafeAddress } from '../src/lib/safe/setup'
 import { addRpc, setLogs, selectRpc } from '../src/lib/settings-store'
 import { importSecretWallet, loadWallets } from '../src/lib/wallets'
-import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, runCli, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
 
 useTempHome()
@@ -28,19 +28,21 @@ const SAFE = predictSafeAddress(newSafeSetup({ owners: [...OWNERS], threshold: 2
 /** The private key of ANVIL[2]. */
 const ANVIL_KEY_2 = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a'
 
-async function run(argv: string[]) {
-  let stdout = ''
-  let exit = 0
-  await cli.serve([...argv, '--json'], { stdout: (s) => (stdout += s), exit: (c) => (exit = c) })
-  return { exit, data: JSON.parse(stdout) }
-}
-
 const chains: ReturnType<typeof mockChain>[] = []
 const homes: string[] = []
-afterEach(() => {
-  for (const c of chains.splice(0)) c.stop()
+afterEach(async () => {
+  for (const c of chains.splice(0)) await c.stop()
   for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true })
 })
+
+/** What safe pending prints. */
+const Proposals = z.object({ proposals: z.unknown() })
+/** What safe proposal prints: the proposal, described line by line. */
+const Proposal = z.looseObject({ description: z.array(z.string()) })
+/** What safe send, approve and reject print when the threshold isn't met yet: the link to pass on. */
+const Shared = z.looseObject({ share: z.looseObject({ ref: z.string() }) })
+/** What a command that sends prints: the transaction's hash, and the rest. */
+const Sent = z.looseObject({ hash: z.unknown() })
 
 function chainWithSafe() {
   const eth = mockChain({
@@ -118,7 +120,7 @@ describe('approvals carry the Safe transaction', () => {
   })
 
   test('reads links in every form people paste', () => {
-    const hash = `0x${'ab'.repeat(32)}` as Hex
+    const hash: Hex = `0x${'ab'.repeat(32)}`
     expect(parseRef(`base:${hash}`)).toEqual({ chain: 'base', txHash: hash })
     expect(parseRef(`  ethnym safe approve arbitrum-sepolia:${hash.toUpperCase().replace('0X', '0x')}\n`)).toEqual({ chain: 'arbitrum-sepolia', txHash: hash })
     expect(parseRef(`https://basescan.org/tx/${hash}`)).toEqual({ chain: 'base', txHash: hash })
@@ -135,9 +137,9 @@ describe('signing from several devices, on-chain', () => {
     const eth = chainWithSafe()
     await device(ANVIL_PHRASE, 'Alice', eth)
     await setLogs(true)
-    await run(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
+    await runCli(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
 
-    const proposed = await run(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--message', 'Rent, May', '--yes'])
+    const proposed = await runCli(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--message', 'Rent, May', '--yes'])
     expect(proposed.exit).toBe(0)
     const approval = eth.sent.at(-1)!
     // Alice's logs: the import, then her approval, logged once.
@@ -158,13 +160,13 @@ describe('signing from several devices, on-chain', () => {
     expect(decodeApproval(1, SAFE, approval.data!)?.tx).toMatchObject({ to: VITALIK, value: parseEther('0.1'), nonce: 0n })
     expect(eth.safe(SAFE)!.nonce).toBe(0n)
 
-    const pending = await run(['safe', 'pending'])
+    const pending = await runCli(['safe', 'pending'], Proposals)
     expect(pending.data.proposals).toMatchObject([{ safe: SAFE, nonce: '0', status: 'waiting', approvedBy: [ANVIL[0]], threshold: 2 }])
 
     // The second signer, on their own device, with only the explorer link and nothing saved.
     await device(ANVIL_KEY_1, 'Bob', eth)
     await setLogs(true)
-    const read = await run(['safe', 'proposal', `https://etherscan.io/tx/${approval.hash}`])
+    const read = await runCli(['safe', 'proposal', `https://etherscan.io/tx/${approval.hash}`], Proposal)
     expect(read.data).toMatchObject({ chain: 'ethereum', safe: SAFE, status: 'waiting', proposedBy: ANVIL[0], approvedBy: [ANVIL[0]] })
     expect(read.data.description).toContain('Send 0.1 ETH')
     expect(read.data.description).toContain(`To: ${VITALIK}`)
@@ -172,7 +174,7 @@ describe('signing from several devices, on-chain', () => {
     expect(read.data.description).toContain('Message: "Rent, May"')
 
     const before = eth.balanceOf(VITALIK)
-    const ran = await run(['safe', 'approve', `ethereum:${approval.hash}`, '--yes'])
+    const ran = await runCli(['safe', 'approve', `ethereum:${approval.hash}`, '--yes'], Sent)
     expect(ran.data).toMatchObject({ mode: 'execute', status: 'success', executor: ANVIL[1], approvedBy: [ANVIL[0], ANVIL[1]], share: null })
     expect(eth.safe(SAFE)!.nonce).toBe(1n)
     expect(eth.balanceOf(VITALIK) - before).toBe(parseEther('0.1'))
@@ -180,37 +182,37 @@ describe('signing from several devices, on-chain', () => {
     expect((await loadLogs()).map((e) => e.action)).toEqual(['safe.execute', 'logs.on'])
     expect((await loadLogs())[0]).toMatchObject({ text: `Ran nonce 0 of the Safe ${SAFE}, paid by Bob: Send 0.1 ETH to ${VITALIK}`, txHash: ran.data.hash })
 
-    const again = await run(['safe', 'approve', approval.hash])
+    const again = await runCli(['safe', 'approve', approval.hash])
     expect(again.data).toMatchObject({ code: 'SAFE_NONCE_USED' })
-    expect((await run(['safe', 'pending'])).data.proposals).toEqual([])
-    expect((await run(['safe', 'pending', '--all'])).data.proposals).toMatchObject([{ status: 'done' }])
+    expect((await runCli(['safe', 'pending'], Proposals)).data.proposals).toEqual([])
+    expect((await runCli(['safe', 'pending', '--all'], Proposals)).data.proposals).toMatchObject([{ status: 'done' }])
   })
 
   test('rejects a proposal: the rejection needs the threshold, then the proposal can never run', async () => {
     const eth = chainWithSafe()
     await device(ANVIL_PHRASE, 'Alice', eth)
-    await run(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
-    const proposed = await run(['safe', 'send', 'Team', '25', VITALIK, '--token', USDC, '--chain', 'ethereum', '--yes'])
+    await runCli(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
+    const proposed = await runCli(['safe', 'send', 'Team', '25', VITALIK, '--token', USDC, '--chain', 'ethereum', '--yes'], Shared)
     expect(proposed.data).toMatchObject({ mode: 'proposed', amount: '25', symbol: 'USDC' })
     const link = proposed.data.share.ref
 
     // Bob reads the amount as USDC, read from the token itself, and rejects it.
     await device(ANVIL_KEY_1, 'Bob', eth)
-    const read = await run(['safe', 'proposal', link])
+    const read = await runCli(['safe', 'proposal', link], Proposal)
     expect(read.data.description.join('\n')).toContain('Token transfer: 25 USDC')
-    const rejected = await run(['safe', 'reject', link, '--yes'])
+    const rejected = await runCli(['safe', 'reject', link, '--yes'], Shared)
     expect(rejected.data).toMatchObject({ mode: 'approve', nonce: '0', approvedBy: [ANVIL[1]], threshold: 2 })
     expect(decodeApproval(1, SAFE, eth.sent.at(-1)!.data!)?.tx).toMatchObject({ to: SAFE, value: 0n, data: '0x', nonce: 0n })
 
     // Carol completes the rejection: it runs, and uses up nonce 0.
     await device(ANVIL_KEY_2, 'Carol', eth)
-    const rejection = await run(['safe', 'proposal', rejected.data.share.ref])
+    const rejection = await runCli(['safe', 'proposal', rejected.data.share.ref], Proposal)
     expect(rejection.data.description.join('\n')).toContain('Rejection: does nothing')
-    const ran = await run(['safe', 'approve', rejected.data.share.ref, '--yes'])
+    const ran = await runCli(['safe', 'approve', rejected.data.share.ref, '--yes'])
     expect(ran.data).toMatchObject({ mode: 'execute', status: 'success' })
     expect(eth.safe(SAFE)!.nonce).toBe(1n)
     expect(eth.tokenBalanceOf(USDC, SAFE)).toBe(50_000_000n)
-    expect((await run(['safe', 'approve', link, '--yes'])).data).toMatchObject({ code: 'SAFE_NONCE_USED' })
+    expect((await runCli(['safe', 'approve', link, '--yes'])).data).toMatchObject({ code: 'SAFE_NONCE_USED' })
   })
 
   test('on a network where the Safe is not deployed, proposing deploys it first', async () => {
@@ -222,19 +224,19 @@ describe('signing from several devices, on-chain', () => {
     process.env.ETHNYM_PASSWORD = 'pw'
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Alice', password: 'pw' })
     await selectRpc((await addRpc({ url: base.url, chain: 'base' })).id)
-    const created = await run(['safe', 'create', '--name', 'New', '--owner', OWNERS.join(','), '--threshold', '2', '--chain', 'base', '--yes'])
+    const created = await runCli(['safe', 'create', '--name', 'New', '--owner', OWNERS.join(','), '--threshold', '2', '--chain', 'base', '--yes'], z.looseObject({ address: z.string() }))
     const address = created.data.address
     // Funds for the Safe to send, as anyone could send them before it's deployed.
-    expect((await run(['safe', 'send', 'New', '0.1', VITALIK, '--chain', 'base', '--yes'])).data).toMatchObject({ code: 'INSUFFICIENT_FUNDS' })
+    expect((await runCli(['safe', 'send', 'New', '0.1', VITALIK, '--chain', 'base', '--yes'])).data).toMatchObject({ code: 'INSUFFICIENT_FUNDS' })
     const funded = mockChain({ chainId: 8453, safeContracts: true, balances: { [ANVIL[0]]: parseEther('1'), [address]: parseEther('1') } })
     chains.push(funded)
     await selectRpc((await addRpc({ url: funded.url, chain: 'base' })).id)
 
-    const proposed = await run(['safe', 'send', 'New', '0.1', VITALIK, '--chain', 'base', '--yes'])
+    const proposed = await runCli(['safe', 'send', 'New', '0.1', VITALIK, '--chain', 'base', '--yes'])
     expect(proposed.data).toMatchObject({ mode: 'proposed', deployed: true, approvedBy: [ANVIL[0]] })
     expect(funded.sent.map((t) => t.status)).toEqual(['success', 'success'])
     expect(funded.safe(address)).toMatchObject({ threshold: 2 })
-    expect((await run(['safe', 'info', 'New'])).data.networks).toMatchObject([{ chain: 'base', deployed: true }])
+    expect((await runCli(['safe', 'info', 'New'], z.object({ networks: z.unknown() }))).data.networks).toMatchObject([{ chain: 'base', deployed: true }])
   })
 
   test('checks every signer here can pay for their approval before deploying anything', async () => {
@@ -243,15 +245,15 @@ describe('signing from several devices, on-chain', () => {
     chains.push(eth)
     await device(ANVIL_PHRASE, 'Alice', eth)
     await importSecretWallet({ secret: ANVIL_KEY_1, name: 'Bob', password: 'pw' })
-    await run(['safe', 'create', '--name', 'Strict', '--owner', OWNERS.join(','), '--threshold', '3', '--chain', 'ethereum', '--yes'])
-    const { data } = await run(['safe', 'send', 'Strict', '0.1', VITALIK, '--chain', 'ethereum', '--yes'])
+    await runCli(['safe', 'create', '--name', 'Strict', '--owner', OWNERS.join(','), '--threshold', '3', '--chain', 'ethereum', '--yes'])
+    const { data } = await runCli(['safe', 'send', 'Strict', '0.1', VITALIK, '--chain', 'ethereum', '--yes'], z.looseObject({ message: z.string() }))
     expect(data).toMatchObject({ code: 'INSUFFICIENT_FUNDS' })
     expect(data.message).toContain('Bob needs about')
     expect(eth.sent).toHaveLength(0)
 
     // No signer of the Safe on this device at all.
-    await run(['safe', 'create', '--name', 'Theirs', '--owner', `${ANVIL[2]},${VITALIK}`, '--threshold', '1', '--chain', 'ethereum', '--yes'])
-    expect((await run(['safe', 'send', 'Theirs', '0.1', VITALIK, '--chain', 'ethereum', '--yes'])).data).toMatchObject({ code: 'SAFE_THRESHOLD_NOT_MET' })
+    await runCli(['safe', 'create', '--name', 'Theirs', '--owner', `${ANVIL[2]},${VITALIK}`, '--threshold', '1', '--chain', 'ethereum', '--yes'])
+    expect((await runCli(['safe', 'send', 'Theirs', '0.1', VITALIK, '--chain', 'ethereum', '--yes'])).data).toMatchObject({ code: 'SAFE_THRESHOLD_NOT_MET' })
   })
 
   test("refuses links it can't trust: a stranger's proposal, a mismatched or bare approval", async () => {
@@ -262,32 +264,32 @@ describe('signing from several devices, on-chain', () => {
 
     // A stranger can't approve (the Safe reverts), but the transaction exists, with a readable proposal in it.
     const stranger = await sendRaw(eth, generatePrivateKey(), SAFE, call.data)
-    expect((await run(['safe', 'proposal', `ethereum:${stranger}`])).data).toMatchObject({ code: 'NOT_OWNER' })
+    expect((await runCli(['safe', 'proposal', `ethereum:${stranger}`])).data).toMatchObject({ code: 'NOT_OWNER' })
 
     // An owner's approval of one hash carrying another transaction.
     const other = approvalCall(SAFE, 1, { ...tx, value: parseEther('0.01') })
     const mismatched = await sendRaw(eth, ANVIL_KEY_2, SAFE, concat([slice(call.data, 0, 36), slice(other.data, 36)]))
-    expect((await run(['safe', 'proposal', `ethereum:${mismatched}`])).data).toMatchObject({ code: 'UNSAFE_TRANSACTION' })
+    expect((await runCli(['safe', 'proposal', `ethereum:${mismatched}`])).data).toMatchObject({ code: 'UNSAFE_TRANSACTION' })
 
     // A bare approveHash, as another app sends it.
     const bare = await sendRaw(eth, ANVIL_KEY_2, SAFE, slice(call.data, 0, 36))
-    expect((await run(['safe', 'approve', `ethereum:${bare}`, '--yes'])).data).toMatchObject({ code: 'UNSAFE_TRANSACTION' })
+    expect((await runCli(['safe', 'approve', `ethereum:${bare}`, '--yes'])).data).toMatchObject({ code: 'UNSAFE_TRANSACTION' })
 
     // Not an approval at all, and a transaction that isn't there.
-    expect((await run(['safe', 'proposal', `ethereum:${keccak256('0x01')}`])).data).toMatchObject({ code: 'NOT_FOUND' })
+    expect((await runCli(['safe', 'proposal', `ethereum:${keccak256('0x01')}`])).data).toMatchObject({ code: 'NOT_FOUND' })
   })
 
   test.skipIf(process.platform === 'win32')('the agent signs approvals it can read, and the next signer finds them with a bare hash', async () => {
     const eth = chainWithSafe()
     await device(ANVIL_PHRASE, 'Alice', eth)
-    await run(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
+    await runCli(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
     const { accountPrivateKey } = await import('../src/lib/account-key')
     await serveAgent()
     try {
       const [wallet] = await loadWallets()
       unwrap(await agentRequest({ type: 'add', address: wallet!.address as Hex, label: wallet!.name, privateKey: await accountPrivateKey(wallet!, 'pw'), lifetimeSeconds: null, confirm: false }))
       delete process.env.ETHNYM_PASSWORD
-      const proposed = await run(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--yes'])
+      const proposed = await runCli(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--yes'])
       expect(proposed.data).toMatchObject({ mode: 'proposed', approvedBy: [ANVIL[0]] })
 
       // A bare approveHash is refused, whatever the caller says.

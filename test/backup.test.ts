@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
+import { z } from 'incur'
 import { join } from 'node:path'
 import { encrypt } from '@/lib/crypto'
-import cli from '../src/cli'
 import { loadLogs } from '../src/lib/logs'
 import { backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../src/lib/backup'
 import { addContact, loadContacts } from '../src/lib/contacts'
@@ -12,7 +12,7 @@ import { readStore, writeStore } from '../src/lib/store'
 import { loadTransactions, recordTransaction } from '../src/lib/transactions'
 import { importSecretWallet, listWallets, loadState } from '../src/lib/wallets'
 import type { SafeRecord } from '../src/types/safe'
-import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, runCli, useTempHome, VITALIK } from './helpers'
 
 const home = useTempHome()
 
@@ -121,17 +121,11 @@ test('a plain backup is readable JSON and restores without a password', async ()
 
 test('`backup export --plain` needs --yes without a terminal', async () => {
   await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
-  const run = async (argv: string[]) => {
-    let stdout = ''
-    let exit = 0
-    await cli.serve([...argv, '--json'], { stdout: (s) => (stdout += s), exit: (c) => (exit = c) })
-    return { exit, data: JSON.parse(stdout) }
-  }
   const out = join(home.path(), '..')
-  expect((await run(['backup', 'export', '--plain', '--out', out])).data).toMatchObject({ code: 'TTY_REQUIRED' })
-  const made = await run(['backup', 'export', '--plain', '--yes', '--out', out])
+  expect((await runCli(['backup', 'export', '--plain', '--out', out])).data).toMatchObject({ code: 'TTY_REQUIRED' })
+  const made = await runCli(['backup', 'export', '--plain', '--yes', '--out', out], z.looseObject({ file: z.string() }))
   expect(made.exit).toBe(0)
   expect(made.data).toMatchObject({ encrypted: false, counts: { wallets: 1 } })
   newDevice()
-  expect((await run(['backup', 'restore', made.data.file])).data).toMatchObject({ wallets: { added: 1, skipped: 0 } })
+  expect((await runCli(['backup', 'restore', made.data.file])).data).toMatchObject({ wallets: { added: 1, skipped: 0 } })
 })

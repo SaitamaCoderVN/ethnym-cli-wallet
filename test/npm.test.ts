@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import pkg from '../package.json'
 import { NPM_PACKAGE, NPM_PLATFORMS, PLACEHOLDER_VERSION, writeNpmPackages, writeNpmPlaceholders } from '../scripts/npm-packages'
+import { parseJson } from './helpers'
 
 let dir = ''
 beforeEach(() => {
@@ -20,13 +22,17 @@ function fakeDist(name = 'dist'): string {
 }
 const fakeDist2 = () => fakeDist('dist2')
 
+/** A package.json, with the fields these tests read on their own. */
+const Package = z.looseObject({ description: z.unknown().optional(), bin: z.unknown().optional(), libc: z.unknown().optional(), optionalDependencies: z.record(z.string(), z.string()).optional() })
+const readPackage = (path: string) => parseJson(readFileSync(join(dir, path), 'utf8'), Package)
+
 describe('npm packages', () => {
   test('one package per platform binary, and @ethnym/cli depending on them all', async () => {
     const dist = fakeDist()
     const folders = await writeNpmPackages({ dist, out: join(dir, 'npm') })
     expect(folders.at(-1)).toBe(join(dir, 'npm', 'cli'))
 
-    const main = JSON.parse(readFileSync(join(dir, 'npm/cli/package.json'), 'utf8'))
+    const main = readPackage('npm/cli/package.json')
     expect(main).toMatchObject({
       name: NPM_PACKAGE,
       version: pkg.version,
@@ -43,9 +49,9 @@ describe('npm packages', () => {
       '@ethnym/cli-win32-x64': pkg.version,
     })
 
-    const linux = JSON.parse(readFileSync(join(dir, 'npm/cli-linux-x64/package.json'), 'utf8'))
+    const linux = readPackage('npm/cli-linux-x64/package.json')
     expect(linux).toMatchObject({ name: '@ethnym/cli-linux-x64', os: ['linux'], cpu: ['x64'], libc: ['glibc'], files: ['bin', 'LICENSE', 'README.md'] })
-    const windows = JSON.parse(readFileSync(join(dir, 'npm/cli-win32-x64/package.json'), 'utf8'))
+    const windows = readPackage('npm/cli-win32-x64/package.json')
     expect(windows).toMatchObject({ os: ['win32'], cpu: ['x64'] })
     expect(windows.libc).toBeUndefined()
     expect(readFileSync(join(dir, 'npm/cli-win32-x64/bin/ethnym.exe'), 'utf8')).toContain('ethnym got')
@@ -64,7 +70,7 @@ describe('npm packages', () => {
       '@ethnym/cli',
       '@ethnym/cli-beta',
     ])
-    const main = JSON.parse(readFileSync(join(dir, 'placeholders/cli/package.json'), 'utf8'))
+    const main = readPackage('placeholders/cli/package.json')
     expect(main).toMatchObject({ name: '@ethnym/cli', version: PLACEHOLDER_VERSION, publishConfig: { access: 'public' }, files: ['LICENSE', 'README.md'] })
     expect(main.bin).toBeUndefined()
     expect(main.optionalDependencies).toBeUndefined()
@@ -72,11 +78,11 @@ describe('npm packages', () => {
 
   test('a beta is @ethnym/cli-beta, on prerelease versions of the same platform packages', async () => {
     await writeNpmPackages({ dist: fakeDist(), out: join(dir, 'npm'), name: '@ethnym/cli-beta', version: '0.2.0-beta.7' })
-    const main = JSON.parse(readFileSync(join(dir, 'npm/cli/package.json'), 'utf8'))
+    const main = readPackage('npm/cli/package.json')
     expect(main).toMatchObject({ name: '@ethnym/cli-beta', version: '0.2.0-beta.7', bin: { ethnym: 'bin/ethnym.js' } })
     expect(main.description).toContain('develop branch')
-    expect(main.optionalDependencies['@ethnym/cli-darwin-arm64']).toBe('0.2.0-beta.7')
-    const platform = JSON.parse(readFileSync(join(dir, 'npm/cli-darwin-arm64/package.json'), 'utf8'))
+    expect(main.optionalDependencies?.['@ethnym/cli-darwin-arm64']).toBe('0.2.0-beta.7')
+    const platform = readPackage('npm/cli-darwin-arm64/package.json')
     expect(platform).toMatchObject({ name: '@ethnym/cli-darwin-arm64', version: '0.2.0-beta.7' })
     await expect(writeNpmPackages({ dist: fakeDist2(), out: join(dir, 'npm2'), version: 'beta' })).rejects.toThrow(/isn't a version/)
   })

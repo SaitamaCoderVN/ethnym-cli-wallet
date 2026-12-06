@@ -10,7 +10,7 @@ import {
 } from '../src/lib/assets'
 import { addContact, contactAddress, findContact, removeContact, searchContacts } from '../src/lib/contacts'
 import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, rpcUrlFor, setOfflineMode, selectRpc, validateUrl } from '../src/lib/settings-store'
-import { ANVIL, useTempHome, VITALIK } from './helpers'
+import { ANVIL, errorCode, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
 
 useTempHome()
@@ -37,7 +37,7 @@ describe('tokens', () => {
     const mock = chain()
     try {
       expect((await addCustomToken('ethereum', MINE, mock.url)).symbol).toBe('MINE')
-      expect(await addCustomToken('ethereum', MINE, mock.url).catch((e) => e.code)).toBe('DUPLICATE')
+      expect(await errorCode(addCustomToken('ethereum', MINE, mock.url))).toBe('DUPLICATE')
       const tokens = await getTokenBalances({ owner: VITALIK, chain: 'ethereum', rpcUrl: mock.url })
       expect(tokens.map((t) => [t.symbol, t.balance, t.verified, t.custom])).toEqual([
         ['USDC', '1.5', true, false],
@@ -47,17 +47,17 @@ describe('tokens', () => {
       await removeCustomToken('ethereum', MINE.toLowerCase())
       expect(await customTokens()).toEqual([])
     } finally {
-      mock.stop()
+      await mock.stop()
     }
   })
 
   test('refuses an address that is not a token', async () => {
     const mock = chain()
     try {
-      expect(await addCustomToken('ethereum', ANVIL[1], mock.url).catch((e) => e.code)).toBe('NOT_FOUND')
-      expect(await addCustomToken('ethereum', '0x123', mock.url).catch((e) => e.code)).toBe('INVALID_INPUT')
+      expect(await errorCode(addCustomToken('ethereum', ANVIL[1], mock.url))).toBe('NOT_FOUND')
+      expect(await errorCode(addCustomToken('ethereum', '0x123', mock.url))).toBe('INVALID_INPUT')
     } finally {
-      mock.stop()
+      await mock.stop()
     }
   })
 })
@@ -72,7 +72,7 @@ test('NFTs: ids from enumerable collections, counts from the rest', async () => 
       ['ART', '1', [], false],
     ])
   } finally {
-    mock.stop()
+    await mock.stop()
   }
 })
 
@@ -81,7 +81,7 @@ describe('settings', () => {
     const mainnet = mockChain({ chainId: 1 })
     const base = mockChain({ chainId: 8453 })
     try {
-      expect(await addRpc({ url: base.url, chain: 'ethereum' }).catch((e) => e.code)).toBe('CHAIN_MISMATCH')
+      expect(await errorCode(addRpc({ url: base.url, chain: 'ethereum' }))).toBe('CHAIN_MISMATCH')
       const m = await addRpc({ url: mainnet.url, name: 'Local', chain: 'ethereum' })
       const b = await addRpc({ url: base.url, chain: 'base' })
       await selectRpc('local')
@@ -98,22 +98,22 @@ describe('settings', () => {
       expect((await loadSettings()).activeRpc).toBeNull()
       expect(validateUrl('ftp://x')).toBe('RPC URL must use http or https')
     } finally {
-      mainnet.stop()
-      base.stop()
+      await mainnet.stop()
+      await base.stop()
     }
   })
 
   test('offline mode blocks network reads', async () => {
     await setOfflineMode(true)
-    expect(await getTokenBalances({ owner: VITALIK, chain: 'ethereum' }).catch((e) => e.code)).toBe('OFFLINE')
+    expect(await errorCode(getTokenBalances({ owner: VITALIK, chain: 'ethereum' }))).toBe('OFFLINE')
   })
 })
 
 test('contacts: added by address, found by name, never duplicated', async () => {
   const added = await addContact({ name: 'Vitalik', address: VITALIK.toLowerCase(), tags: [' eth ', ''], note: 'founder' })
   expect(added).toMatchObject({ address: VITALIK, chain: null, metadata: { tags: ['eth'], version: '0.0.1', note: 'founder' } })
-  expect(await addContact({ name: 'Again', address: VITALIK }).catch((e) => e.code)).toBe('DUPLICATE')
-  expect(await addContact({ name: 'Bad', address: 'nope' }).catch((e) => e.code)).toBe('INVALID_TARGET')
+  expect(await errorCode(addContact({ name: 'Again', address: VITALIK }))).toBe('DUPLICATE')
+  expect(await errorCode(addContact({ name: 'Bad', address: 'nope' }))).toBe('INVALID_TARGET')
   expect((await searchContacts('ETH')).map((c) => c.name)).toEqual(['Vitalik'])
   expect(await contactAddress('vitalik')).toEqual({ address: VITALIK, label: 'Vitalik' })
   expect((await findContact(VITALIK.toLowerCase())).id).toBe(added.id)

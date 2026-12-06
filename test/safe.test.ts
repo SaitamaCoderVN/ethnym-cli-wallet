@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { encodeFunctionData, erc20Abi, getAddress, type Hex, zeroAddress } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { describeSafeTx, describeTransaction } from '../src/lib/agent/describe'
@@ -19,7 +20,7 @@ import {
 } from '../src/lib/safe/safe-tx'
 import { decodeSafeDeployment, isStandardSetup, newSafeSetup, predictSafeAddress, safeDeploymentCall } from '../src/lib/safe/setup'
 import type { SafeSetup } from '../src/types/safe'
-import { ANVIL, ANVIL_KEY_1, VITALIK } from './helpers'
+import { ANVIL, ANVIL_KEY_1, parseJson, VITALIK } from './helpers'
 
 const ANVIL_KEYS = [
   '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80',
@@ -77,7 +78,7 @@ describe('Safe addresses', () => {
     expect(predictSafeAddress(setup)).toBe('0x04f8e78a53AEB24EC1486E67655c1E0185C519Ad')
     expect(predictSafeAddress(newSafeSetup({ owners, threshold: 2, saltNonce: 1n }))).not.toBe('0x04f8e78a53AEB24EC1486E67655c1E0185C519Ad')
     // Owner order is part of the address.
-    expect(predictSafeAddress(newSafeSetup({ owners: [...owners].reverse(), threshold: 2 }))).not.toBe('0x04f8e78a53AEB24EC1486E67655c1E0185C519Ad')
+    expect(predictSafeAddress(newSafeSetup({ owners: owners.toReversed(), threshold: 2 }))).not.toBe('0x04f8e78a53AEB24EC1486E67655c1E0185C519Ad')
   })
 
   test('refuses setups the Safe would reject', async () => {
@@ -129,7 +130,7 @@ describe('Safe transactions', () => {
   test('round-trip through JSON, and refuse malformed fields', async () => {
     const tx = plainSafeTx({ to: VITALIK, value: 5n }, 3n)
     expect(safeTxFromJson(safeTxToJson(tx))).toEqual(tx)
-    expect(JSON.parse(JSON.stringify(safeTxToJson(tx))).value).toBe('5')
+    expect(parseJson(JSON.stringify(safeTxToJson(tx)), z.object({ value: z.unknown() })).value).toBe('5')
     expect(await code(() => safeTxFromJson({ ...safeTxToJson(tx), value: '-1' }))).toBe('INVALID_INPUT')
     expect(await code(() => safeTxFromJson({ ...safeTxToJson(tx), operation: 2 }))).toBe('INVALID_INPUT')
     expect(await code(() => safeTxFromJson({ ...safeTxToJson(tx), to: 'vitalik.eth' }))).toBe('INVALID_INPUT')
@@ -199,7 +200,7 @@ describe('describing Safe transactions', () => {
       ...owners.map((o) => `  ${o}`),
       'Max network fee: 0.003 ETH',
     ])
-    const signatures = `0x${'11'.repeat(130)}` as Hex
+    const signatures: Hex = `0x${'11'.repeat(130)}`
     const both = deployAndExecuteCall(setup, safe, plainSafeTx({ to: VITALIK, value: 10n ** 17n }, 0n), signatures)
     const lines = describeTransaction({ chainId: 1, type: 'eip1559', ...both })
     expect(lines).toContain('A batch of 2 calls, in order:')

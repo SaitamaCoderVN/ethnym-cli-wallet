@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { concatHex, formatEther, parseEther, parseGwei, stringToHex } from 'viem'
-import cli from '../src/cli'
 import { loadTransactions } from '../src/lib/transactions'
 import { agentRequest, unwrap } from '../src/lib/agent/client'
 import { serveAgent } from '../src/lib/agent/server'
@@ -13,8 +13,9 @@ import { type Asset, broadcast, executeSend, parseRawTransaction, prepareMessage
 import { withProgress } from '../src/lib/progress'
 import { setLogs, setOfflineMode } from '../src/lib/settings-store'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
-import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_PHRASE, errorCode, runCli, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
+import { arrayContaining, stringContaining } from './matchers'
 
 useTempHome()
 
@@ -34,13 +35,6 @@ async function setup(extra: Parameters<typeof mockChain>[0] = {}) {
   return { chain, wallet, base: { wallet, chain: 'ethereum' as const, rpcUrl: chain.url } }
 }
 
-async function code(promise: Promise<unknown>) {
-  return promise.then(
-    () => 'no error',
-    (e) => e.code ?? String(e),
-  )
-}
-
 describe('sending', () => {
   test('sends ETH with EIP-1559 fees and records it', async () => {
     const { chain, base } = await setup()
@@ -54,7 +48,7 @@ describe('sending', () => {
       expect(chain.sent[0]).toMatchObject({ from: ANVIL[0], to: VITALIK, value: parseEther('0.1') })
       expect(await loadTransactions()).toMatchObject([{ txHash: result.hash, type: 'native', nativeValue: parseEther('0.1').toString(), to: VITALIK }])
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -78,7 +72,7 @@ describe('sending', () => {
         'Mined in block N',
       ])
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -89,7 +83,7 @@ describe('sending', () => {
       const fast = await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', speed: 'fast' })
       expect(fast.transaction.maxPriorityFeePerGas).toBe((normal.transaction.maxPriorityFeePerGas! * 110n) / 100n)
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -100,23 +94,23 @@ describe('sending', () => {
       const { value, gas, maxFeePerGas } = prepared.transaction
       expect(value! + gas * maxFeePerGas!).toBe(parseEther('1'))
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
   test('refuses more than the balance, and transactions that would revert', async () => {
     const { chain, base } = await setup()
     try {
-      expect(await code(prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '2' }))).toBe('INSUFFICIENT_FUNDS')
-      expect(await code(prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: 'abc' }))).toBe('INVALID_INPUT')
+      expect(await errorCode(prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '2' }))).toBe('INSUFFICIENT_FUNDS')
+      expect(await errorCode(prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: 'abc' }))).toBe('INVALID_INPUT')
     } finally {
-      chain.stop()
+      await chain.stop()
     }
     const reverting = mockChain({ balances: { [ANVIL[0]]: parseEther('1') }, revertOnEstimate: true })
     try {
-      expect(await code(prepareSend({ ...base, rpcUrl: reverting.url, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' }))).toBe('TX_REVERTED')
+      expect(await errorCode(prepareSend({ ...base, rpcUrl: reverting.url, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' }))).toBe('TX_REVERTED')
     } finally {
-      reverting.stop()
+      await reverting.stop()
     }
   })
 
@@ -125,24 +119,24 @@ describe('sending', () => {
     try {
       const token = await findToken('ethereum', 'USDC')
       expect(token.address).toBe(USDC)
-      expect(await code(prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc20', token }, amount: '101' }))).toBe('INSUFFICIENT_FUNDS')
+      expect(await errorCode(prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc20', token }, amount: '101' }))).toBe('INSUFFICIENT_FUNDS')
       const prepared = await prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc20', token }, amount: '25.5' })
       expect(prepared.description).toContain('Token transfer: 25.5 USDC (decimals as reported by the caller)')
       await executeSend(prepared)
       expect((await loadTransactions())[0]).toMatchObject({ type: 'erc20', tokenValue: '25500000', tokenSymbol: 'USDC', tokenDecimals: 6, to: VITALIK })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
   test('sends an NFT only if this wallet owns it', async () => {
     const { chain, base } = await setup()
     try {
-      expect(await code(prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc721', contract: NOUNS, tokenId: 8n } }))).toBe('NOT_OWNER')
+      expect(await errorCode(prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc721', contract: NOUNS, tokenId: 8n } }))).toBe('NOT_OWNER')
       await executeSend(await prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc721', contract: NOUNS, tokenId: 7n } }))
       expect((await loadTransactions())[0]).toMatchObject({ type: 'erc721', nftId: '7', tokenAddress: NOUNS })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -155,7 +149,7 @@ describe('sending', () => {
         wallet.address as `0x${string}`,
       )
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -163,8 +157,8 @@ describe('sending', () => {
     const { chain, base } = await setup()
     try {
       await setOfflineMode(true)
-      expect(await code(prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' }))).toBe('INVALID_INPUT')
-      expect(await code(prepareSend({ ...base, to: 'vitalik.eth', asset: { kind: 'native' }, amount: '0.1' }))).toBe('OFFLINE')
+      expect(await errorCode(prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' }))).toBe('INVALID_INPUT')
+      expect(await errorCode(prepareSend({ ...base, to: 'vitalik.eth', asset: { kind: 'native' }, amount: '0.1' }))).toBe('OFFLINE')
       const fees = { nonce: 0, gas: 21000n, maxFeePerGas: parseGwei('20'), maxPriorityFeePerGas: parseGwei('1') }
       const signed = await executeSend(await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', offline: fees }))
       expect(signed).toMatchObject({ broadcast: false, status: null })
@@ -175,7 +169,7 @@ describe('sending', () => {
       expect(sent).toMatchObject({ hash: signed.hash, from: ANVIL[0], status: 'success' })
       expect((await loadTransactions())[0]).toMatchObject({ txHash: signed.hash, type: 'native' })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -190,7 +184,7 @@ describe('sending', () => {
       expect(chain.sent).toHaveLength(1)
       expect(await loadTransactions()).toEqual([])
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -205,63 +199,59 @@ describe('sending', () => {
       expect(result).toMatchObject({ signedWith: 'agent', status: 'success' })
     } finally {
       await agentRequest({ type: 'remove-all' })
-      chain.stop()
+      await chain.stop()
     }
   })
 })
 
 describe('ethnym send, as an agent', () => {
-  async function run(argv: string[]) {
-    let stdout = ''
-    let exit = 0
-    await cli.serve([...argv, '--json'], { stdout: (s) => (stdout += s), exit: (c) => (exit = c) })
-    return { exit, data: JSON.parse(stdout) }
-  }
+  /** What ethnym transactions prints: the history. */
+  const History = z.object({ transactions: z.unknown() })
 
   test('needs --yes without a terminal, then sends', async () => {
     const { chain } = await setup()
     try {
-      expect((await run(['send', '0.1', VITALIK, '--rpc', chain.url])).data).toMatchObject({ code: 'TTY_REQUIRED' })
-      const { exit, data } = await run(['send', '0.1', VITALIK, '--rpc', chain.url, '--yes'])
+      expect((await runCli(['send', '0.1', VITALIK, '--rpc', chain.url])).data).toMatchObject({ code: 'TTY_REQUIRED' })
+      const { exit, data } = await runCli(['send', '0.1', VITALIK, '--rpc', chain.url, '--yes'])
       expect(exit).toBe(0)
       expect(data).toMatchObject({ status: 'success', amount: '0.1', symbol: 'ETH', to: VITALIK, from: ANVIL[0] })
-      const { data: history } = await run(['transactions'])
+      const { data: history } = await runCli(['transactions'], History)
       expect(history.transactions).toMatchObject([{ amount: '0.1 ETH', to: VITALIK, chain: 'Ethereum' }])
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
   test('ethnym message: 0 ETH with the text, asked for at a terminal, --yes without one', async () => {
     const { chain } = await setup()
     try {
-      expect((await run(['message', VITALIK, 'gm', '--rpc', chain.url])).data).toMatchObject({ code: 'TTY_REQUIRED' })
-      const { exit, data } = await run(['message', VITALIK, 'gm', '--rpc', chain.url, '--yes'])
+      expect((await runCli(['message', VITALIK, 'gm', '--rpc', chain.url])).data).toMatchObject({ code: 'TTY_REQUIRED' })
+      const { exit, data } = await runCli(['message', VITALIK, 'gm', '--rpc', chain.url, '--yes'])
       expect(exit).toBe(0)
       expect(data).toMatchObject({ status: 'success', amount: '0', symbol: 'ETH', to: VITALIK, message: 'gm' })
       expect(chain.sent[0]).toMatchObject({ to: VITALIK, value: 0n, data: stringToHex('gm') })
-      expect((await run(['transactions'])).data.transactions).toMatchObject([{ amount: '0 ETH', message: 'gm' }])
-      expect((await run(['message', VITALIK, ' ', '--rpc', chain.url, '--yes'])).data).toMatchObject({ code: 'INVALID_INPUT', message: 'Write a message to send' })
+      expect((await runCli(['transactions'], History)).data.transactions).toMatchObject([{ amount: '0 ETH', message: 'gm' }])
+      expect((await runCli(['message', VITALIK, ' ', '--rpc', chain.url, '--yes'])).data).toMatchObject({ code: 'INVALID_INPUT', message: 'Write a message to send' })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
   test('--message sends one, and the history shows it', async () => {
     const { chain } = await setup()
     try {
-      const { exit, data } = await run(['send', '0.1', VITALIK, '--rpc', chain.url, '-m', 'gm', '--yes'])
+      const { exit, data } = await runCli(['send', '0.1', VITALIK, '--rpc', chain.url, '-m', 'gm', '--yes'])
       expect(exit).toBe(0)
       expect(data).toMatchObject({ status: 'success', message: 'gm' })
       expect(chain.sent[0]!.data).toBe(stringToHex('gm'))
-      expect((await run(['transactions'])).data.transactions).toMatchObject([{ amount: '0.1 ETH', message: 'gm' }])
-      expect((await run(['send', '0.1', VITALIK, '--rpc', chain.url, '--yes'])).data.message).toBeNull()
-      expect((await run(['send', '0.1', VITALIK, '--rpc', chain.url, '--message', 'x'.repeat(1025), '--yes'])).data).toMatchObject({
+      expect((await runCli(['transactions'], History)).data.transactions).toMatchObject([{ amount: '0.1 ETH', message: 'gm' }])
+      expect((await runCli(['send', '0.1', VITALIK, '--rpc', chain.url, '--yes'], z.object({ message: z.unknown() }))).data.message).toBeNull()
+      expect((await runCli(['send', '0.1', VITALIK, '--rpc', chain.url, '--message', 'x'.repeat(1025), '--yes'])).data).toMatchObject({
         code: 'INVALID_INPUT',
         message: 'The message is 1025 bytes, and the most is 1024',
       })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 })
@@ -292,14 +282,14 @@ describe('messages', () => {
       const prepared = await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', message: `  ${NOTE}\n` })
       expect(prepared.message).toBe(NOTE)
       expect(prepared.transaction).toMatchObject({ data: NOTE_HEX, gas: messageSendGas(NOTE_HEX) })
-      expect(prepared.description).toEqual(expect.arrayContaining(['Send 0.1 ETH', `To: ${VITALIK}`, `Message: ${JSON.stringify(NOTE)}`]))
+      expect(prepared.description).toEqual(arrayContaining(['Send 0.1 ETH', `To: ${VITALIK}`, `Message: ${JSON.stringify(NOTE)}`]))
       const result = await executeSend(prepared)
       expect(chain.sent[0]).toMatchObject({ to: VITALIK, value: parseEther('0.1'), data: NOTE_HEX })
       expect((await loadTransactions())[0]).toMatchObject({ txHash: result.hash, type: 'native', message: NOTE })
       // A blank message is none.
       expect((await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', message: ' ' })).transaction.data).toBeUndefined()
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -310,7 +300,7 @@ describe('messages', () => {
       await expect(prepareMessage({ ...base, to: VITALIK, message: '  ' })).rejects.toMatchObject({ code: 'INVALID_INPUT', message: 'Write a message to send' })
       const prepared = await prepareMessage({ ...base, to: VITALIK, message: NOTE })
       expect(prepared.transaction).toMatchObject({ to: VITALIK, value: 0n, data: NOTE_HEX, gas: messageSendGas(NOTE_HEX) })
-      expect(prepared.description).toEqual(expect.arrayContaining(['Send 0 ETH', `To: ${VITALIK}`, `Message: ${JSON.stringify(NOTE)}`]))
+      expect(prepared.description).toEqual(arrayContaining(['Send 0 ETH', `To: ${VITALIK}`, `Message: ${JSON.stringify(NOTE)}`]))
       const result = await executeSend(prepared)
       expect(chain.balanceOf(VITALIK)).toBe(0n)
       expect((await loadTransactions())[0]).toMatchObject({ txHash: result.hash, type: 'native', nativeValue: '0', message: NOTE })
@@ -319,7 +309,7 @@ describe('messages', () => {
       chain.setCode(VITALIK, '0x6080604052')
       await expect(prepareMessage({ ...base, to: VITALIK, message: NOTE })).rejects.toMatchObject({ code: 'INVALID_INPUT' })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -336,7 +326,7 @@ describe('messages', () => {
       // A blank message is none, so it's fine.
       expect((await prepareSend({ ...base, to: VITALIK, asset: { kind: 'erc20', token }, amount: '1', message: ' ' })).transaction.data).toBe(transferData(VITALIK, 1_000_000n))
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -349,9 +339,9 @@ describe('messages', () => {
       // Without a message, a send to a contract is as before.
       expect((await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' })).transaction.data).toBeUndefined()
       chain.setCode(VITALIK, concatHex(['0xef0100', USDC]))
-      await expect(send()).rejects.toMatchObject({ message: expect.stringContaining('EIP-7702') })
+      await expect(send()).rejects.toMatchObject({ message: stringContaining('EIP-7702') })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -372,7 +362,7 @@ describe('messages', () => {
       await broadcast(signed.signedTransaction, { rpcUrl: chain.url })
       expect((await loadTransactions())[0]).toMatchObject({ txHash: signed.hash, type: 'native', message: NOTE })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 

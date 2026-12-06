@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { toHex } from 'viem'
 import { base } from 'viem/chains'
 import cli from '../src/cli'
 import { getBalance } from '../src/lib/balance'
-import { WalletError } from '../src/lib/errors'
 import {
   describeFreeAllowance,
   freeAllowanceFor,
@@ -13,12 +13,19 @@ import {
   saveRpcUsage,
 } from '../src/lib/rpc-usage'
 import { readDoc, writeDoc } from '../src/lib/store'
-import { useTempHome, VITALIK } from './helpers'
+import { parseJson, useTempHome, VITALIK, walletError } from './helpers'
 
 const home = useTempHome()
 afterEach(() => resetRpcUsageMemory())
 
 type RpcRequest = { id: number; method: string }
+
+/** The stand-in's answer to a JSON-RPC call: Base's chain id, and a balance of 7 wei. */
+function reply({ id, method }: RpcRequest) {
+  if (method === 'eth_chainId') return { jsonrpc: '2.0', id, result: toHex(base.id) }
+  if (method === 'eth_getBalance') return { jsonrpc: '2.0', id, result: toHex(7n) }
+  return { jsonrpc: '2.0', id, error: { code: -32601, message: `method ${method} not mocked` } }
+}
 
 /**
  * A stand-in for zxstim-rpc's keyless route: counts each JSON-RPC call against
@@ -28,11 +35,6 @@ type RpcRequest = { id: number; method: string }
 function freeTierRpc({ limit = 10_000, used = 0, refuse }: { limit?: number; used?: number; refuse?: 'day' | 'minute' } = {}) {
   let spent = used
   let requests = 0
-  const reply = ({ id, method }: RpcRequest) => {
-    if (method === 'eth_chainId') return { jsonrpc: '2.0', id, result: toHex(base.id) }
-    if (method === 'eth_getBalance') return { jsonrpc: '2.0', id, result: toHex(7n) }
-    return { jsonrpc: '2.0', id, error: { code: -32601, message: `method ${method} not mocked` } }
-  }
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -68,7 +70,7 @@ describe('the free allowance', () => {
       expect(allowance!.remaining).toBeLessThan(9_000)
       expect(rpc.requests()).toBe(requests)
     } finally {
-      rpc.stop()
+      await rpc.stop()
     }
   })
 
@@ -125,15 +127,14 @@ describe('when the RPC refuses', () => {
     const rpc = freeTierRpc({ used: 10_000, refuse: 'day' })
     try {
       const started = Date.now()
-      const error = await getBalance({ target: VITALIK, chain: 'base', rpcUrl: rpc.url }).catch((e) => e)
+      const error = await walletError(getBalance({ target: VITALIK, chain: 'base', rpcUrl: rpc.url }))
       expect(Date.now() - started).toBeLessThan(5_000)
-      expect(error).toBeInstanceOf(WalletError)
       expect(error.code).toBe('RPC_ERROR')
       expect(error.hint).toContain('daily free allowance used up')
       expect(error.hint).toContain('ethnym rpc usage')
       expect(freeAllowanceFor(rpc.url)).toMatchObject({ remaining: 0, refused: 'daily free allowance used up; use an API key for more' })
     } finally {
-      rpc.stop()
+      await rpc.stop()
     }
   })
 
@@ -158,11 +159,11 @@ describe('ethnym rpc usage', () => {
       await getBalance({ target: VITALIK, chain: 'base', rpcUrl: rpc.url })
       let stdout = ''
       await cli.serve(['rpc', 'usage', '--json'], { stdout: (s) => (stdout += s), exit: () => {} })
-      const { allowances } = JSON.parse(stdout)
+      const { allowances } = parseJson(stdout, z.object({ allowances: z.array(z.unknown()) }))
       expect(allowances).toHaveLength(1)
       expect(allowances[0]).toMatchObject({ host: new URL(rpc.url).host, remaining: 10_000 - rpc.spent(), limit: 10_000, refused: null })
     } finally {
-      rpc.stop()
+      await rpc.stop()
     }
   })
 })

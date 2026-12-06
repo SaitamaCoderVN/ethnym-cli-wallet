@@ -1,4 +1,60 @@
+import { expect } from 'bun:test'
+import { z } from 'incur'
 import { toHex } from 'viem'
+import { WalletError } from '../src/lib/errors'
+
+/**
+ * Parses JSON text, checked against a zod schema, so the result is typed
+ * (JSON.parse gives `any`). Without a schema, the result is `unknown`.
+ * Schemas made with z.looseObject keep the keys they don't name, for
+ * toEqual and toMatchObject on the whole value. A key named in a schema must
+ * be there, even as z.unknown(): add .optional() when it may not be.
+ */
+export function parseJson(text: string): unknown
+export function parseJson<T>(text: string, schema: z.ZodType<T>): T
+export function parseJson(text: string, schema: z.ZodType = z.unknown()): unknown {
+  return schema.parse(JSON.parse(text))
+}
+
+/**
+ * Runs ethnym's CLI in-process with --json, as an agent would, and parses
+ * what it prints with parseJson: typed with a schema, `unknown` without.
+ */
+export async function runCli(argv: string[]): Promise<{ exit: number; data: unknown }>
+export async function runCli<T>(argv: string[], schema: z.ZodType<T>): Promise<{ exit: number; data: T }>
+export async function runCli(argv: string[], schema: z.ZodType = z.unknown()): Promise<{ exit: number; data: unknown }> {
+  const { default: cli } = await import('../src/cli')
+  let stdout = ''
+  let exit = 0
+  await cli.serve([...argv, '--json'], { stdout: (s) => (stdout += s), exit: (c) => (exit = c) })
+  return { exit, data: parseJson(stdout, schema) }
+}
+
+/**
+ * The code a promise rejects with, to compare: the error's `code` when it has
+ * one (a WalletError's, say), the error as text when it doesn't, and
+ * 'no error' when the promise resolves.
+ */
+export async function errorCode(promise: Promise<unknown>): Promise<string> {
+  try {
+    await promise
+  } catch (error) {
+    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined
+    return typeof code === 'string' ? code : String(error)
+  }
+  return 'no error'
+}
+
+/** The WalletError a promise rejects with. Throws when it resolves, or rejects with anything else. */
+export async function walletError(promise: Promise<unknown>): Promise<WalletError> {
+  try {
+    await promise
+  } catch (error) {
+    if (error instanceof WalletError) return error
+    throw error
+  }
+  throw new Error('expected a WalletError, but the promise resolved')
+}
 
 type RpcRequest = { id: number; method: string }
 
@@ -63,3 +119,10 @@ export function useTempHome() {
   })
   return { path: () => process.env.ETHNYM_HOME as string }
 }
+
+/**
+ * expect() for a value bun:test would type too narrowly to compare, such as an
+ * address typed `0x${string}` against a plain string: the same as
+ * expect<unknown>(value), which oxlint takes for a needless type argument.
+ */
+export const expectValue = (value: unknown) => expect(value)

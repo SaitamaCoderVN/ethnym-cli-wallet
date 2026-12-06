@@ -28,7 +28,7 @@ async function code(promise: Promise<unknown>) {
   try {
     await promise
   } catch (error) {
-    return error instanceof WalletError ? error.code : `not a WalletError: ${error}`
+    return error instanceof WalletError ? error.code : `not a WalletError: ${String(error)}`
   }
   return 'no error'
 }
@@ -165,7 +165,7 @@ test('migrates legacy records without a password', async () => {
     ...encryptSecretPhrase(ANVIL_PHRASE, PASSWORD, 'Old'),
     meta: { type: 'password-keystore-seedphrase', umVersion: '0.0.1', note: 'old' },
   }
-  insertWallets([legacy as never])
+  insertWallets([legacy])
   expect((await listWallets())[0]?.status).toBe('outdated')
   expect(await migrateWallets()).toEqual({ upgraded: 1, newer: 0 })
   const [upgraded] = await loadWallets()

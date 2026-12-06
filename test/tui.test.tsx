@@ -71,9 +71,9 @@ async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] =
     press,
     waitFor,
     resize,
-    done: () => {
+    done: async () => {
       instance.unmount()
-      chain.stop()
+      await chain.stop()
     },
   }
 }
@@ -89,7 +89,7 @@ describe('the interactive UI', () => {
     try {
       expect(app.frame().split('\n')[0]).toStartWith(' ≡  ETHnym')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -110,7 +110,7 @@ describe('the interactive UI', () => {
       await app.press(SHIFT_TAB)
       await app.waitFor('Select a wallet, or press l')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -127,7 +127,7 @@ describe('the interactive UI', () => {
       await app.waitFor('1 ETH')
       await app.waitFor('2.5 USDC')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -148,7 +148,7 @@ describe('the interactive UI', () => {
       await app.waitFor('Confirmed')
       expect(app.chain.sent).toHaveLength(1)
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -175,7 +175,7 @@ describe('the interactive UI', () => {
       app.chain.mine()
       await app.waitFor(`Confirmed: ${faster}`)
     } finally {
-      app.done()
+      await app.done()
       setPollingInterval(undefined)
     }
   })
@@ -197,7 +197,7 @@ describe('the interactive UI', () => {
       await app.waitFor('sent 2 times')
       expect(app.chain.sent[1]).toMatchObject({ to: ANVIL[0], value: 0n, nonce: 0 })
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -217,7 +217,7 @@ describe('the interactive UI', () => {
       await app.waitFor('Confirmed')
       expect(app.chain.sent[0]).toMatchObject({ to: VITALIK, value: 0n })
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -258,7 +258,7 @@ describe('the interactive UI', () => {
       await app.waitFor('Removed the delegation')
       expect(app.chain.codeOf(ANVIL[0])).toBe('0x')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -304,7 +304,7 @@ describe('the interactive UI', () => {
       expect(app.chain.balanceOf(ANVIL[0])).toBe(parseEther('0.4'))
       expect(app.chain.sent[1]).toMatchObject({ from: ANVIL[1], to: ANVIL[0] })
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -339,7 +339,7 @@ describe('the interactive UI', () => {
       expect(app.chain.safe(safe)?.nonce).toBe(1n)
       expect(app.chain.balanceOf(VITALIK)).toBe(parseEther('0.1'))
     } finally {
-      app.done()
+      await app.done()
     }
   }, 30_000)
 
@@ -371,7 +371,7 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain(`[x] Anvil  ${ANVIL[0]}`)
       expect(app.frame()).toContain(`[ ] ${ANVIL[1]}`)
     } finally {
-      app.done()
+      await app.done()
     }
   }, 30_000)
 
@@ -386,7 +386,7 @@ describe('the interactive UI', () => {
       await app.waitFor('Wrong password', 15_000)
       expect(app.chain.sent).toHaveLength(0)
     } finally {
-      app.done()
+      await app.done()
     }
   }, 30_000)
 
@@ -416,7 +416,7 @@ describe('the interactive UI', () => {
       await app.press(ESC)
       await app.waitFor('Anvil · Ledger Live 7 ✓')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -436,7 +436,7 @@ describe('the interactive UI', () => {
       await app.press('c')
       await app.waitFor('Its secrets are forgotten')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -453,7 +453,7 @@ describe('the interactive UI', () => {
       await app.press('x')
       await app.waitFor('Deleted Vitalik')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -478,7 +478,7 @@ describe('the interactive UI', () => {
       await app.press('t')
       await app.waitFor('Logs are off: nothing new is logged')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -495,7 +495,7 @@ describe('the interactive UI', () => {
       await app.waitFor('Offline mode: on')
       expect(app.frame().split('\n')[0]).toContain('offline')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -506,7 +506,7 @@ describe('the interactive UI', () => {
       await app.press('5', TAB)
       await app.waitFor('8,766 of 10,000 free calls left today')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -529,7 +529,7 @@ describe('the interactive UI', () => {
       await app.waitFor('l signs in with the selected wallet')
       expect(app.frame()).not.toContain(apiKey)
     } finally {
-      app.done()
+      await app.done()
     }
   }, 20_000)
 
@@ -542,7 +542,7 @@ describe('the interactive UI', () => {
       await app.waitFor('no wallet selected')
       expect(await loadWallets()).toHaveLength(1)
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -555,7 +555,7 @@ describe('the interactive UI', () => {
       await app.waitFor('Select a wallet in Wallets to send')
       expect(app.frame()).toContain('No wallets yet')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -568,7 +568,7 @@ describe('the interactive UI', () => {
       await app.waitFor('No wallets yet')
       expect(app.frame()).not.toContain('switch page')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -584,13 +584,13 @@ describe('the interactive UI', () => {
       await app.waitFor('Added Mine (MINE)')
       await app.waitFor('0 MINE')
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
   test('offers to upgrade wallets saved by an older app', async () => {
     const legacy = { ...encryptSecretPhrase(ANVIL_PHRASE, 'pw', 'Old'), meta: { type: 'password-keystore-seedphrase', umVersion: '0.0.1', note: '' } }
-    insertWallets([legacy as never])
+    insertWallets([legacy])
     const app = await renderApp()
     try {
       await app.waitFor('saved by an older app')
@@ -598,7 +598,7 @@ describe('the interactive UI', () => {
       await app.waitFor('Upgraded 1 wallets')
       expect((await loadWallets())[0]?.meta).toMatchObject({ walletVersion: 1, type: 'secret-phrase' })
     } finally {
-      app.done()
+      await app.done()
     }
   })
 
@@ -624,7 +624,7 @@ describe('the interactive UI', () => {
       await app.waitFor(second)
       expect(await loadWallets()).toEqual([])
     } finally {
-      app.done()
+      await app.done()
     }
   }, 30_000)
 })

@@ -11,6 +11,7 @@ import { importSecretWallet, listWallets, loadState, loadWallets, resolveWallet,
 import { getAddress } from 'viem'
 import { encryptSecretPhrase } from '../src/lib/ethnym-wallet'
 import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { stringContaining } from './matchers'
 
 const home = useTempHome()
 
@@ -31,6 +32,17 @@ function writeJson(file: string, value: unknown) {
   writeFileSync(join(home.path(), file), typeof value === 'string' ? value : JSON.stringify(value))
 }
 
+/** A line of the logs from before the database (activity.jsonl). */
+const logLine = (time: string, text: string, action = 'contact.add') => JSON.stringify({ time, action, text, via: 'cli' })
+
+/** How SQLite would run a query, to see which index it uses. */
+const plan = (sql: string) => JSON.stringify(database().query(`EXPLAIN QUERY PLAN ${sql}`).all('x'))
+
+/** The copies saved before upgrading the database. */
+const snapshots = () => readdirSync(join(home.path(), 'pre-migration'))
+/** The schema version a database says it has. */
+const stored = (db: Database) => (db.query("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string }).value
+
 test('the first run imports the JSON files from before the database, and keeps them in pre-sqlite/', async () => {
   const wallet = encryptSecretPhrase(ANVIL_PHRASE, 'pw', 'Anvil')
   writeJson('wallets.json', [wallet])
@@ -40,8 +52,7 @@ test('the first run imports the JSON files from before the database, and keeps t
   writeJson('activity.json', [tx(1), tx(2)])
   writeJson('transactions-history.json', [tx(2), tx(3)])
   // The logs from before the database, with a line a crash cut short.
-  const entry = (time: string, text: string, action = 'contact.add') => JSON.stringify({ time, action, text, via: 'cli' })
-  writeJson('activity.jsonl', `${entry('2026-12-01T00:00:00.000Z', 'first', 'log.on')}\n${entry('2026-12-02T00:00:00.000Z', 'second')}\n{"time":"2026-12-0`)
+  writeJson('activity.jsonl', `${logLine('2026-12-01T00:00:00.000Z', 'first', 'log.on')}\n${logLine('2026-12-02T00:00:00.000Z', 'second')}\n{"time":"2026-12-0`)
   writeJson('settings.json', { rpcList: [], activeRpc: null, offlineMode: false, activityLog: true })
 
   expect((await listWallets()).map((w) => w.address)).toEqual([ANVIL[0]])
@@ -69,13 +80,13 @@ test('the first run imports the JSON files from before the database, and keeps t
 test("a JSON file that can't be read stops the import, changing nothing", async () => {
   writeJson('address-book.json', [{ id: 'c1', name: 'Vitalik', address: VITALIK }])
   writeJson('wallets.json', '[{"id": "cut short')
-  await expect(listWallets()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: expect.stringContaining('wallets.json') })
+  await expect(listWallets()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: stringContaining('wallets.json') })
   expect(readFileSync(join(home.path(), 'wallets.json'), 'utf8')).toBe('[{"id": "cut short')
   expect(existsSync(join(home.path(), 'address-book.json'))).toBe(true)
 
   // A wallet without an address is never dropped quietly: the import stops.
   writeJson('wallets.json', [{ id: 'no-address' }])
-  await expect(listWallets()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: expect.stringContaining('no address') })
+  await expect(listWallets()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: stringContaining('no address') })
   expect(existsSync(join(home.path(), 'wallets.json'))).toBe(true)
 
   // Fixed, it imports on the next run.
@@ -130,7 +141,6 @@ test('thousands of wallets: one row each, found by address or id without reading
   expect((await resolveWallet()).wallet.name).toBe('W99')
   expect((await listWallets()).length).toBe(5001)
   await expect(importSecretWallet({ secret: ANVIL_PHRASE, name: 'Again', password: 'pw' })).rejects.toMatchObject({ code: 'DUPLICATE' })
-  const plan = (sql: string) => JSON.stringify(database().query(`EXPLAIN QUERY PLAN ${sql}`).all('x'))
   expect(plan('SELECT record FROM wallets WHERE address = ?')).toContain('wallets_by_address')
   expect(plan('SELECT record FROM wallets WHERE id = ?')).toContain('wallets_by_id')
 })
@@ -144,8 +154,6 @@ describe('upgrading the database', () => {
     about: 'A table',
     up: (db) => db.exec("CREATE TABLE extra (x TEXT); INSERT INTO extra VALUES ('ran')"),
   }
-  const snapshots = () => readdirSync(join(home.path(), 'pre-migration'))
-  const stored = (db: Database) => (db.query("SELECT value FROM meta WHERE key = 'schema'").get() as { value: string }).value
   afterEach(() => setMigrations(null))
 
   test('a newer ethnym upgrades it once, after saving a copy', async () => {
@@ -174,7 +182,7 @@ describe('upgrading the database', () => {
     setMigrations([...MIGRATIONS, v2])
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
     setMigrations(null)
-    await expect(listWallets()).rejects.toMatchObject({ code: 'DATABASE_TOO_NEW', hint: expect.stringContaining('ethnym update') })
+    await expect(listWallets()).rejects.toMatchObject({ code: 'DATABASE_TOO_NEW', hint: stringContaining('ethnym update') })
     setMigrations([...MIGRATIONS, v2])
     expect(walletCount()).toBe(1)
     expect(stored(database())).toBe(String(next))
@@ -193,7 +201,7 @@ describe('upgrading the database', () => {
         },
       },
     ])
-    await expect(listWallets()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: expect.stringContaining('boom'), hint: expect.stringContaining('pre-migration') })
+    await expect(listWallets()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: stringContaining('boom'), hint: stringContaining('pre-migration') })
     setMigrations(null)
     expect(walletCount()).toBe(1)
     expect(stored(database())).toBe(String(now))
@@ -208,6 +216,6 @@ describe('upgrading the database', () => {
       setMigrations([...steps])
       expect(walletCount()).toBe(1)
     }
-    expect(snapshots().map((f) => f.split('-')[1]).sort()).toEqual([now + 2, now + 3, now + 4].map((v) => `v${v}`).sort())
+    expect(snapshots().map((f) => f.split('-')[1] ?? '').toSorted()).toEqual([now + 2, now + 3, now + 4].map((v) => `v${v}`).toSorted())
   })
 })

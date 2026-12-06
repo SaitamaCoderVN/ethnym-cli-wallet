@@ -11,6 +11,7 @@ import { setTouchIdBackend, TOUCHID_RESULT as R, type TouchIdBackend, touchIdAgr
 import { hasTouchIdLink, linkTouchId, listTouchIdLinks, passwordFromTouchId, unlinkTouchId } from '../src/lib/touchid-link'
 import { addAccount, importSecretWallet, resolveWallet } from '../src/lib/wallets'
 import { ANVIL_PHRASE, useTempHome } from './helpers'
+import { anyString, stringContaining } from './matchers'
 
 useTempHome()
 
@@ -33,7 +34,7 @@ class FakeEnclave implements TouchIdBackend {
     return this.bits
   }
   async createKey() {
-    const pair = (await crypto.subtle.generateKey(P256, false, ['deriveBits'])) as CryptoKeyPair
+    const pair = await crypto.subtle.generateKey(P256, false, ['deriveBits'])
     const handle = crypto.getRandomValues(new Uint8Array(48))
     this.keys.set(hex(handle), pair.privateKey)
     return { code: R.OK, handle, publicKey: new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)) }
@@ -81,11 +82,11 @@ describe('Touch ID status', () => {
   test('reads what the Mac can do', async () => {
     expect(await touchIdStatus()).toEqual({ available: true, secureEnclave: true, touchId: 'ready', deviceOwner: true })
     enclave.bits = 1 | 4 | 32 | 8
-    expect(await touchIdStatus()).toMatchObject({ available: false, touchId: 'not-enrolled', reason: expect.stringContaining('No fingerprints') })
+    expect(await touchIdStatus()).toMatchObject({ available: false, touchId: 'not-enrolled', reason: stringContaining('No fingerprints') })
     enclave.bits = 1 | 4 | 16
     expect(await touchIdStatus()).toMatchObject({ available: false, touchId: 'locked' })
     enclave.bits = 1 | 4 | 8
-    expect(await touchIdStatus()).toMatchObject({ available: false, touchId: 'unavailable', reason: expect.stringContaining('lid') })
+    expect(await touchIdStatus()).toMatchObject({ available: false, touchId: 'unavailable', reason: stringContaining('lid') })
     enclave.bits = 2 | 4
     expect(await touchIdStatus()).toMatchObject({ available: false, secureEnclave: false, reason: 'This Mac has no Secure Enclave' })
   })
@@ -122,7 +123,7 @@ describe('Touch ID links', () => {
     await linkTouchId(wallet, 'correct horse battery staple')
     const raw = ['ethnym.db', 'ethnym.db-wal'].map((f) => readFileSync(join(process.env.ETHNYM_HOME!, f), 'latin1')).join('')
     expect(raw).not.toContain('correct horse')
-    expect((await readStore<unknown[]>('touchid-links', []))[0]).toMatchObject({ keystore: expect.any(String), key: expect.any(String), peer: expect.any(String), allowMacPassword: false })
+    expect((await readStore<unknown[]>('touchid-links', []))[0]).toMatchObject({ keystore: anyString(), key: anyString(), peer: anyString(), allowMacPassword: false })
   })
 
   test('cancelling Touch ID: agents get a coded error, never a hang', async () => {
@@ -132,9 +133,9 @@ describe('Touch ID links', () => {
     await expect(passwordFromTouchId(wallet)).rejects.toMatchObject({ code: 'TOUCHID_CANCELLED' })
     await expect(readPassword({}, 'Anvil', wallet)).rejects.toMatchObject({ code: 'TOUCHID_CANCELLED' })
     enclave.answer = R.FAILED
-    await expect(readPassword({}, 'Anvil', wallet)).rejects.toMatchObject({ code: 'TOUCHID_CANCELLED', message: expect.stringContaining('recognize') })
+    await expect(readPassword({}, 'Anvil', wallet)).rejects.toMatchObject({ code: 'TOUCHID_CANCELLED', message: stringContaining('recognize') })
     enclave.answer = R.NOT_INTERACTIVE
-    await expect(readPassword({}, 'Anvil', wallet)).rejects.toMatchObject({ code: 'TOUCHID_UNAVAILABLE', hint: expect.stringContaining('SSH') })
+    await expect(readPassword({}, 'Anvil', wallet)).rejects.toMatchObject({ code: 'TOUCHID_UNAVAILABLE', hint: stringContaining('SSH') })
     expect(enclave.reasons).toHaveLength(5)
     // A password file still comes first: no prompt.
     const file = join(process.env.ETHNYM_HOME!, '..', 'password.txt')
@@ -160,7 +161,7 @@ describe('Touch ID links', () => {
     const wallet = await anvil()
     await linkTouchId(wallet, 'pw')
     enclave.forgetKeys()
-    await expect(passwordFromTouchId(wallet)).rejects.toMatchObject({ code: 'TOUCHID_LINK_BROKEN', hint: expect.stringContaining('ethnym touchid link') })
+    await expect(passwordFromTouchId(wallet)).rejects.toMatchObject({ code: 'TOUCHID_LINK_BROKEN', hint: stringContaining('ethnym touchid link') })
   })
 
   test('`ethnym touchid link` says what happened in a sentence to people, and gives agents the fields alone', async () => {

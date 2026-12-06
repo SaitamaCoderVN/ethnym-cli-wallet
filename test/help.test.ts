@@ -1,14 +1,21 @@
 import { describe, expect, test } from 'bun:test'
-import { Cli } from 'incur'
+import { Cli, type z } from 'incur'
 import cli from '../src/cli'
 import { helpRequest, renderHelp, SECTIONS, USAGE_COMMANDS } from '../src/help'
+import { stringContaining } from './matchers'
 
-type Entry = { _group?: true; _alias?: true; description?: string; commands?: Map<string, Entry>; args?: any; options?: any }
-const root = Cli.toCommands.get(cli as never) as unknown as Map<string, Entry>
+// incur's command tree, as src/help.ts reads it.
+type Schema = z.ZodObject<Record<string, z.ZodType>>
+type Leaf = { description?: string; args?: Schema; options?: Schema }
+type Group = { _group: true; description?: string; commands: Commands }
+type Alias = { _alias: true; target: string }
+type Entry = Leaf | Group | Alias
+type Commands = Map<string, Entry>
+const root = Cli.toCommands.get(cli) as unknown as Commands
 
 /** Every command path, groups included. */
 function paths(map = root, prefix: string[] = []): string[][] {
-  return [...map].flatMap(([name, e]) => (e._alias ? [] : [[...prefix, name], ...(e._group ? paths(e.commands, [...prefix, name]) : [])]))
+  return [...map].flatMap(([name, e]) => ('_alias' in e ? [] : [[...prefix, name], ...('_group' in e ? paths(e.commands, [...prefix, name]) : [])]))
 }
 
 const help = (path: string[], width = 100) => renderHelp(cli, path, { width, color: false })
@@ -17,8 +24,8 @@ describe('the overview', () => {
   test('lists every top-level command once, and only real ones', () => {
     const listed = [...USAGE_COMMANDS, ...SECTIONS.flatMap((s) => s.commands.map(([name]) => name))]
     const builtins = ['mcp add', 'skills add', 'completions']
-    const commands = [...root].filter(([, e]) => !e._alias).map(([name]) => name)
-    expect(listed.filter((n) => !builtins.includes(n)).sort()).toEqual(commands.sort())
+    const commands = [...root].filter(([, e]) => !('_alias' in e)).map(([name]) => name)
+    expect(listed.filter((n) => !builtins.includes(n)).toSorted()).toEqual(commands.toSorted())
     expect(new Set(listed).size).toBe(listed.length)
   })
 
@@ -36,11 +43,11 @@ describe('the overview', () => {
 test('every argument and option says what it is for', () => {
   const missing: string[] = []
   for (const path of paths()) {
-    let entry: Entry | undefined = { commands: root }
-    for (const name of path) entry = entry?.commands?.get(name)
-    if (!entry || entry._group) continue
-    for (const [key, schema] of Object.entries<any>(entry.args?.shape ?? {})) if (!schema.description) missing.push(`${path.join(' ')} <${key}>`)
-    for (const [key, schema] of Object.entries<any>(entry.options?.shape ?? {})) if (!schema.description) missing.push(`${path.join(' ')} --${key}`)
+    let entry: Entry | undefined = { _group: true, commands: root }
+    for (const name of path) entry = entry && '_group' in entry ? entry.commands.get(name) : undefined
+    if (!entry || '_group' in entry || '_alias' in entry) continue
+    for (const [key, schema] of Object.entries(entry.args?.shape ?? {})) if (!schema.description) missing.push(`${path.join(' ')} <${key}>`)
+    for (const [key, schema] of Object.entries(entry.options?.shape ?? {})) if (!schema.description) missing.push(`${path.join(' ')} --${key}`)
   }
   expect(missing).toEqual([])
 })
@@ -86,7 +93,7 @@ test('lines fit the width, apart from commands and words that can’t break', ()
 })
 
 test('an unknown command suggests the nearest one', () => {
-  expect(help(['wallet', 'creat'])).toEqual({ ok: false, text: expect.stringContaining('Did you mean `ethnym help wallet create`?') })
+  expect(help(['wallet', 'creat'])).toEqual({ ok: false, text: stringContaining('Did you mean `ethnym help wallet create`?') })
   expect(help(['nope']).ok).toBe(false)
 })
 
@@ -104,12 +111,13 @@ test('which help argv asks for', () => {
   expect(helpRequest(['balance', 'vitalik.eth'])).toBeNull()
 })
 
-describe('from the command line', () => {
-  const run = (...args: string[]) => {
-    const out = Bun.spawnSync(['bun', 'src/index.ts', ...args], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ETHNYM_NO_UPDATE_CHECK: '1' } })
-    return { stdout: out.stdout.toString(), stderr: out.stderr.toString(), code: out.exitCode }
-  }
+/** Runs ethnym from source, as a separate process. */
+function run(...args: string[]) {
+  const out = Bun.spawnSync(['bun', 'src/index.ts', ...args], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ETHNYM_NO_UPDATE_CHECK: '1' } })
+  return { stdout: out.stdout.toString(), stderr: out.stderr.toString(), code: out.exitCode }
+}
 
+describe('from the command line', () => {
   test('ethnym help, --help after a command, and a bare ethnym without a terminal', () => {
     const page = run('help', 'send')
     expect(page.code).toBe(0)

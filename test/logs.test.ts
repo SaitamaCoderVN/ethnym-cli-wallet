@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEther, parseGwei } from 'viem'
-import cli from '../src/cli'
 import { logsOn, clearLogs, loadLogs, addLog, setLogSource } from '../src/lib/logs'
 import { agentRequest, unwrap } from '../src/lib/agent/client'
 import { serveAgent } from '../src/lib/agent/server'
@@ -12,19 +12,12 @@ import { addRpc, setLogs, setOfflineMode } from '../src/lib/settings-store'
 import { database } from '../src/lib/store'
 import { deleteWallet, importSecretWallet, resolveWallet, revealSecret } from '../src/lib/wallets'
 import type { Wallet } from '../src/types/wallet'
-import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, runCli, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
 
-const home = useTempHome()
+useTempHome()
 /** The log table's rows as stored. */
 const logRows = () => (database().query('SELECT entry FROM logs ORDER BY id').all() as { entry: string }[]).map((r) => r.entry)
-
-async function run(argv: string[]) {
-  let stdout = ''
-  let exit = 0
-  await cli.serve([...argv, '--json'], { stdout: (s) => (stdout += s), exit: (c) => (exit = c) })
-  return { exit, data: JSON.parse(stdout) }
-}
 
 describe('logs', () => {
   test('is off by default: nothing is written', async () => {
@@ -88,7 +81,7 @@ describe('logs', () => {
       expect(broadcasted).toMatchObject({ action: 'broadcast', txHash: offline.hash, text: `Broadcast a transaction signed elsewhere, from ${ANVIL[0]} to ${VITALIK}` })
       expect(signed).toMatchObject({ action: 'sign', txHash: offline.hash, text: `Signed, offline and not sent: 0.2 ETH from Anvil to ${VITALIK}` })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -167,17 +160,18 @@ describe('logs', () => {
 })
 
 describe('ethnym logs and ethnym settings logs', () => {
+  /** What settings show and settings logs say of the setting. */
+  const Logs = z.object({ logs: z.unknown() })
+
   test('turns it on, lists it, and clears it', async () => {
-    expect((await run(['logs'])).data).toEqual({ on: false, entries: [] })
-    expect((await run(['settings', 'logs', 'on'])).data).toMatchObject({ logs: true, cleared: null })
+    expect((await runCli(['logs'])).data).toEqual({ on: false, entries: [] })
+    expect((await runCli(['settings', 'logs', 'on'])).data).toMatchObject({ logs: true, cleared: null })
     await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
-    const { data } = await run(['logs', '--wallet', 'Anvil'])
+    const { data } = await runCli(['logs', '--wallet', 'Anvil'])
     expect(data).toMatchObject({ on: true, entries: [{ action: 'wallet.import', wallets: [ANVIL[0]], chain: null, txHash: null, explorerUrl: null, via: 'cli' }] })
-    expect((await run(['settings', 'show'])).data.logs).toBe(true)
-    expect((await run(['settings', 'logs', 'clear'])).data).toMatchObject({ cleared: 2 })
-    expect((await run(['logs'])).data.entries).toMatchObject([{ action: 'logs.clear' }])
-    expect((await run(['settings', 'logs', 'off'])).data.logs).toBe(false)
+    expect((await runCli(['settings', 'show'], Logs)).data.logs).toBe(true)
+    expect((await runCli(['settings', 'logs', 'clear'])).data).toMatchObject({ cleared: 2 })
+    expect((await runCli(['logs'], z.object({ entries: z.unknown() }))).data.entries).toMatchObject([{ action: 'logs.clear' }])
+    expect((await runCli(['settings', 'logs', 'off'], Logs)).data.logs).toBe(false)
   })
 })
-
-void home

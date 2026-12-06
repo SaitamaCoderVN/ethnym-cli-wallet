@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { parseEther } from 'viem'
 import { mnemonicToAccount } from 'viem/accounts'
-import cli from '../src/cli'
 import { accountActivity, openAccounts, parseTemplate, templateName, templatePaths } from '../src/lib/accounts'
 import { importSecretWallet, loadWallets, resolveWallet, walletAccounts } from '../src/lib/wallets'
-import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome } from './helpers'
+import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, runCli, useTempHome } from './helpers'
 import { mockChain } from './mock-chain'
+import { objectContaining } from './matchers'
 
 useTempHome()
 
@@ -16,24 +17,28 @@ async function anvil() {
   return (await resolveWallet()).wallet
 }
 
-async function run(argv: string[]) {
-  let stdout = ''
-  let code = 0
+/** runCli, with the wallet's password in ETHNYM_PASSWORD. */
+async function run(argv: string[]): Promise<{ code: number; out: unknown }>
+async function run<T>(argv: string[], schema: z.ZodType<T>): Promise<{ code: number; out: T }>
+async function run(argv: string[], schema: z.ZodType = z.unknown()): Promise<{ code: number; out: unknown }> {
   process.env.ETHNYM_PASSWORD = 'pw'
   try {
-    await cli.serve([...argv, '--json'], { stdout: (s) => void (stdout += s), exit: (c) => void (code = c) })
+    const { exit, data } = await runCli(argv, schema)
+    return { code: exit, out: data }
   } finally {
     delete process.env.ETHNYM_PASSWORD
   }
-  return { code, out: JSON.parse(stdout) }
 }
+
+/** What add-account prints: the accounts it added. */
+const Added = z.looseObject({ added: z.array(z.looseObject({ label: z.string() })) })
 
 describe('derivation paths', () => {
   test('--path takes a scheme, a template with {n}, or one full path', () => {
     expect(parseTemplate()).toBe("m/44'/60'/0'/0/{n}")
     expect(parseTemplate('ledger-live')).toBe("m/44'/60'/{n}'/0/0")
     expect(parseTemplate("m/44'/60'/1'/0/{n}")).toBe("m/44'/60'/1'/0/{n}")
-    expect(() => parseTemplate('m/44/x')).toThrow(expect.objectContaining({ code: 'INVALID_INPUT' }))
+    expect(() => parseTemplate('m/44/x')).toThrow(objectContaining({ code: 'INVALID_INPUT' }))
     expect(templateName("m/44'/60'/0'/{n}")).toBe('Ledger legacy')
     expect(templateName("m/44'/60'/1'/0/{n}")).toBe('Custom')
     expect(templatePaths("m/44'/60'/{n}'/0/0", 2, 2)).toEqual(["m/44'/60'/2'/0/0", "m/44'/60'/3'/0/0"])
@@ -95,7 +100,7 @@ describe('the account browser', () => {
         ['0', 'ETH', 0],
       ])
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 })
@@ -103,7 +108,7 @@ describe('the account browser', () => {
 describe('ethnym wallet derive and add-account', () => {
   test('derive lists accounts without touching the network', async () => {
     await anvil()
-    const { code, out } = await run(['wallet', 'derive', '--path', 'ledger-legacy', '--from', '2', '--count', '2', '--no-balances'])
+    const { code, out } = await run(['wallet', 'derive', '--path', 'ledger-legacy', '--from', '2', '--count', '2', '--no-balances'], z.looseObject({ accounts: z.array(z.unknown()) }))
     expect(code).toBe(0)
     expect(out).toMatchObject({ path: "m/44'/60'/0'/{n}", scheme: 'Ledger legacy', chain: null })
     expect(out.accounts).toEqual([
@@ -114,13 +119,13 @@ describe('ethnym wallet derive and add-account', () => {
 
   test('add-account: the next one, several, by number, on any path', async () => {
     await anvil()
-    const next = await run(['wallet', 'add-account'])
+    const next = await run(['wallet', 'add-account'], Added)
     expect(next.out).toMatchObject({ label: 'Anvil · Account 2', address: ANVIL[1], selected: true })
     expect(next.out.added).toHaveLength(1)
 
-    const three = await run(['wallet', 'add-account', 'Anvil', '--path', 'ledger-live', '--count', '3'])
+    const three = await run(['wallet', 'add-account', 'Anvil', '--path', 'ledger-live', '--count', '3'], Added)
     // Ledger Live's first account is the standard first account, already saved.
-    expect(three.out.added.map((a: { label: string }) => a.label)).toEqual(['Anvil · Ledger Live 2', 'Anvil · Ledger Live 3', 'Anvil · Ledger Live 4'])
+    expect(three.out.added.map((a) => a.label)).toEqual(['Anvil · Ledger Live 2', 'Anvil · Ledger Live 3', 'Anvil · Ledger Live 4'])
 
     const picked = await run(['wallet', 'add-account', 'Anvil', '--path', "m/44'/60'/1'/0/{n}", '--index', '7'])
     expect(picked.out).toMatchObject({ label: "Anvil · m/44'/60'/1'/0/7", path: "m/44'/60'/1'/0/7", address: at("m/44'/60'/1'/0/7") })

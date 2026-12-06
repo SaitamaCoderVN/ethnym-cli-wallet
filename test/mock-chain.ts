@@ -1,3 +1,4 @@
+import { z } from 'incur'
 import { Secp256k1, Signature } from 'ox'
 import {
   type Address,
@@ -95,6 +96,24 @@ const SAFE_TX_TYPES = {
   ],
 } as const
 
+const lower = (a: string) => a.toLowerCase()
+/** An address as a storage word. */
+const word = (address: string | undefined) => pad((address ?? zeroAddress) as Hex)
+/** Whether a replacement's fee is enough to replace a pending transaction's: 10% more, as geth wants. */
+const outbids = (fee: bigint, old: bigint) => fee > old && fee >= (old * 110n) / 100n
+
+// What JSON-RPC requests carry, checked as they come in.
+const hex = z.templateLiteral(['0x', z.string()])
+const RpcRequest = z.object({ id: z.number(), method: z.string(), params: z.array(z.unknown()).optional() })
+/** eth_call's and eth_estimateGas's transaction. */
+const CallRequest = z.object({
+  to: z.string().nullish(),
+  from: z.string().nullish(),
+  data: hex.nullish(),
+  value: hex.nullish(),
+  authorizationList: z.array(z.unknown()).nullish(),
+})
+
 export type MockToken = { name: string; symbol: string; decimals: number; balances: Record<string, bigint> }
 export type MockNft = { name: string; symbol: string; owners: Record<string, string>; enumerable?: boolean }
 
@@ -127,7 +146,6 @@ export function mockChain({
   /** RpcPay at its address: records payments by memo and forwards them to a treasury. */
   rpcPay?: boolean
 }) {
-  const lower = (a: string) => a.toLowerCase()
   const eth = new Map(Object.entries(balances).map(([a, v]) => [lower(a), v]))
   const nonces = new Map<string, number>()
   const tokenMap = new Map(
@@ -206,7 +224,6 @@ export function mockChain({
   const batchNonces = new Map<string, bigint>()
   type SafeState = { owners: string[]; threshold: number; nonce: bigint; modules: string[]; approved: Set<string> }
   const safeMap = new Map<string, SafeState>()
-  const word = (address: string | undefined) => pad((address ?? zeroAddress) as Hex)
   function deploySafe(address: string, safe: MockSafe) {
     code.set(lower(address), PROXY_CODE)
     const slots = new Map<string, Hex>()
@@ -551,11 +568,11 @@ export function mockChain({
     }
     if (lower(to) === MULTICALL3) {
       const { args } = decodeFunctionData({ abi: multicall3Abi, data })
-      const results = (args[0] as readonly { target: Address; callData: Hex }[]).map((c) => {
+      const results = (args[0] as readonly { target: Address; callData: Hex }[]).map((c): { success: boolean; returnData: Hex } => {
         try {
           return { success: true, returnData: call(c.target, c.callData, from) }
         } catch {
-          return { success: false, returnData: '0x' as Hex }
+          return { success: false, returnData: '0x' }
         }
       })
       return encodeFunctionResult({ abi: multicall3Abi, functionName: 'aggregate3', result: results })
@@ -634,24 +651,26 @@ export function mockChain({
     uncles: [],
   })
 
-  async function reply(method: string, params: any[]): Promise<unknown> {
+  async function reply(method: string, params: unknown[]): Promise<unknown> {
     switch (method) {
       case 'eth_chainId':
         return toHex(chainId)
       case 'eth_blockNumber':
         return toHex(block)
       case 'eth_getBlockByNumber': {
-        const n = typeof params[0] === 'string' && params[0].startsWith('0x') ? BigInt(params[0]) : block
-        return n > block ? null : blockJson(n, params[1] === true)
+        const [at, full] = params
+        const n = typeof at === 'string' && at.startsWith('0x') ? BigInt(at) : block
+        return n > block ? null : blockJson(n, full === true)
       }
       case 'eth_getBalance':
-        return toHex(eth.get(lower(params[0])) ?? 0n)
+        return toHex(eth.get(lower(z.string().parse(params[0]))) ?? 0n)
       case 'eth_getTransactionCount': {
-        const confirmed = nonces.get(lower(params[0])) ?? 0
+        const address = z.string().parse(params[0])
+        const confirmed = nonces.get(lower(address)) ?? 0
         if (params[1] !== 'pending') return toHex(confirmed)
         // The mempool's in a row from there count too.
         let next = confirmed
-        while (waiting(params[0]).some((t) => t.nonce === next)) next++
+        while (waiting(address).some((t) => t.nonce === next)) next++
         return toHex(next)
       }
       case 'eth_maxPriorityFeePerGas':
@@ -659,11 +678,11 @@ export function mockChain({
       case 'eth_gasPrice':
         return toHex(baseFee)
       case 'eth_getCode':
-        return code.get(lower(params[0])) ?? '0x'
+        return code.get(lower(z.string().parse(params[0]))) ?? '0x'
       case 'eth_getStorageAt':
-        return storage.get(lower(params[0]))?.get(pad(params[1] as Hex)) ?? pad('0x0')
+        return storage.get(lower(z.string().parse(params[0])))?.get(pad(hex.parse(params[1]))) ?? pad('0x0')
       case 'eth_estimateGas': {
-        const tx = params[0]
+        const tx = CallRequest.parse(params[0])
         if (revertOnEstimate) throw { code: 3, message: 'execution reverted: nope' }
         // EIP-7702: 25,000 per authorization, on top of the call.
         const authorizationGas = 25_000 * (tx.authorizationList?.length ?? 0)
@@ -677,7 +696,7 @@ export function mockChain({
         if (tx.data && tx.data !== '0x') {
           const restore = snapshot()
           try {
-            call(tx.to, tx.data, tx.from, tx.value ? BigInt(tx.value) : 0n)
+            call(tx.to ?? '', tx.data, tx.from ?? undefined, tx.value ? BigInt(tx.value) : 0n)
           } catch (error) {
             throw { code: 3, message: `execution reverted: ${(error as Error).message}` }
           } finally {
@@ -688,9 +707,10 @@ export function mockChain({
         return toHex(21_000)
       }
       case 'eth_call': {
+        const tx = CallRequest.parse(params[0])
         const restore = snapshot()
         try {
-          return call(params[0].to, params[0].data, params[0].from, params[0].value ? BigInt(params[0].value) : 0n)
+          return call(tx.to ?? '', tx.data ?? '0x', tx.from ?? undefined, tx.value ? BigInt(tx.value) : 0n)
         } catch (error) {
           throw { code: 3, message: `execution reverted: ${(error as Error).message}` }
         } finally {
@@ -739,7 +759,6 @@ export function mockChain({
           if (tx.nonce < (nonces.get(lower(tx.from)) ?? 0)) throw { code: -32000, message: 'nonce too low' }
           const pending = waiting(tx.from).find((t) => t.nonce === tx.nonce)
           if (pending) {
-            const outbids = (fee: bigint, old: bigint) => fee > old && fee >= (old * 110n) / 100n
             if (!outbids(tx.maxFeePerGas, pending.maxFeePerGas) || !outbids(tx.maxPriorityFeePerGas, pending.maxPriorityFeePerGas)) {
               throw { code: -32000, message: 'replacement transaction underpriced' }
             }
@@ -756,11 +775,11 @@ export function mockChain({
         return tx.hash
       }
       case 'eth_getTransactionByHash': {
-        const tx = known(params[0])
+        const tx = known(z.string().parse(params[0]))
         return tx ? txJson(tx) : null
       }
       case 'eth_getTransactionReceipt': {
-        const tx = known(params[0])
+        const tx = known(z.string().parse(params[0]))
         if (!tx || tx.blockNumber === null) return null
         return {
           transactionHash: tx.hash,
@@ -784,18 +803,19 @@ export function mockChain({
     }
   }
 
+  async function answer({ id, method, params }: z.infer<typeof RpcRequest>) {
+    try {
+      return { jsonrpc: '2.0', id, result: await reply(method, params ?? []) }
+    } catch (error) {
+      return { jsonrpc: '2.0', id, error: error as object }
+    }
+  }
+
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
-      const body = (await req.json()) as { id: number; method: string; params: any[] } | { id: number; method: string; params: any[] }[]
-      const one = async ({ id, method, params }: { id: number; method: string; params: any[] }) => {
-        try {
-          return { jsonrpc: '2.0', id, result: await reply(method, params ?? []) }
-        } catch (error) {
-          return { jsonrpc: '2.0', id, error: error as object }
-        }
-      }
-      return Response.json(Array.isArray(body) ? await Promise.all(body.map(one)) : await one(body))
+      const body = z.union([RpcRequest, z.array(RpcRequest)]).parse(await req.json())
+      return Response.json(Array.isArray(body) ? await Promise.all(body.map(answer)) : await answer(body))
     },
   })
   return {

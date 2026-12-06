@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { parseEther, serializeTransaction, type TransactionSerializableEIP1559, zeroAddress } from 'viem'
-import cli from '../src/cli'
 import { agentRequest, unwrap } from '../src/lib/agent/client'
 import { describeTransaction } from '../src/lib/agent/describe'
 import { serveAgent } from '../src/lib/agent/server'
@@ -10,8 +10,9 @@ import { loadLogs } from '../src/lib/logs'
 import { withProgress } from '../src/lib/progress'
 import { setLogs } from '../src/lib/settings-store'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
-import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_PHRASE, runCli, useTempHome, VITALIK } from './helpers'
 import { mockChain } from './mock-chain'
+import { stringContaining } from './matchers'
 
 useTempHome()
 
@@ -26,19 +27,16 @@ async function setup() {
   return { chain, wallet }
 }
 
-async function run(argv: string[]) {
-  let stdout = ''
-  let exit = 0
-  await cli.serve([...argv, '--json'], { stdout: (s) => (stdout += s), exit: (c) => (exit = c) })
-  return { exit, data: JSON.parse(stdout) }
-}
+/** Asks the running agent to sign a delegation transaction to `contract`. */
+const ask = (transaction: TransactionSerializableEIP1559, contract: `0x${string}`) =>
+  agentRequest({ type: 'sign-delegation', address: ANVIL[0], transaction: serializeTransaction(transaction), contract })
 
 /** A delegation transaction from ANVIL[0] to itself, for the signing rules. */
 const TX: TransactionSerializableEIP1559 & { chainId: number; nonce: number } = {
   type: 'eip1559',
   chainId: 1,
   nonce: 4,
-  to: ANVIL[0] as `0x${string}`,
+  to: ANVIL[0],
   value: 0n,
   gas: 60_000n,
   maxFeePerGas: 10n ** 10n,
@@ -69,7 +67,7 @@ describe('the contracts and the rules', () => {
   test('signs only a transaction to itself that does nothing else, to one of the three or to remove it', () => {
     expect(delegationProblems(ANVIL[0] as `0x${string}`, TX, CALIBUR)).toEqual([])
     expect(delegationProblems(ANVIL[0] as `0x${string}`, TX, zeroAddress)).toEqual([])
-    expect(delegationProblems(ANVIL[0] as `0x${string}`, TX, VITALIK)).toEqual([expect.stringContaining("isn't one of ethnym's delegation contracts")])
+    expect(delegationProblems(ANVIL[0] as `0x${string}`, TX, VITALIK)).toEqual([stringContaining("isn't one of ethnym's delegation contracts")])
     expect(delegationProblems(ANVIL[0] as `0x${string}`, { ...TX, to: VITALIK }, CALIBUR)).toEqual(['it must be a transaction from the account to itself'])
     expect(delegationProblems(ANVIL[0] as `0x${string}`, { ...TX, value: 1n }, CALIBUR)).toEqual(['it must not send anything'])
     expect(delegationProblems(ANVIL[0] as `0x${string}`, { ...TX, data: '0x12345678' }, CALIBUR)).toEqual(['it must not call anything'])
@@ -104,7 +102,7 @@ describe('changing a delegation', () => {
       expect(result).toMatchObject({ status: 'success', signedWith: 'password' })
       expect(chain.codeOf(ANVIL[0])).toBe(designator(CALIBUR))
       expect(chain.nonceOf(ANVIL[0])).toBe(2)
-      expect(chain.sent[0]!.authorizations).toEqual([{ authority: ANVIL[0] as `0x${string}`, address: CALIBUR, chainId: 1, nonce: 1 }])
+      expect(chain.sent[0]!.authorizations).toEqual([{ authority: ANVIL[0], address: CALIBUR, chainId: 1, nonce: 1 }])
 
       const next = await prepareDelegation({ wallet, chain: 'ethereum', rpcUrl: chain.url, delegate: findDelegate('ambire') })
       expect(next.description).toContain(`Replaces: Calibur by Uniswap Labs, ${CALIBUR}`)
@@ -114,7 +112,7 @@ describe('changing a delegation', () => {
       await executeDelegation(await prepareDelegation({ wallet, chain: 'ethereum', rpcUrl: chain.url, delegate: null }))
       expect(chain.codeOf(ANVIL[0])).toBe('0x')
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -139,7 +137,7 @@ describe('changing a delegation', () => {
       ])
       expect(chain.codeOf(ANVIL[0])).toBe(designator(SIMPLE))
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -151,18 +149,18 @@ describe('changing a delegation', () => {
       await executeDelegation(await prepare(findDelegate('calibur')))
       await expect(prepare(findDelegate('calibur'))).rejects.toMatchObject({ code: 'DUPLICATE', message: 'Anvil already delegates to Calibur on Ethereum' })
       chain.setCode(ANVIL[0], '0x6080604052')
-      await expect(prepare(findDelegate('ambire'))).rejects.toMatchObject({ message: expect.stringContaining('is a contract on Ethereum') })
+      await expect(prepare(findDelegate('ambire'))).rejects.toMatchObject({ message: stringContaining('is a contract on Ethereum') })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
     const poor = mockChain({ balances: { [ANVIL[0]]: 1n } })
     try {
       await expect(prepareDelegation({ wallet, chain: 'ethereum', rpcUrl: poor.url, delegate: findDelegate('calibur') })).rejects.toMatchObject({
         code: 'INSUFFICIENT_FUNDS',
-        message: expect.stringContaining('Anvil needs up to 0.000728 ETH on Ethereum for the network fee, and has 0.000000000000000001'),
+        message: stringContaining('Anvil needs up to 0.000728 ETH on Ethereum for the network fee, and has 0.000000000000000001'),
       })
     } finally {
-      poor.stop()
+      await poor.stop()
     }
   })
 
@@ -178,7 +176,7 @@ describe('changing a delegation', () => {
         { action: 'delegation.set', text: `Delegated Anvil to Calibur by Uniswap Labs, ${CALIBUR} on Ethereum`, chain: 'ethereum' },
       ])
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 })
@@ -202,23 +200,21 @@ describe.skipIf(process.platform === 'win32')('the ethnym agent', () => {
       expect(chain.codeOf(ANVIL[0])).toBe(designator(AMBIRE))
       expect(asked[0]).toContain(`Delegation (EIP-7702): the account that signs the authorization runs the code of AmbireAccount7702 by Ambire, ${AMBIRE}`)
 
-      const ask = (transaction: TransactionSerializableEIP1559, contract: `0x${string}`) =>
-        agentRequest({ type: 'sign-delegation', address: ANVIL[0], transaction: serializeTransaction(transaction), contract })
-      expect(await ask(TX, VITALIK)).toMatchObject({ ok: false, code: 'UNSAFE_TRANSACTION', message: expect.stringContaining("isn't one of ethnym's delegation contracts") })
+      expect(await ask(TX, VITALIK)).toMatchObject({ ok: false, code: 'UNSAFE_TRANSACTION', message: stringContaining("isn't one of ethnym's delegation contracts") })
       expect(await ask({ ...TX, to: VITALIK }, CALIBUR)).toMatchObject({ ok: false, code: 'UNSAFE_TRANSACTION' })
       expect(await ask({ ...TX, value: 1n }, CALIBUR)).toMatchObject({ ok: false, code: 'UNSAFE_TRANSACTION' })
       expect(asked).toHaveLength(1)
     } finally {
       await agentRequest({ type: 'remove-all' })
-      chain.stop()
+      await chain.stop()
     }
   })
 })
 
 describe('ethnym delegation, as an agent', () => {
   test('contracts works offline and lists all three', async () => {
-    const { data } = await run(['delegation', 'contracts'])
-    expect(data.contracts.map((c: { id: string; address: string }) => [c.id, c.address])).toEqual([
+    const { data } = await runCli(['delegation', 'contracts'], z.object({ contracts: z.array(z.object({ id: z.string(), address: z.string() })) }))
+    expect(data.contracts.map((c) => [c.id, c.address])).toEqual([
       ['simple7702', SIMPLE],
       ['calibur', CALIBUR],
       ['ambire', AMBIRE],
@@ -228,20 +224,20 @@ describe('ethnym delegation, as an agent', () => {
   test('show, then set (with --yes without a terminal), switch and remove', async () => {
     const { chain } = await setup()
     try {
-      expect((await run(['delegation', 'show', '--rpc', chain.url])).data).toMatchObject({ address: ANVIL[0], state: 'none', contract: null, text: 'No delegation: a plain account' })
-      expect((await run(['delegation', 'set', 'calibur', '--rpc', chain.url])).data).toMatchObject({ code: 'TTY_REQUIRED' })
-      expect((await run(['delegation', 'set', 'metamask', '--rpc', chain.url, '--yes'])).data).toMatchObject({ code: 'INVALID_INPUT', hint: expect.stringContaining('simple7702, calibur, ambire') })
+      expect((await runCli(['delegation', 'show', '--rpc', chain.url])).data).toMatchObject({ address: ANVIL[0], state: 'none', contract: null, text: 'No delegation: a plain account' })
+      expect((await runCli(['delegation', 'set', 'calibur', '--rpc', chain.url])).data).toMatchObject({ code: 'TTY_REQUIRED' })
+      expect((await runCli(['delegation', 'set', 'metamask', '--rpc', chain.url, '--yes'])).data).toMatchObject({ code: 'INVALID_INPUT', hint: stringContaining('simple7702, calibur, ambire') })
 
-      const set = await run(['delegation', 'set', 'calibur', '--rpc', chain.url, '--yes'])
+      const set = await runCli(['delegation', 'set', 'calibur', '--rpc', chain.url, '--yes'])
       expect(set.exit).toBe(0)
       expect(set.data).toMatchObject({ status: 'success', address: ANVIL[0], chain: 'ethereum', contract: CALIBUR, delegate: 'calibur', previous: null })
-      expect((await run(['delegation', 'show', '--rpc', chain.url])).data).toMatchObject({ state: 'delegated', contract: CALIBUR, delegate: 'calibur', name: 'Calibur' })
+      expect((await runCli(['delegation', 'show', '--rpc', chain.url])).data).toMatchObject({ state: 'delegated', contract: CALIBUR, delegate: 'calibur', name: 'Calibur' })
 
-      expect((await run(['delegation', 'set', 'ambire', '--rpc', chain.url, '--yes'])).data).toMatchObject({ delegate: 'ambire', previous: CALIBUR })
-      expect((await run(['delegation', 'remove', '--rpc', chain.url, '--yes'])).data).toMatchObject({ contract: null, delegate: null, previous: AMBIRE })
-      expect((await run(['delegation', 'show', '--rpc', chain.url])).data).toMatchObject({ state: 'none' })
+      expect((await runCli(['delegation', 'set', 'ambire', '--rpc', chain.url, '--yes'])).data).toMatchObject({ delegate: 'ambire', previous: CALIBUR })
+      expect((await runCli(['delegation', 'remove', '--rpc', chain.url, '--yes'])).data).toMatchObject({ contract: null, delegate: null, previous: AMBIRE })
+      expect((await runCli(['delegation', 'show', '--rpc', chain.url])).data).toMatchObject({ state: 'none' })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 
@@ -249,14 +245,14 @@ describe('ethnym delegation, as an agent', () => {
     const { chain } = await setup()
     try {
       chain.setCode(VITALIK, designator('0x63c0c19a282a1B52b07dD5a65b58948A07DAE32B'))
-      expect((await run(['delegation', 'show', VITALIK, '--rpc', chain.url])).data).toMatchObject({
+      expect((await runCli(['delegation', 'show', VITALIK, '--rpc', chain.url])).data).toMatchObject({
         address: VITALIK,
         state: 'delegated',
         delegate: null,
-        text: expect.stringContaining("isn't one of ethnym's contracts"),
+        text: stringContaining("isn't one of ethnym's contracts"),
       })
     } finally {
-      chain.stop()
+      await chain.stop()
     }
   })
 })

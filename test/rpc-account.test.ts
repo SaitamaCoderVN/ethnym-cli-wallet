@@ -1,11 +1,11 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { type Hex, keccak256, parseEther, parseSignature, serializeSignature, toHex } from 'viem'
 import { privateKeyToAccount } from 'viem/accounts'
 import { base } from 'viem/chains'
 import cli from '../src/cli'
 import { getBalance } from '../src/lib/balance'
 import { type ChainName, defaultRpcUrl, setRpcServer } from '../src/lib/chains'
-import { WalletError } from '../src/lib/errors'
 import { setPollingInterval } from '../src/lib/network'
 import {
   ACCOUNT_MESSAGE,
@@ -25,7 +25,7 @@ import { creditsSeen, freeAllowanceFor, keyHashOf, rememberCredits, resetRpcUsag
 import { withProgress } from '../src/lib/progress'
 import { rpcUrlFor } from '../src/lib/settings-store'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
-import { ANVIL, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_PHRASE, errorCode, parseJson, useTempHome, VITALIK, walletError } from './helpers'
 import { mockChain } from './mock-chain'
 
 useTempHome()
@@ -43,8 +43,12 @@ afterEach(() => {
 })
 
 const ANVIL_KEY_0 = '0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80'
-const SECRET_11 = `0x${'11'.repeat(32)}` as Hex
+const SECRET_11: Hex = `0x${'11'.repeat(32)}`
 const BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'
+
+/** The stand-in's answer to a JSON-RPC call: Base's chain id, and 5 for anything else. */
+const reply = ({ id, method }: { id: number; method: string }) =>
+  method === 'eth_chainId' ? { jsonrpc: '2.0', id, result: toHex(base.id) } : { jsonrpc: '2.0', id, result: toHex(5n) }
 
 /**
  * A stand-in for zxstim-rpc: its /v1 account API (keys by hash, revoked keys
@@ -59,8 +63,6 @@ function mockRpcServer({ credits = 0 }: { credits?: number } = {}) {
   let free = 0
   /** Balance reads that answer with an old balance, as the server does within 30 s of its last look for payments. */
   let stale: { left: number; value: number } | undefined
-  const reply = ({ id, method }: { id: number; method: string }) =>
-    method === 'eth_chainId' ? { jsonrpc: '2.0', id, result: toHex(base.id) } : { jsonrpc: '2.0', id, result: toHex(5n) }
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -117,6 +119,13 @@ function mockRpcServer({ credits = 0 }: { credits?: number } = {}) {
   return { keys, seen, setCredits: (n: number) => (balance = n), credits: () => balance, freeCalls: () => free, staleReads: (n: number) => (stale = { left: n, value: balance }), stop: () => server.stop(true) }
 }
 
+/** Runs the CLI in-process, and returns what it prints. */
+async function run(argv: string[]) {
+  let stdout = ''
+  await cli.serve(argv, { stdout: (s) => (stdout += s), exit: () => {} })
+  return stdout
+}
+
 async function anvilWallet() {
   await importSecretWallet({ secret: ANVIL_PHRASE, name: 'Anvil', password: 'pw' })
   process.env.ETHNYM_PASSWORD = 'pw'
@@ -152,7 +161,7 @@ describe('the account rule', () => {
     const signature = await privateKeyToAccount(ANVIL_KEY_0).signMessage({ message: ACCOUNT_MESSAGE })
     const { r, s, yParity } = parseSignature(signature)
     const n = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n
-    const compact = serializeSignature({ r, s, yParity: yParity! }).slice(0, 130) as Hex
+    const compact = serializeSignature({ r, s, yParity }).slice(0, 130) as Hex
     const withV01 = `${compact}${yParity === 1 ? '01' : '00'}` as Hex
     const highS = serializeSignature({ r, s: toHex(n - BigInt(s), { size: 32 }), yParity: yParity === 1 ? 0 : 1 })
     expect(accountSecretOf(withV01)).toBe(accountSecretOf(signature))
@@ -173,7 +182,7 @@ describe('signing in', () => {
       expect(await rpcUrlFor('base')).toBe(`${defaultRpcUrl('base')}/${rpcAccount()!.apiKey}`)
       expect(await checkCredits()).toMatchObject({ remaining: 1234, address: ANVIL[0] })
     } finally {
-      server.stop()
+      await server.stop()
     }
   })
 
@@ -191,13 +200,12 @@ describe('signing in', () => {
       expect(await rpcUrlFor('base')).toBe(defaultRpcUrl('base'))
       expect((await signIn(wallet)).keyIndex).toBe(1)
     } finally {
-      server.stop()
+      await server.stop()
     }
   })
 
   test('without a signed-in account, credits and payments say how to sign in', async () => {
-    const error = await checkCredits().catch((e) => e)
-    expect(error).toBeInstanceOf(WalletError)
+    const error = await walletError(checkCredits())
     expect(error.code).toBe('NOT_SIGNED_IN')
     expect(error.hint).toContain('ethnym rpc login')
   })
@@ -207,9 +215,9 @@ describe('signing in', () => {
     try {
       await signIn(await anvilWallet())
       for (const key of server.keys.values()) key.revoked = true
-      expect((await checkCredits().catch((e) => e)).code).toBe('KEY_REJECTED')
+      expect(await errorCode(checkCredits())).toBe('KEY_REJECTED')
     } finally {
-      server.stop()
+      await server.stop()
     }
   })
 })
@@ -236,7 +244,7 @@ describe('the paid route', () => {
       expect(freeAllowanceFor(defaultRpcUrl('base'))?.remaining).toBe(10_000 - server.freeCalls())
       expect(messages.join(' ')).not.toContain(apiKey.slice(2))
     } finally {
-      server.stop()
+      await server.stop()
     }
   })
 
@@ -246,40 +254,39 @@ describe('the paid route', () => {
       await signIn(await anvilWallet())
       const { apiKey } = rpcAccount()!
       rememberCredits(keyHashOf(apiKey), 7)
-      const run = async (argv: string[]) => {
-        let stdout = ''
-        await cli.serve(argv, { stdout: (s) => (stdout += s), exit: () => {} })
-        return stdout
-      }
       expect(JSON.parse(await run(['rpc', 'key', '--json']))).toMatchObject({ code: 'TTY_REQUIRED' })
       const account = await run(['rpc', 'account', '--json'])
       expect(JSON.parse(account)).toMatchObject({ account: { address: ANVIL[0], credits: { remaining: 7 } } })
       const usage = await run(['rpc', 'usage', '--json'])
       expect(JSON.parse(usage)).toMatchObject({ credits: { remaining: 7 } })
       const settings = await run(['settings', 'show', '--json'])
-      expect(JSON.parse(settings).rpcs.find((r: { chain: string }) => r.chain === 'base')).toMatchObject({ paid: true, custom: false })
+      expect(parseJson(settings, z.object({ rpcs: z.array(z.looseObject({ chain: z.string() })) })).rpcs.find((r) => r.chain === 'base')).toMatchObject({ paid: true, custom: false })
       for (const out of [account, usage, settings]) expect(out).not.toContain(apiKey.slice(2))
     } finally {
-      server.stop()
+      await server.stop()
     }
   })
 })
 
-describe('paying', () => {
-  async function payingSetup(eth = parseEther('1')) {
-    const server = mockRpcServer()
-    const chain = mockChain({
-      chainId: base.id,
-      rpcPay: true,
-      balances: { [ANVIL[0]]: eth },
-      tokens: { [BASE_USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: { [ANVIL[0]]: 20_000_000n } } },
-    })
-    const wallet = await anvilWallet()
-    await signIn(wallet)
-    const { viewKey, apiKey } = rpcAccount()!
-    return { server, chain, wallet, viewKey, apiKey, done: () => (server.stop(), chain.stop()) }
+async function payingSetup(eth = parseEther('1')) {
+  const server = mockRpcServer()
+  const chain = mockChain({
+    chainId: base.id,
+    rpcPay: true,
+    balances: { [ANVIL[0]]: eth },
+    tokens: { [BASE_USDC]: { name: 'USD Coin', symbol: 'USDC', decimals: 6, balances: { [ANVIL[0]]: 20_000_000n } } },
+  })
+  const wallet = await anvilWallet()
+  await signIn(wallet)
+  const { viewKey, apiKey } = rpcAccount()!
+  const done = async () => {
+    await server.stop()
+    await chain.stop()
   }
+  return { server, chain, wallet, viewKey, apiKey, done }
+}
 
+describe('paying', () => {
   test("pays ETH with the account's next memo, and reads the balance once the server counts it", async () => {
     const { server, chain, wallet, viewKey, apiKey, done } = await payingSetup()
     try {
@@ -298,7 +305,7 @@ describe('paying', () => {
       const next = await preparePayment({ payer: wallet, chain: 'base', token: 'ETH', amount: '0.001', rpcUrl: chain.url })
       expect(next.memoIndex).toBe(1)
     } finally {
-      done()
+      await done()
     }
   })
 
@@ -322,7 +329,7 @@ describe('paying', () => {
       expect(late.credited).toBe(false)
       expect(late.note).toStartWith("Not credited yet, after base's 20 s wait and another look 30 s later.")
     } finally {
-      done()
+      await done()
     }
   }, 20_000)
 
@@ -340,7 +347,7 @@ describe('paying', () => {
       expect(chain.tokenBalanceOf(BASE_USDC, ANVIL[0])).toBe(15_000_000n)
       expect(chain.allowanceOf(BASE_USDC, ANVIL[0], RPC_PAY)).toBe(0n)
     } finally {
-      done()
+      await done()
     }
   })
 
@@ -353,11 +360,10 @@ describe('paying', () => {
   ] as const)('refuses %s before signing anything', async (_, { eth, ...input }: { token: PayToken; amount: string; chain: ChainName; eth?: bigint }, code) => {
     const { chain, wallet, done } = await payingSetup(eth)
     try {
-      const error = await preparePayment({ payer: wallet, rpcUrl: chain.url, ...input }).catch((e) => e)
-      expect(error.code).toBe(code)
+      expect(await errorCode(preparePayment({ payer: wallet, rpcUrl: chain.url, ...input }))).toBe(code)
       expect(chain.sent).toHaveLength(0)
     } finally {
-      done()
+      await done()
     }
   })
 })

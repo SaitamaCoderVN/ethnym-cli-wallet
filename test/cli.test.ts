@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { z } from 'incur'
 import { base } from 'viem/chains'
 import cli from '../src/cli'
-import { mockRpc, VITALIK, useTempHome } from './helpers'
+import { mockRpc, parseJson, VITALIK, useTempHome } from './helpers'
 
 useTempHome()
 
@@ -27,7 +28,7 @@ describe('ethnym balance', () => {
       expect(code).toBe(0)
       expect(JSON.parse(stdout)).toMatchObject({ address: VITALIK, chain: 'base', wei: '42' })
     } finally {
-      rpc.stop()
+      await rpc.stop()
     }
   })
 
@@ -45,6 +46,6 @@ describe('ethnym balance', () => {
 
 test('--llms describes the balance command for agents', async () => {
   const { stdout } = await run(['--llms', '--format', 'json'])
-  const manifest = JSON.parse(stdout)
-  expect(manifest.commands.map((c: { name: string }) => c.name)).toContain('balance')
+  const manifest = parseJson(stdout, z.object({ commands: z.array(z.object({ name: z.string() })) }))
+  expect(manifest.commands.map((c) => c.name)).toContain('balance')
 })

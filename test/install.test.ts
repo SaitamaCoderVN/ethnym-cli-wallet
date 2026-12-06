@@ -70,7 +70,7 @@ test('the installers are plain ASCII: a shell can read other characters as part 
   for (const file of ['install/cli.sh', 'install/cli.ps1']) {
     const text = readFileSync(file, 'utf8')
     // Windows checkouts may end lines with CR; the characters are what matter.
-    const line = text.split(/\r?\n/).findIndex((l) => /[^\x09\x20-\x7e]/.test(l))
+    const line = text.split(/\r?\n/).findIndex((l) => /[^\t\x20-\x7e]/.test(l))
     expect(line === -1 ? 'ascii' : `${file}:${line + 1}`).toBe('ascii')
   }
 })
