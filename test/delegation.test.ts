@@ -158,7 +158,7 @@ describe('changing a delegation', () => {
     try {
       await expect(prepareDelegation({ wallet, chain: 'ethereum', rpcUrl: poor.url, delegate: findDelegate('calibur') })).rejects.toMatchObject({
         code: 'INSUFFICIENT_FUNDS',
-        message: stringContaining('Anvil needs up to 0.000728 ETH on Ethereum for the network fee, and has 0.000000000000000001'),
+        message: stringContaining('Anvil needs up to 0.001176 ETH on Ethereum for the network fee, and has 0.000000000000000001'),
       })
     } finally {
       await poor.stop()

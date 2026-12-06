@@ -42,6 +42,8 @@ describe('sending', () => {
     try {
       const prepared = await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1' })
       expect(prepared.transaction).toMatchObject({ type: 'eip1559', chainId: 1, nonce: 0, gas: 21000n, value: parseEther('0.1') })
+      // Twice the 10 gwei base fee, plus the 1 gwei tip: room for the base fee to rise while it waits.
+      expect(prepared.transaction).toMatchObject({ maxFeePerGas: parseGwei('21'), maxPriorityFeePerGas: parseGwei('1') })
       expect(prepared.description).toContain(`To: ${VITALIK}`)
       const result = await executeSend(prepared)
       expect(result).toMatchObject({ broadcast: true, status: 'success', signedWith: 'password' })

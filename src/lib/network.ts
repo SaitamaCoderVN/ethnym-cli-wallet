@@ -145,11 +145,19 @@ export function setPollingInterval(ms: number | undefined): void {
  * zxstim-rpc), after checking the RPC really serves that chain: a wrong one
  * would report another chain's balances. Fails in offline mode.
  */
+/**
+ * A fee cap of twice the base fee, plus the tip, as ethers and most wallets
+ * set it: the base fee can rise 12.5% a block, and viem's 1.2× left
+ * transactions stuck after two full blocks. Only the base fee and the tip
+ * are paid.
+ */
+export const BASE_FEE_MULTIPLIER = 2
+
 export async function connect(chain: ChainName, rpcOverride?: string): Promise<Network> {
   await assertOnline()
   const rpcUrl = await rpcUrlFor(chain, rpcOverride)
   const client = createPublicClient({
-    chain: chains[chain],
+    chain: { ...chains[chain], fees: { baseFeeMultiplier: BASE_FEE_MULTIPLIER } },
     transport: transportFor(rpcUrl, { batch: true }),
     ...(pollingInterval ? { pollingInterval } : {}),
   }) as PublicClient
