@@ -19,7 +19,8 @@ Use Bun only. Never run Node, npm or npx. The one exception is the release workf
 ## Rules
 
 - **Run `bun run lint` before saying you're done.** An edit hook lints each file you change. Lint errors are instructions: fix the root cause. Never add `oxlint-disable`/`eslint-disable` comments, or loosen `.oxlintrc.json`, without asking.
-- **A mistake corrected twice becomes a check, not a line here.** Run `/pstack:correct`: a rule in `tools/lint/agent-rules.js` (its message names the fix; tests in `agent-rules.test.ts`), or a type, or a test.
+- **A mistake corrected twice becomes a check, not a line here.** Run `/pstack:correct`: a rule in `tools/lint/agent-rules.js` (its message names the fix; tests in `agent-rules.test.ts`), or a type, or a test. Then update its row in the table below.
+- **Write commit messages from the diff,** not from memory of the work: check each claim against `git show` before committing.
 - **Wallet logic lives in `src/lib/`.** `src/commands/` (incur) and `src/tui/` are thin layers over it, and neither talks to the RPC directly. A new feature is a `lib/` function, then an incur command, then a UI screen.
 - **Storage is one SQLite database,** `~/.ethnym/ethnym.db` (`src/lib/store.ts`, `bun:sqlite`). Dev builds (`bun run build`, `bun run dev`) use `~/.ethnym-dev` instead and never update themselves, so they can't touch an installed ethnym's wallets or upgrade its database; only `bun run build:all` (`RELEASE_BUILD`, `src/version.ts`) makes release builds. Test against the real `~/.ethnym` only with an installed release, or with `ETHNYM_HOME` set on purpose. The database holds web-wallet-shaped JSON documents, plus tables for wallets, sent transactions and logs. The app, the CLI and the agent write at once, so every read-then-write goes in one `transact()` (or `updateStore`). Its function is synchronous: do network calls and key derivation before it, and re-check inside. Never copy the live database for a backup; backups export JSON (`src/lib/backup.ts`), and new data belongs in them. A schema change is a new step at the end of `MIGRATIONS` in `store.ts`: never edit a step that has shipped, and keep the JSON import writing the latest shape.
 - **Some files are shared with the web wallet** (`../ethnym-web-wallet`): every `src/lib` or `src/types` file whose header says "Keep this file identical across the ETHnym apps", and their tests. Change them there and copy them over; don't fork them. CLI behavior goes in `wallets.ts` and friends, and `withWalletErrors` turns their plain errors into coded ones. `passkey-wallet.ts` is a CLI stub: WebAuthn for ethnym.com can't run in a terminal.
@@ -35,6 +36,31 @@ Use Bun only. Never run Node, npm or npx. The one exception is the release workf
 - **Updates check releases the way `install/cli.sh` does** (`src/lib/update.ts`): github.com's `releases/latest` redirect (not api.github.com, whose anonymous limit shared IPs run out of), `SHA256SUMS`, `gh attestation verify` with the same flags, and a trial `--version` run with an empty `ETHNYM_HOME`, then one rename. Change both together. Tests use `setReleaseSource` and `setProvenanceCheck`, never GitHub.
 - **Touch ID runs in a helper app.** `native/macos/touchid.swift` builds `ETHnym.app`, which `src/lib/touchid-helper.ts` runs once per operation (JSON over stdin/stdout). macOS names a Touch ID prompt, and picks its icon, from the asking process's bundle, so the helper must stay a real, signed `.app`: that's what shows "ETHnym" and the logo. Compiled binaries embed its files and write them to `~/.ethnym/ETHnym.app`. Tests use a stand-in Secure Enclave (`setTouchIdBackend`) and must never show a real prompt. Result codes live in both the Swift file and `src/lib/touchid.ts`.
 - **Verify in a real binary.** Check UI and packaging changes with `bun run build`, not just `bun test`. Several problems (Ink devtools, macOS signatures) only show up in the compiled binary.
+
+## What enforces each rule
+
+"Judgment" means nothing fails when the rule is broken, so those are the rules to reread. When one is broken twice, make it a check and change its row.
+
+| Rule | Enforced by |
+| --- | --- |
+| Lint clean before done | `.claude/hooks/lint-edited.ts` (each edit), `lint-on-stop.ts` (each turn), CI `bun run lint` |
+| No new unsafe `as` casts | `typescript/no-unsafe-type-assertion`; the legacy casts have per-file budgets in `tools/lint/cast-budget.ts` that only go down |
+| Slow tests share one time limit | `agent/test-time-limit`: `SLOW_TEST_MS` (`test/helpers.ts`); the UI tests' `waitFor` takes no time of its own (`SCREEN_WAIT_MS`) |
+| Wallet logic in `src/lib/`; layers don't call the RPC | `no-restricted-imports` per layer in `.oxlintrc.json` |
+| Works on Linux, macOS and Windows | CI runs on all three (`.github/workflows/ci.yml`) |
+| Never prompt without a terminal | Every test runs without one (`useTempHome` in `test/helpers.ts`), so a tested path that prompts fails |
+| Every argument and option is described; top-level commands in `SECTIONS` | `test/help.test.ts` |
+| Expected failures are `WalletError`s with a stable code | The `WalletErrorCode` union |
+| Updates check releases like `install/cli.sh` | `test/update.test.ts`, through `setReleaseSource` and `setProvenanceCheck` |
+| Tests never show a Touch ID prompt | `setTouchIdBackend` in `test/touchid.test.ts` |
+| Read-then-write in one `transact()`; migrations only appended | Judgment (`test/store.test.ts` checks the store itself) |
+| Shared files stay identical to the web wallet's | Judgment |
+| Secrets never as arguments; commands that output one are `mcp: false` | Judgment |
+| Amounts are strings; full addresses | Judgment |
+| Read-only commands carry `readOnlyHint` | Judgment |
+| Waiting calls `report()` | Judgment |
+| Verify UI and packaging in a real binary | Judgment |
+| Commit messages from the diff | Judgment |
 
 ## Release build gotchas (scripts/build.ts)
 
