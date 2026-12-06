@@ -82,7 +82,8 @@ describe('sending, paid by the gas station', () => {
     try {
       chain.setCode(ANVIL[0], designator(CALIBUR))
       const prepared = await prepareSend({ wallet, chain: 'ethereum', rpcUrl: chain.url, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', gasStation: true })
-      expect(prepared.transaction).toMatchObject({ to: ANVIL[0], value: 0n, nonce: 0, gas: 120_000n })
+      // The account running the calls itself (60,000), 60,000 for the signature and nonce, and 100,000 for storing a first batch nonce.
+      expect(prepared.transaction).toMatchObject({ to: ANVIL[0], value: 0n, nonce: 0, gas: 220_000n })
       expect(prepared.sponsorship?.batch).toMatchObject({ account: ANVIL[0], delegate: CALIBUR, nonce: 0n, executor: ANVIL[1] })
       expect(prepared.description).toContain(`Runs a batch signed by ${ANVIL[0]}, through its delegation to Calibur (batch nonce 0):`)
       expect(prepared.description).toContain('  Send 0.1 ETH')
@@ -97,6 +98,9 @@ describe('sending, paid by the gas station', () => {
       expect(chain.balanceOf(VITALIK)).toBe(parseEther('0.1'))
       expect(chain.balanceOf(ANVIL[1])).toBeLessThan(parseEther('1'))
       expect(chain.batchNonceOf(ANVIL[0])).toBe(1n)
+      // The next batch's nonce is stored already.
+      const second = await prepareSend({ wallet, chain: 'ethereum', rpcUrl: chain.url, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', gasStation: true })
+      expect(second.transaction.gas).toBe(120_000n)
       expect((await runCli(['transactions'], z.object({ transactions: z.unknown() }))).data.transactions).toMatchObject([{ amount: '0.1 ETH', to: VITALIK }])
       expect((await loadLogs())[0]).toMatchObject({ action: 'send', text: `Sent 0.1 ETH from Anvil to ${VITALIK}, gas paid by the gas station, Gas (${ANVIL[1]})` })
     } finally {

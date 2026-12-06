@@ -28,6 +28,15 @@ export const BATCH_LIFETIME_SECONDS = 30 * 60
  */
 const SIGNATURE_GAS = 60_000n
 
+/**
+ * More gas for an account's first batch through its delegation (batch nonce
+ * 0), which stores the nonce for the first time: on Sepolia, under its newer
+ * gas rules, a first batch used 163,721 where the account running the calls
+ * itself estimated 36,741, with Calibur and Ambire alike; the next fit in
+ * SIGNATURE_GAS. Unused gas isn't paid.
+ */
+const FIRST_BATCH_GAS = 100_000n
+
 /** The gas station's address as set, whether or not that wallet is still saved here. */
 export async function gasStationAddress(): Promise<Address | null> {
   const { gasStation } = await loadSettings()
@@ -133,8 +142,9 @@ export async function prepareSponsored({
     deadline: kind === 'calibur' ? BigInt(Math.floor(Date.now() / 1000) + BATCH_LIFETIME_SECONDS) : null,
   }
   report('Estimating gas…')
-  // The account running the calls itself: what the batch costs, less the signature check.
-  const gas = (await estimate(() => client.estimateGas({ account, to: account, data: ownerExecuteData(delegate.address, calls) }))) + SIGNATURE_GAS
+  // The account running the calls itself: what the batch costs, less the signature check and the nonce.
+  const ownGas = await estimate(() => client.estimateGas({ account, to: account, data: ownerExecuteData(delegate.address, calls) }))
+  const gas = ownGas + SIGNATURE_GAS + (batchNonce === 0n ? FIRST_BATCH_GAS : 0n)
   const scaled = { maxFeePerGas: (fees.maxFeePerGas * SPEED_PERCENT[speed]) / 100n, maxPriorityFeePerGas: (fees.maxPriorityFeePerGas * SPEED_PERCENT[speed]) / 100n }
   // A replacement takes the pending transaction's nonce, and outbids it. The
   // batch takes the batch nonce the pending one's has: only one can run.
