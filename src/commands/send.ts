@@ -23,7 +23,7 @@ import {
 } from '../lib/send'
 import { MESSAGE_MAX_BYTES, PUBLIC_MESSAGE } from '../lib/message'
 import { resolveWallet } from '../lib/wallets'
-import { chainFrom, chainOption, messageOption, ownerAddress, passwordFileOption, rpcOption } from './shared'
+import { chainFrom, chainOption, messageOption, ownerAddress, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
 
@@ -31,18 +31,18 @@ const sendOptions = {
   wallet: z.string().optional().describe('Wallet to send from: label, address or id (default: the selected wallet)'),
   chain: chainOption,
   rpc: rpcOption,
-  speed: z.enum(['slow', 'normal', 'fast']).default('normal').describe("Fee: 0.9×, 1× or 1.1× the network's"),
+  speed: speedOption,
   yes: z.boolean().optional().describe("Don't ask before sending. Required without a terminal"),
-  wait: z.boolean().default(true).describe('Wait until it is mined (--no-wait to return right after sending)'),
+  wait: waitOption,
   passwordFile: passwordFileOption,
   gasStation: z
     .boolean()
     .optional()
     .describe('The gas station sends it and pays the fee (`ethnym settings gas-station`). The wallet must delegate to Calibur or Ambire on the chain, and needs no ETH for gas'),
-  nonce: z.number().optional().describe('Offline mode: the account nonce'),
-  gas: z.string().optional().describe('Offline mode: gas limit'),
-  maxFee: z.string().optional().describe('Offline mode: max fee per gas, in gwei'),
-  priorityFee: z.string().optional().describe('Offline mode: max priority fee per gas, in gwei'),
+  nonce: z.number().optional().describe("Offline mode: the account's nonce, the number of transactions it has sent. Give all four of --nonce, --gas, --max-fee and --priority-fee"),
+  gas: z.string().optional().describe('Offline mode: the gas limit, e.g. 21000 to send ETH'),
+  maxFee: z.string().optional().describe('Offline mode: the most to pay per gas, in gwei'),
+  priorityFee: z.string().optional().describe('Offline mode: the tip per gas, in gwei'),
 }
 
 const sendOutput = z.object({
@@ -281,7 +281,7 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
 
   contacts.command('list', {
     description: 'List contacts, optionally matching a search of names, addresses, tags and notes',
-    args: z.object({ search: z.string().optional() }),
+    args: z.object({ search: z.string().optional().describe('Only contacts whose name, address, tags or note contain this') }),
     mcp: readOnly,
     output: z.object({ contacts: z.array(contactSchema) }),
     run: async ({ args }) => ({ contacts: await searchContacts(args.search) }),
@@ -289,11 +289,11 @@ export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
 
   contacts.command('add', {
     description: 'Add a contact. An ENS name is resolved now, so the contact keeps its address',
-    args: z.object({ name: z.string(), address: z.string().describe('0x address or ENS name') }),
+    args: z.object({ name: z.string().describe('The name to send to it by, e.g. alice'), address: z.string().describe('0x address or ENS name') }),
     options: z.object({
       chain: z.number().optional().describe('Chain id the address is for (default: any chain)'),
       tags: z.string().optional().describe('Comma-separated tags'),
-      note: z.string().optional(),
+      note: z.string().optional().describe('A note to keep with it'),
     }),
     output: contactSchema,
     run: ({ args, options }) =>

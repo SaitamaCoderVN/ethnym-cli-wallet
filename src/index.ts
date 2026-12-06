@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { rmSync, writeSync } from 'node:fs'
 import cli from './cli'
+import { helpRequest, isBuiltinHelp, renderHelp, terminalStyle } from './help'
 import { reserveStdinForProtocol } from './lib/input'
 
 // The daily update check, started by checkInBackground() (lib/update.ts) as a
@@ -25,10 +26,19 @@ if (process.platform === 'win32') {
 const args = process.argv.slice(2)
 const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY)
 // No update notice for these: they say what they say and nothing else.
-const QUIET = new Set(['update', '--version', '-v', '--help', '-h', '--llms', '--llms-full', 'completions', 'skills', 'mcp'])
+const QUIET = new Set(['help', 'update', '--version', '-v', '--help', '-h', '--llms', '--llms-full', 'completions', 'skills', 'mcp'])
 const mode = args.length === 0 ? 'default' : args.length === 1 && (args[0] === 'app' || args[0] === 'menu') ? args[0] : undefined
+// `ethnym help …`, `--help` after any command, and a bare `ethnym` without a
+// terminal show src/help.ts's pages. incur documents its own built-ins (mcp, skills, completions).
+const helpPath = helpRequest(args) ?? (mode === 'default' && !terminal ? [] : null)
 
-if (terminal && mode) {
+if (helpPath && !isBuiltinHelp(helpPath)) {
+  const { text, ok } = renderHelp(cli, helpPath, terminalStyle())
+  ;(ok ? process.stdout : process.stderr).write(text)
+  process.exitCode = ok ? 0 : 1
+} else if (helpPath && args[0] === 'help') {
+  await cli.serve([...helpPath, '--help'])
+} else if (terminal && mode) {
   const { loadSettings } = await import('./lib/settings-store')
   const { runInteractive } = await import('./interactive')
   await runInteractive(mode === 'default' ? ((await loadSettings()).ui ?? 'app') : mode)

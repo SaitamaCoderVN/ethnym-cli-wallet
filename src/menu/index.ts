@@ -92,7 +92,7 @@ export async function runMenu(): Promise<'quit' | 'app'> {
   } finally {
     openSession(null)
   }
-  p.outro('Bye')
+  p.outro('Bye. In a shell, ethnym help lists every command.')
   return 'quit'
 }
 

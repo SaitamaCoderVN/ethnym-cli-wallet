@@ -75,7 +75,7 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
 
   settings.command('chain', {
     description: 'Set the chain commands and the UI use by default',
-    args: z.object({ chain: z.enum(chainNames) }),
+    args: z.object({ chain: z.enum(chainNames).describe('The chain commands and the app use when none is given') }),
     output: settingsOutput,
     run: async ({ args }) => {
       await setDefaultChain(args.chain)
@@ -85,9 +85,9 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
 
   settings.command('gas-station', {
     description:
-      'The wallet that pays the gas for the others: a wallet delegated to Calibur or Ambire (`ethnym delegation set`) signs, and the gas station sends it and pays, with --gas-station on send, message and delegation. No wallet shows the current one; --off turns it off',
+      'The wallet that pays the network fees of your delegated wallets, with --gas-station on send, message and delegation. A wallet delegated to Calibur or Ambire (`ethnym delegation set`) signs, and the gas station sends it and pays. Without a wallet, shows the current one; --off turns it off',
     args: z.object({ wallet: z.string().optional().describe('Wallet: label, address or id') }),
-    options: z.object({ off: z.boolean().optional().describe('No gas station') }),
+    options: z.object({ off: z.boolean().optional().describe('Turn the gas station off: every wallet pays its own fees') }),
     output: z.object({ gasStation: settingsOutput.shape.gasStation }),
     examples: [{ args: { wallet: 'Gas' }, description: 'Make the wallet named Gas the gas station' }],
     run: async ({ args, options }) => {
@@ -100,7 +100,7 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
 
   settings.command('ui', {
     description: 'What \`ethnym\` with no arguments opens: the full-screen app (like the web wallet) or the menus',
-    args: z.object({ mode: z.enum(['app', 'menu']) }),
+    args: z.object({ mode: z.enum(['app', 'menu']).describe('app: the full-screen app; menu: one question at a time') }),
     output: z.object({ ui: z.enum(['app', 'menu']) }),
     run: async ({ args }) => {
       await setInteractiveMode(args.mode)
@@ -133,7 +133,7 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
   settings.command('offline', {
     description:
       'Turn offline mode on or off. When on, ethnym makes no network requests: sends are signed and printed for `ethnym broadcast` on an online machine',
-    args: z.object({ mode: z.enum(['on', 'off']) }),
+    args: z.object({ mode: z.enum(['on', 'off']).describe('on: no network requests; off: back online') }),
     output: settingsOutput,
     run: async ({ args }) => {
       await setOfflineMode(args.mode === 'on')
@@ -144,7 +144,7 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
   settings.command('update-check', {
     description:
       'Turn the daily update check on or off. When on, ethnym asks GitHub at most once a day, in the background, whether a newer release is out, and says so at a terminal. Never in offline mode; ETHNYM_NO_UPDATE_CHECK=1 also turns it off',
-    args: z.object({ mode: z.enum(['on', 'off']) }),
+    args: z.object({ mode: z.enum(['on', 'off']).describe('on: check once a day; off: never') }),
     output: settingsOutput,
     run: async ({ args }) => {
       await setUpdateCheck(args.mode === 'on')
@@ -155,7 +155,7 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
   settings.command('logs', {
     description:
       'Turn logs on or off, or clear them. When on, ethnym logs what is done with it on this device (wallets, sends, Safe approvals, backups, settings, unlocking), for `ethnym logs`. Off by default. They hold no secrets and never mentions hidden or Shamir wallets',
-    args: z.object({ mode: z.enum(['on', 'off', 'clear']) }),
+    args: z.object({ mode: z.enum(['on', 'off', 'clear']).describe('on, off, or clear: delete every entry') }),
     output: settingsOutput.extend({ cleared: z.number().nullable().describe('Entries deleted, for clear') }),
     run: async ({ args }) => {
       const cleared = args.mode === 'clear' ? await clearLogs() : null

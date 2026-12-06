@@ -76,7 +76,7 @@ export const shamir = Cli.create('shamir', {
 shamir.command('create', {
   description: 'Make a new wallet as Shamir shares, written to text files (or shown at a terminal)',
   options: z.object({
-    shares: z.string().default('2of3').describe('One group: how many shares restore it, of how many'),
+    shares: z.string().default('2of3').describe('How many shares restore the wallet, of how many made: 2of3 makes 3 shares, and any 2 of them restore it'),
     group: z.array(z.string()).optional().describe('Several groups instead, each like family:2of3 (repeat the option)'),
     groupsNeeded: z.number().optional().describe('With --group: how many groups restore it (default: all)'),
     strength: z.enum(['128', '256']).default('128').describe('128 bits makes 20-word shares, 256 bits 33-word shares'),
@@ -129,7 +129,7 @@ shamir.command('open', {
   options: z.object({
     stdin: z.boolean().optional().describe('Read shares from stdin instead of a prompt'),
     passphrase: z.boolean().optional().describe('Ask for a passphrase: each one opens a different hidden wallet'),
-    account: z.number().default(1).describe('Account number on the wallet (1 is the first)'),
+    account: z.number().default(1).describe('Account number on the wallet; 1 is the first'),
   }),
   mcp: false,
   output: z.object({ address: z.string(), account: z.number(), hidden: z.boolean() }),

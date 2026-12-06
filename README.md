@@ -6,7 +6,7 @@ The ETHnym wallet for the terminal. One binary serves both people and agents:
 - **`ethnym menu`**: one question at a time, with selectors and submenus.
 - **Subcommands and flags** for agents, scripts and power users. Output is structured (TOON by default, `--json` for JSON) and errors carry stable codes. The same binary is also an MCP server.
 
-`ethnym` alone opens the app, or the menus after `ethnym settings ui menu`. Whatever takes a moment says what it's doing, with a loader: "Looking up vitalik.eth on ENS…", "Estimating gas…", "Waiting for it to be mined (12s)…". In the CLI that's a spinner on stderr, only when a person is at the terminal.
+`ethnym` alone opens the app, or the menus after `ethnym settings ui menu`. **`ethnym help`** lists every command, grouped by what it's for, and `ethnym help <command>` (or `--help` after any command) shows what it does, with each option explained. Whatever takes a moment says what it's doing, with a loader: "Looking up vitalik.eth on ENS…", "Estimating gas…", "Waiting for it to be mined (12s)…". In the CLI that's a spinner on stderr, only when a person is at the terminal.
 
 It is the terminal counterpart of the ETHnym web wallet, browser extension and mobile apps. By default it reads from `rpc.zxstim.com`.
 
@@ -17,7 +17,7 @@ curl -fsSL https://install.ethnym.com/cli.sh | sh    # macOS and Linux
 irm https://install.ethnym.com/cli.ps1 | iex         # Windows (PowerShell)
 ```
 
-The script picks your machine's binary from the latest [GitHub release](https://github.com/zxstimlabs/ethnym-cli-wallet/releases), checks its SHA-256 and, if the GitHub CLI (`gh`) is logged in, its build provenance (that this repository's release workflow built it), then installs it to `~/.ethnym/bin` (Windows: `%LOCALAPPDATA%\ethnym\bin`) without sudo and puts that on your `PATH`: a marked line in your shell's startup file (`~/.zshrc`, `~/.bashrc` or `~/.bash_profile`, fish's `config.fish`, or `~/.profile`; on Windows, your user `PATH`). Open a new terminal afterwards, or run the line it prints. `ETHNYM_NO_MODIFY_PATH=1` changes no file and prints the line instead. `sh -s -- v0.1.0` (Windows: `$env:ETHNYM_VERSION`) picks a release, and `ETHNYM_VERIFY=strict` refuses to install unless the provenance checks out. Read it first with `curl -fsSL https://install.ethnym.com/cli.sh -o cli.sh && less cli.sh && sh cli.sh`. The scripts are [`install/`](install) in this repository, published by GitHub Pages.
+The script picks your machine's binary from the latest [GitHub release](https://github.com/zxstimlabs/ethnym-cli-wallet/releases), checks its SHA-256 and, if the GitHub CLI (`gh`) is logged in, its build provenance (that this repository's release workflow built it), then installs it to `~/.ethnym/bin` (Windows: `%LOCALAPPDATA%\ethnym\bin`) without sudo and puts that on your `PATH`: a marked line in your shell's startup file (`~/.zshrc`, `~/.bashrc` or `~/.bash_profile`, fish's `config.fish`, or `~/.profile`; on Windows, your user `PATH`). Open a new terminal afterwards, or run the line it prints. Then run `ethnym` to open the app, or `ethnym help` to see every command. `ETHNYM_NO_MODIFY_PATH=1` changes no file and prints the line instead. `sh -s -- v0.1.0` (Windows: `$env:ETHNYM_VERSION`) picks a release, and `ETHNYM_VERIFY=strict` refuses to install unless the provenance checks out. Read it first with `curl -fsSL https://install.ethnym.com/cli.sh -o cli.sh && less cli.sh && sh cli.sh`. The scripts are [`install/`](install) in this repository, published by GitHub Pages.
 
 With Node or Bun:
 
@@ -47,6 +47,8 @@ ethnym update            # install it (asks first; --yes without a terminal)
 ```sh
 ethnym                                     # the app (or the menus: ethnym settings ui menu)
 ethnym menu                                # selectors and submenus
+ethnym help                                # every command, grouped by what it's for
+ethnym help send                           # one command: what it does, its options and examples
 ethnym balance vitalik.eth                 # Ethereum mainnet
 ethnym balance 0xd8dA…6045 --chain base    # any address, any supported chain
 ethnym balance vitalik.eth --json          # JSON for scripts
@@ -259,7 +261,7 @@ When a command needs a password it tries, in order: `--password-file`, `ETHNYM_P
 
 ### For agents
 
-These come built in from [incur](https://github.com/wevm/incur):
+`ethnym help` and `--help` are plain text for agents too: every option says what it's for, its choices and its default. These come built in from [incur](https://github.com/wevm/incur):
 
 ```sh
 ethnym --llms              # command manifest in Markdown (--format json for JSON Schema)

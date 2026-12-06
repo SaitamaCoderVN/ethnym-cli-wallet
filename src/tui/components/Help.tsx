@@ -27,6 +27,7 @@ export function Help() {
         ))}
       </Box>
       <Text dimColor>While you type in a field, letters and digits go into it. Tab and esc still work.</Text>
+      <Text dimColor>In a shell, ethnym help lists every command, and ethnym help send shows one with its options.</Text>
     </Panel>
   )
 }

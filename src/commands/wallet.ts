@@ -204,7 +204,7 @@ wallet.command('derive', {
   args: z.object({ wallet: walletArg }),
   options: z.object({
     path: pathOption,
-    from: z.number().int().min(0).default(0).describe('First account number, the {n} (0 is the first)'),
+    from: z.number().int().min(0).default(0).describe('First account number, the {n}; 0 is the first'),
     count: z.number().int().min(1).max(100).default(10).describe('How many accounts to show'),
     balances: z.boolean().default(true).describe('Read balances and transaction counts. --no-balances stays off the network'),
     chain: chainOption,
@@ -337,7 +337,7 @@ wallet.command('delete', {
   description: "Delete a saved wallet record after checking its password. Other accounts of the same phrase stay",
   args: z.object({ wallet: walletArg }),
   options: z.object({
-    yes: z.boolean().optional().describe('Skip the confirmation prompt'),
+    yes: z.boolean().optional().describe("Don't ask before deleting. Required without a terminal"),
     passwordFile: passwordFileOption,
   }),
   destructive: true,

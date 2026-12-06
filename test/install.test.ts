@@ -96,6 +96,7 @@ describe.skipIf(process.platform === 'win32')('install/cli.sh', () => {
     expect(out).toContain('Added ~/installed to PATH in ~/.zshrc')
     expect(out).toContain('Open a new terminal to use ethnym, or run this to use it in this one:')
     expect(out).toContain(`export PATH="${join(dir, 'installed')}:$PATH"`)
+    expect(out).toContain('Then run ethnym to open the app, or ethnym help to see every command.')
 
     const again = install()
     expect(again.out).toContain('~/.zshrc already puts ~/installed on PATH')
@@ -123,9 +124,10 @@ describe.skipIf(process.platform === 'win32')('install/cli.sh', () => {
     expect(existsSync(join(dir, '.zshrc'))).toBe(false)
     expect(manual.out).toContain('add this line to ~/.zshrc, then open a new terminal')
     expect(manual.out).toContain('export PATH="$HOME/installed:$PATH"')
+    expect(manual.out).toContain('Then run ethnym to open the app, or ethnym help to see every command.')
 
     const onPath = install([], { PATH: `${bin}:${join(dir, 'installed')}:/usr/bin:/bin:/usr/sbin:/sbin` })
-    expect(onPath.out).toContain('Run: ethnym')
+    expect(onPath.out).toContain('Run ethnym to open the app, or ethnym help to see every command.')
     expect(existsSync(join(dir, '.zshrc'))).toBe(false)
   })
 

@@ -71,7 +71,7 @@ export function registerAssetCommands(cli: Cli.Cli<any, any, any>) {
   cli.command('address', {
     description: "Show a wallet's full address to receive funds, with a QR code at a terminal",
     args: z.object({ wallet: z.string().optional().describe('Wallet label or address (default: the selected wallet)') }),
-    options: z.object({ qr: z.boolean().default(true).describe('Show a QR code at a terminal (--no-qr to skip)') }),
+    options: z.object({ qr: z.boolean().default(true).describe('Show a QR code, at a terminal') }),
     mcp: readOnly,
     output: z.object({ address: z.string(), label: z.string().nullable() }),
     run: async ({ args, options }) => {
@@ -134,7 +134,7 @@ export function registerAssetCommands(cli: Cli.Cli<any, any, any>) {
   })
   token.command('remove', {
     description: 'Remove an added token',
-    args: z.object({ address: z.string() }),
+    args: z.object({ address: z.string().describe('Token contract address') }),
     options: z.object({ chain: chainOption }),
     output: listedToken,
     run: async ({ args, options }) => removeCustomToken(await chainFrom(options.chain), args.address),
@@ -159,7 +159,7 @@ export function registerAssetCommands(cli: Cli.Cli<any, any, any>) {
   })
   nft.command('remove', {
     description: 'Remove an added collection',
-    args: z.object({ address: z.string() }),
+    args: z.object({ address: z.string().describe('Collection contract address') }),
     options: z.object({ chain: chainOption }),
     output: listedNft,
     run: async ({ args, options }) => removeCustomNft(await chainFrom(options.chain), args.address),

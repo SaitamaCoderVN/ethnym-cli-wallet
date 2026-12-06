@@ -81,12 +81,15 @@ function Install-Ethnym {
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
     $command = "[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'User') + ';$dir', 'User')"
     if (($userPath -split ';') -contains $dir) {
-      Write-Host 'Run: ethnym'
+      Write-Host ''
+      Write-Host 'Run ethnym to open the app, or ethnym help to see every command.'
     } elseif ($env:ETHNYM_NO_MODIFY_PATH) {
       Write-Host ''
       Write-Host 'To put ethnym on PATH for your user, run this, then open a new terminal:'
       Write-Host ''
       Write-Host "  $command"
+      Write-Host ''
+      Write-Host 'Then run ethnym to open the app, or ethnym help to see every command.'
     } else {
       $newPath = if ($userPath) { "$($userPath.TrimEnd(';'));$dir" } else { $dir }
       [Environment]::SetEnvironmentVariable('Path', $newPath, 'User')
@@ -94,7 +97,8 @@ function Install-Ethnym {
       $env:Path = "$env:Path;$dir"
       Write-Host "Added $dir to your user PATH."
       Write-Host ''
-      Write-Host 'Run: ethnym   (other open terminals need restarting first)'
+      Write-Host 'Run ethnym to open the app, or ethnym help to see every command.'
+      Write-Host '(Other open terminals need restarting first.)'
     }
   } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

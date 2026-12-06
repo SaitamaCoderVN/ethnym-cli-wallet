@@ -1,4 +1,4 @@
-import { Cli } from 'incur'
+import { Cli, z } from 'incur'
 import { registerAssetCommands } from './commands/assets'
 import { backup } from './commands/backup'
 import { keystore, shamir } from './commands/backup-tools'
@@ -9,6 +9,7 @@ import { safe } from './commands/safe'
 import { registerUnlockCommands } from './commands/unlock'
 import { registerUpdateCommands } from './commands/update'
 import { wallet } from './commands/wallet'
+import { renderHelp } from './help'
 import { WalletError } from './lib/errors'
 import { isServingMcp } from './lib/input'
 import { createSpinner, type Spinner, withProgress } from './lib/progress'
@@ -16,7 +17,7 @@ import { VERSION } from './version'
 
 const cli = Cli.create('ethnym', {
   version: VERSION,
-  description: 'ETHnym wallet for humans and agents. Run with no arguments in a terminal to open the interactive UI.',
+  description: 'ETHnym wallet for humans and agents. Run with no arguments in a terminal to open the interactive UI; `ethnym help` lists every command.',
   // incur's updater polls the npm registry in the background and runs
   // `npm i -g <package.json name>`. Releases ship as @ethnym/cli (and as
   // binaries on GitHub), not under package.json's name. `ethnym update`
@@ -51,11 +52,24 @@ for (const [name, description] of [
     mcp: false,
     run: () => {
       throw new WalletError('TTY_REQUIRED', `\`ethnym ${name}\` is for people at a terminal`, {
-        hint: 'Agents and scripts use the subcommands, e.g. \`ethnym balance\`, or --mcp.',
+        hint: 'Agents and scripts use the subcommands (`ethnym help` lists them), or --mcp.',
       })
     },
   })
 }
+
+// src/index.ts shows these pages before incur parses anything; this listing is
+// for --llms, completions and `ethnym --json help`.
+cli.command('help', {
+  description: 'Every command, grouped by what it is for; or what one command does, with its options: ethnym help send',
+  args: z.object({ command: z.array(z.string()).optional().describe('A command, e.g. send or wallet create') }),
+  mcp: false,
+  run: ({ args }) => {
+    const { text, ok } = renderHelp(cli, args.command ?? [])
+    if (!ok) throw new WalletError('INVALID_INPUT', text.trim())
+    return text
+  },
+})
 
 cli.command(wallet).command(keystore).command(shamir).command(backup).command(safe).command(delegation)
 registerAssetCommands(cli)

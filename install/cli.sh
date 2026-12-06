@@ -161,7 +161,8 @@ add_to_path() {
   dir=$1
   case ":$PATH:" in
     *":$dir:"*)
-      say "Run: ethnym"
+      say ""
+      say "Run ethnym to open the app, or ethnym help to see every command."
       return
       ;;
   esac
@@ -200,6 +201,7 @@ add_to_path() {
     say "To put ethnym on PATH, add this line to $(pretty "$rc"), then open a new terminal:"
     say ""
     say "  $line"
+    then_run
     return
   fi
 
@@ -216,6 +218,12 @@ add_to_path() {
   say "Open a new terminal to use ethnym, or run this to use it in this one:"
   say ""
   say "  $now"
+  then_run
+}
+
+then_run() {
+  say ""
+  say "Then run ethnym to open the app, or ethnym help to see every command."
 }
 
 main "$@"

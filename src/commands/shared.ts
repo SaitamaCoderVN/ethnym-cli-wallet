@@ -31,7 +31,7 @@ export const walletArg = z
 export const passwordFileOption = z
   .string()
   .optional()
-  .describe('File holding the password, instead of a prompt. ETHNYM_PASSWORD also works.')
+  .describe('File with the password, instead of a prompt (ETHNYM_PASSWORD also works)')
 
 /**
  * Asks before an irreversible step. --yes skips it; without a terminal it is
@@ -45,8 +45,10 @@ export async function confirmOrYes(question: string, yes: boolean | undefined): 
   if (!(await confirm(question))) throw new WalletError('INVALID_INPUT', 'Cancelled')
 }
 
-export const chainOption = z.enum(chainNames).optional().describe('Chain (default: the one set with `ethnym settings chain`, else ethereum)')
-export const rpcOption = z.url().optional().describe("RPC URL for the chain (default: the chain's custom RPC, else rpc.zxstim.com)")
+export const chainOption = z.enum(chainNames).optional().describe('Chain to use (default: the one from `ethnym settings chain`, or ethereum)')
+export const speedOption = z.enum(['slow', 'normal', 'fast']).default('normal').describe("Network fee: slow is 0.9× the network's going rate, normal 1×, fast 1.1×")
+export const waitOption = z.boolean().default(true).describe("Wait until it's mined")
+export const rpcOption = z.url().optional().describe("RPC URL to use (default: the chain's custom RPC, else rpc.zxstim.com)")
 
 export const messageOption = z
   .string()

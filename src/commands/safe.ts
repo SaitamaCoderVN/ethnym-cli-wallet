@@ -41,7 +41,7 @@ import { findSafe, loadSafes, removeSafe, setSafeNetwork } from '../lib/safe/saf
 import { type Asset, explorerUrl } from '../lib/send'
 import { loadWallets, resolveWallet } from '../lib/wallets'
 import { PUBLIC_MESSAGE } from '../lib/message'
-import { chainFrom, confirmOrYes, messageOption, passwordFileOption } from './shared'
+import { chainFrom, confirmOrYes, messageOption, passwordFileOption, speedOption, waitOption } from './shared'
 
 export const safe = Cli.create('safe', {
   description:
@@ -128,7 +128,7 @@ safe.command('create', {
     ...planOptions,
     deploy: z.array(z.string()).optional().describe('Networks to deploy on now (repeat or comma-separate). Default: none, pay later'),
     wallet: z.string().optional().describe('Wallet that pays to deploy (default: the selected wallet)'),
-    speed: z.enum(['slow', 'normal', 'fast']).default('normal'),
+    speed: speedOption,
     yes: z.boolean().optional().describe("Don't ask before creating. Required without a terminal"),
     passwordFile: passwordFileOption,
   }),
@@ -282,7 +282,7 @@ safe.command('deploy', {
   options: z.object({
     chain: z.enum(chainNames).optional().describe('Network (default: your default chain)'),
     wallet: z.string().optional().describe('Wallet that pays (default: the selected wallet)'),
-    speed: z.enum(['slow', 'normal', 'fast']).default('normal'),
+    speed: speedOption,
     yes: z.boolean().optional().describe("Don't ask first. Required without a terminal"),
     passwordFile: passwordFileOption,
   }),
@@ -355,10 +355,10 @@ safe.command('send', {
     token: z.string().optional().describe('Token symbol or contract address (default: the native currency)'),
     chain: z.enum(chainNames).optional().describe('Network (default: your default chain)'),
     executor: z.string().optional().describe('Wallet that sends it and pays the fee (default: one of the signers, the selected wallet first). Proposing, it pays for deploying the Safe when needed'),
-    speed: z.enum(['slow', 'normal', 'fast']).default('normal'),
+    speed: speedOption,
     message: messageOption,
     yes: z.boolean().optional().describe("Don't ask before signing and sending. Required without a terminal"),
-    wait: z.boolean().default(true).describe('Wait until it is mined'),
+    wait: waitOption,
     passwordFile: passwordFileOption,
   }),
   alias: { chain: 'c', yes: 'y', message: 'm' },
@@ -492,7 +492,7 @@ async function approveAndReport(
 const linkArg = z.string().describe('The link another signer sent: base:0x…, an explorer link to the approval, or its 0x transaction hash')
 
 const approveOptions = {
-  speed: z.enum(['slow', 'normal', 'fast']).default('normal'),
+  speed: speedOption,
   yes: z.boolean().optional().describe("Don't ask first. Required without a terminal"),
   wait: z.boolean().default(true).describe('Wait until each transaction is mined'),
   passwordFile: passwordFileOption,

@@ -5,7 +5,7 @@ import { type DelegationResult, delegationState, executeDelegation, findDelegate
 import { WalletError } from '../lib/errors'
 import { canPrompt, confirm } from '../lib/prompt'
 import { resolveWallet } from '../lib/wallets'
-import { chainFrom, chainOption, ownerAddress, passwordFileOption, rpcOption } from './shared'
+import { chainFrom, chainOption, ownerAddress, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
 
 export const delegation = Cli.create('delegation', {
   description: `${DELEGATION_ABOUT} ethnym delegates to three contracts only: see \`ethnym delegation contracts\`.`,
@@ -18,9 +18,9 @@ const changeOptions = {
   wallet: z.string().optional().describe('Wallet: label, address or id (default: the selected wallet)'),
   chain: chainOption,
   rpc: rpcOption,
-  speed: z.enum(['slow', 'normal', 'fast']).default('normal').describe("Fee: 0.9×, 1× or 1.1× the network's"),
+  speed: speedOption,
   yes: z.boolean().optional().describe("Don't ask before sending. Required without a terminal"),
-  wait: z.boolean().default(true).describe('Wait until it is mined (--no-wait to return right after sending)'),
+  wait: waitOption,
   passwordFile: passwordFileOption,
   gasStation: z
     .boolean()
@@ -121,7 +121,7 @@ delegation.command('show', {
 
 delegation.command('set', {
   description: 'Delegate the wallet to one of ethnym’s contracts on a chain (EIP-7702), or switch to another. The wallet sends it and pays the fee, or the gas station does with --gas-station',
-  args: z.object({ contract: z.string().describe(`One of: ${delegateIds.join(', ')}`) }),
+  args: z.object({ contract: z.string().describe(`The contract: ${delegateIds.join(', ')}. \`ethnym delegation contracts\` says what each one does`) }),
   options: z.object(changeOptions),
   alias: { chain: 'c', yes: 'y' },
   output: changeOutput,
