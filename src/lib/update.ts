@@ -98,7 +98,9 @@ async function readBody({ response, abort }: Got, name: string): Promise<Uint8Ar
   let stalled = false
   let timer = setTimeout(() => ((stalled = true), abort()), WAIT_MS)
   try {
-    const reader = response.body!.getReader()
+    // A fetch body streams bytes, but its type leaves the chunks as any.
+    const body: ReadableStream<Uint8Array> = response.body!
+    const reader = body.getReader()
     for (;;) {
       const { done, value } = await reader.read()
       if (done) break

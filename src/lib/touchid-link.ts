@@ -60,7 +60,7 @@ async function wrappingKey(secret: Uint8Array<ArrayBuffer>, salt: Uint8Array<Arr
 
 /** A throwaway key pair's public half, and its ECDH secret with `publicKey`. Its private half is dropped. */
 async function agreeWithThrowaway(publicKey: Uint8Array): Promise<{ peer: Uint8Array; secret: Uint8Array<ArrayBuffer> }> {
-  const pair = (await crypto.subtle.generateKey(P256, false, ['deriveBits'])) as CryptoKeyPair
+  const pair = await crypto.subtle.generateKey(P256, false, ['deriveBits'])
   const theirs = await crypto.subtle.importKey('raw', publicKey as Uint8Array<ArrayBuffer>, P256, false, [])
   const secret = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: theirs }, pair.privateKey, 256))
   return { peer: new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)), secret }

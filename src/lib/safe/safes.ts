@@ -17,7 +17,7 @@ export async function loadSafes(): Promise<SafeRecord[]> {
 export async function findSafe(query: string): Promise<SafeRecord> {
   const q = query.trim()
   const safes = await loadSafes()
-  const matches = safes.filter((s) => s.id === q || (isAddress(q, { strict: false }) && isAddressEqual(s.address as `0x${string}`, q as `0x${string}`)) || s.name.toLowerCase() === q.toLowerCase())
+  const matches = safes.filter((s) => s.id === q || (isAddress(q, { strict: false }) && isAddressEqual(s.address as `0x${string}`, q)) || s.name.toLowerCase() === q.toLowerCase())
   if (matches.length === 1) return matches[0]!
   if (matches.length > 1) throw new WalletError('AMBIGUOUS_WALLET', `${matches.length} Safes match "${query}"`, { hint: 'Use the address instead.' })
   throw new WalletError('NOT_FOUND', `No Safe matches "${query}"`, { hint: 'Run `ethnym safe list`, or add one with `ethnym safe create` or `ethnym safe import`.' })

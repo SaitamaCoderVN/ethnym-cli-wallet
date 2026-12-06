@@ -4,7 +4,7 @@ import { HDKey, privateKeyToAccount } from 'viem/accounts'
 import { decryptSecret } from '@/lib/ethnym-wallet'
 import { sessionPassphrase, shamirAccount } from '@/lib/session-secrets'
 import { DEFAULT_DERIVATION_PATH, hasPassphrase, isPasskeyWallet, isShamirWallet, walletPath } from '@/lib/wallet-meta'
-import type { Wallet, WalletKeystore } from '@/types/wallet'
+import type { Wallet } from '@/types/wallet'
 import { WalletError } from './errors'
 import { revealPasskeyWalletSecret } from './passkey-wallet'
 import { reportBeforeBlocking } from './progress'
@@ -30,7 +30,7 @@ export async function accountPrivateKey(wallet: Wallet, password: string, passph
     const effective = passphrase || sessionPassphrase(wallet.id) || ''
     if (hidden && !effective) throw new WalletError('PASSWORD_REQUIRED', 'This hidden wallet needs its passphrase')
     await reportBeforeBlocking('Decrypting the keystore…')
-    const secret = withWalletErrors(() => decryptSecret(wallet as WalletKeystore, password))
+    const secret = withWalletErrors(() => decryptSecret(wallet, password))
     if (secret.type === 'private-key') {
       key = secret.privateKey
     } else {

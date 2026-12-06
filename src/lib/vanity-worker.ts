@@ -18,7 +18,7 @@ export type VanityWorkerMessage =
 const CHUNK = 4096;
 const REPORT_EVERY_MS = 250;
 
-self.onmessage = (event: MessageEvent<VanityPattern>) => {
+self.addEventListener("message", (event: MessageEvent<VanityPattern>) => {
   const pattern = event.data;
   let start = randomVanityStart();
   let tried = 0;
@@ -39,4 +39,4 @@ self.onmessage = (event: MessageEvent<VanityPattern>) => {
       reported = now;
     }
   }
-};
+});

@@ -211,7 +211,7 @@ async function replace(kind: 'speed-up' | 'cancel', hash: string | undefined, op
   }
 }
 
-export function registerSendCommands(cli: Cli.Cli<any, any, any>) {
+export function registerSendCommands(cli: Cli.Cli) {
   cli.command('send', {
     description:
       'Send the native currency or a token. The recipient can be an address, an ENS name, a wallet label or a contact name',

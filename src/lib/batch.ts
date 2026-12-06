@@ -9,6 +9,7 @@ import {
   isAddressEqual,
   keccak256,
   type LocalAccount,
+  type TypedDataDefinition,
   pad,
   parseAbi,
   parseAbiParameters,
@@ -122,72 +123,76 @@ const tupleCalls = (calls: BatchCall[]) => calls.map((c) => ({ to: c.to, value: 
 // ── Both ─────────────────────────────────────────────────────────────────────
 
 /** What the account signs: EIP-712 typed data, as each contract hashes it. */
-export function batchTypedData(batch: Batch) {
+export function batchTypedData(batch: Batch): ReturnType<typeof caliburTypedData> | ReturnType<typeof ambireTypedData> {
   const kind = batchKind(batch.delegate)
-  if (kind === 'calibur') {
-    return {
-      domain: { name: 'Calibur', version: '1.0.0', chainId: batch.chainId, verifyingContract: batch.account, salt: caliburSalt(batch.delegate) },
-      types: {
-        SignedBatchedCall: [
-          { name: 'batchedCall', type: 'BatchedCall' },
-          { name: 'nonce', type: 'uint256' },
-          { name: 'keyHash', type: 'bytes32' },
-          { name: 'executor', type: 'address' },
-          { name: 'deadline', type: 'uint256' },
-        ],
-        BatchedCall: [
-          { name: 'calls', type: 'Call[]' },
-          { name: 'revertOnFailure', type: 'bool' },
-        ],
-        Call: [
-          { name: 'to', type: 'address' },
-          { name: 'value', type: 'uint256' },
-          { name: 'data', type: 'bytes' },
-        ],
-      },
-      primaryType: 'SignedBatchedCall',
-      message: {
-        batchedCall: { calls: tupleCalls(batch.calls), revertOnFailure: true },
-        nonce: batch.nonce,
-        keyHash: ROOT_KEY_HASH,
-        executor: batch.executor ?? zeroAddress,
-        deadline: batch.deadline ?? 0n,
-      },
-    } as const
-  }
-  if (kind === 'ambire') {
-    // Ambire signs over the calls twice: as typed data, and in a hash of (account, chain, nonce, calls).
-    const hash = keccak256(
-      encodeAbiParameters(parseAbiParameters('address, uint256, uint256, (address to, uint256 value, bytes data)[]'), [batch.account, BigInt(batch.chainId), batch.nonce, tupleCalls(batch.calls)]),
-    )
-    return {
-      domain: { name: 'Ambire', version: '1', chainId: batch.chainId, verifyingContract: batch.account, salt: zeroHash },
-      types: {
-        AmbireExecuteAccountOp: [
-          { name: 'account', type: 'address' },
-          { name: 'chainId', type: 'uint256' },
-          { name: 'nonce', type: 'uint256' },
-          { name: 'calls', type: 'Transaction[]' },
-          { name: 'hash', type: 'bytes32' },
-        ],
-        Transaction: [
-          { name: 'to', type: 'address' },
-          { name: 'value', type: 'uint256' },
-          { name: 'data', type: 'bytes' },
-        ],
-      },
-      primaryType: 'AmbireExecuteAccountOp',
-      message: { account: batch.account, chainId: BigInt(batch.chainId), nonce: batch.nonce, calls: tupleCalls(batch.calls), hash },
-    } as const
-  }
+  if (kind === 'calibur') return caliburTypedData(batch)
+  if (kind === 'ambire') return ambireTypedData(batch)
   throw new WalletError('INVALID_INPUT', `${batch.delegate} doesn't run batches sent by another wallet`)
+}
+
+function caliburTypedData(batch: Batch) {
+  return {
+    domain: { name: 'Calibur', version: '1.0.0', chainId: batch.chainId, verifyingContract: batch.account, salt: caliburSalt(batch.delegate) },
+    types: {
+      SignedBatchedCall: [
+        { name: 'batchedCall', type: 'BatchedCall' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'keyHash', type: 'bytes32' },
+        { name: 'executor', type: 'address' },
+        { name: 'deadline', type: 'uint256' },
+      ],
+      BatchedCall: [
+        { name: 'calls', type: 'Call[]' },
+        { name: 'revertOnFailure', type: 'bool' },
+      ],
+      Call: [
+        { name: 'to', type: 'address' },
+        { name: 'value', type: 'uint256' },
+        { name: 'data', type: 'bytes' },
+      ],
+    },
+    primaryType: 'SignedBatchedCall',
+    message: {
+      batchedCall: { calls: tupleCalls(batch.calls), revertOnFailure: true },
+      nonce: batch.nonce,
+      keyHash: ROOT_KEY_HASH,
+      executor: batch.executor ?? zeroAddress,
+      deadline: batch.deadline ?? 0n,
+    },
+  } as const
+}
+
+function ambireTypedData(batch: Batch) {
+  // Ambire signs over the calls twice: as typed data, and in a hash of (account, chain, nonce, calls).
+  const hash = keccak256(
+    encodeAbiParameters(parseAbiParameters('address, uint256, uint256, (address to, uint256 value, bytes data)[]'), [batch.account, BigInt(batch.chainId), batch.nonce, tupleCalls(batch.calls)]),
+  )
+  return {
+    domain: { name: 'Ambire', version: '1', chainId: batch.chainId, verifyingContract: batch.account, salt: zeroHash },
+    types: {
+      AmbireExecuteAccountOp: [
+        { name: 'account', type: 'address' },
+        { name: 'chainId', type: 'uint256' },
+        { name: 'nonce', type: 'uint256' },
+        { name: 'calls', type: 'Transaction[]' },
+        { name: 'hash', type: 'bytes32' },
+      ],
+      Transaction: [
+        { name: 'to', type: 'address' },
+        { name: 'value', type: 'uint256' },
+        { name: 'data', type: 'bytes' },
+      ],
+    },
+    primaryType: 'AmbireExecuteAccountOp',
+    message: { account: batch.account, chainId: BigInt(batch.chainId), nonce: batch.nonce, calls: tupleCalls(batch.calls), hash },
+  } as const
 }
 
 /** The call the gas station sends to the account: the batch and the account's signature on it. */
 export function executeData(batch: Batch, signature: Hex): Hex {
   const kind = batchKind(batch.delegate)
   if (kind === 'calibur') {
-    const { message } = batchTypedData(batch) as Extract<ReturnType<typeof batchTypedData>, { primaryType: 'SignedBatchedCall' }>
+    const { message } = caliburTypedData(batch)
     const wrappedSignature = encodeAbiParameters(parseAbiParameters('bytes, bytes'), [signature, '0x'])
     return encodeFunctionData({ abi: caliburSignedAbi, functionName: 'execute', args: [message, wrappedSignature] })
   }
@@ -262,5 +267,7 @@ export function batchProblems(signer: Address, batch: Batch): string[] {
 export async function signBatchWith(account: LocalAccount, batch: Batch): Promise<Hex> {
   const problems = batchProblems(account.address, batch)
   if (problems.length) throw new WalletError('UNSAFE_TRANSACTION', `ethnym won't sign this batch: ${problems.join('; ')}`)
-  return account.signTypedData(batchTypedData(batch) as Parameters<LocalAccount['signTypedData']>[0])
+  // Typed as viem's general typed data: it can't infer its type parameters from a union of Calibur's and Ambire's.
+  const typedData: TypedDataDefinition = batchTypedData(batch)
+  return account.signTypedData(typedData)
 }

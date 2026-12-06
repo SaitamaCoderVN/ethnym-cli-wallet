@@ -157,7 +157,7 @@ async function createMenu(state: MenuState) {
   const networks = await pickNetworks('Networks to use it on', state.chain)
   const salt = await ask('Salt nonce (blank: the first free address)', { optional: true, validate: (v) => (!v.trim() || /^\d+$/.test(v.trim()) ? undefined : 'A whole number') })
 
-  const plan = await run('Working out its address…', () => planSafe({ owners, threshold, chains: networks, saltNonce: salt ? BigInt(salt) : undefined }), (p) => `Address: ${p.address}`)
+  const plan = await run('Working out its address…', () => planSafe({ owners, threshold, chains: networks, saltNonce: salt ? BigInt(salt) : undefined }), (planned) => `Address: ${planned.address}`)
   p.note([...planSummary(plan, name), ...thresholdWarnings(plan.threshold, plan.owners.length).map((w) => `Note: ${w}`)].join('\n'), 'Review')
   if (!(await yes('Create it?', false))) return
   let safe = await createSafe(plan, name)

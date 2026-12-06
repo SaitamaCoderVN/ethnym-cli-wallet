@@ -12,7 +12,7 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   for (const command of COMMANDS[process.platform] ?? LINUX) {
     try {
       const proc = Bun.spawn(command, { stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' })
-      proc.stdin.write(text)
+      await proc.stdin.write(text)
       await proc.stdin.end()
       if ((await proc.exited) === 0) return true
     } catch {

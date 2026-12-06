@@ -59,7 +59,7 @@ async function run(command: string, request: Record<string, unknown>, signal?: A
   const app = await appPath()
   if (!app || signal?.aborted) return { code: signal?.aborted ? TOUCHID_RESULT.TIMED_OUT : TOUCHID_RESULT.UNAVAILABLE }
   const proc = Bun.spawn([join(app, EXECUTABLE), command], { stdin: 'pipe', stdout: 'pipe', stderr: 'ignore' })
-  proc.stdin.write(JSON.stringify(request))
+  await proc.stdin.write(JSON.stringify(request))
   await proc.stdin.end()
   let kill: ReturnType<typeof setTimeout> | undefined
   const close = () => {

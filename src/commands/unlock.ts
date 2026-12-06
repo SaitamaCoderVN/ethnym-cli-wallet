@@ -28,7 +28,7 @@ function keyOut(key: { address: string; label: string; expiresAt: number | null;
 }
 
 /** Registers unlock and lock on the root CLI, and the agent and ssh groups. */
-export function registerUnlockCommands(cli: Cli.Cli<any, any, any>) {
+export function registerUnlockCommands(cli: Cli.Cli) {
   cli.command('unlock', {
     description:
       'Unlock a wallet in the ethnym agent, like ssh-add: agents can then sign with it, without its password, until it expires or is locked',
@@ -215,13 +215,13 @@ export function registerUnlockCommands(cli: Cli.Cli<any, any, any>) {
     }),
     output: touchIdLinkSchema,
     examples: [{ args: { wallet: 'Main' }, description: 'Link Main: unlocking it then takes a finger' }],
-    run: async ({ args, options, agent, ok }) => {
+    run: async ({ args, options, agent: forAgent, ok }) => {
       const { wallet } = await resolveWallet(args.wallet)
       // Ask for the password itself, not through an existing link.
       const password = await readPassword(options, walletLabel(wallet))
       const link = await linkTouchId(wallet, password, { allowMacPassword: options.allowMacPassword ?? false })
       // People at a terminal also get it in a sentence; agents and --json get the fields alone.
-      if (agent) return link
+      if (forAgent) return link
       const also = link.allowMacPassword ? " (or an Apple Watch, or the Mac's password)" : ''
       const name = /\s/.test(link.label) ? JSON.stringify(link.label) : link.label
       return ok(link, {

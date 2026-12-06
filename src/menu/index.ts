@@ -52,7 +52,7 @@ export async function runMenu(): Promise<'quit' | 'app'> {
   disablePrompts()
   p.intro(logoLine(!process.env.NO_COLOR))
   const notice = updateNotice()
-  if (notice) p.log.info(`${notice.replace('Update with `ethnym update`.', 'Update it under Settings.')}`)
+  if (notice) p.log.info(notice.replace('Update with `ethnym update`.', 'Update it under Settings.'))
   try {
     for (;;) {
       const state = await load()

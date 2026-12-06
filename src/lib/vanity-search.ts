@@ -69,7 +69,7 @@ export function findVanityKey(pattern: VanityPattern, options: VanitySearchOptio
 
     for (let i = 0; i < threads; i++) {
       const worker = new Worker(workerUrl())
-      worker.onmessage = (event: MessageEvent<VanityWorkerMessage>) => {
+      worker.addEventListener('message', (event: MessageEvent<VanityWorkerMessage>) => {
         const message = event.data
         if (message.type === 'progress') {
           tried += message.tried
@@ -81,11 +81,11 @@ export function findVanityKey(pattern: VanityPattern, options: VanitySearchOptio
         // Check the thread's answer before anyone relies on it.
         if (matchesVanity(privateKeyToAccount(message.privateKey).address, pattern)) resolve(message.privateKey)
         else reject(new Error("The search returned a key that doesn't match. Please try again."))
-      }
-      worker.onerror = (event) => {
+      })
+      worker.addEventListener('error', (event) => {
         finish()
         reject(new Error(event.message || 'The search stopped with an error.'))
-      }
+      })
       workers.push(worker)
       worker.postMessage(pattern)
     }

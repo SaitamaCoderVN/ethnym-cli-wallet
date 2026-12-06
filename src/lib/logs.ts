@@ -147,7 +147,7 @@ export async function loadLogs({ wallet, limit }: { wallet?: string | undefined;
   const where = wallet ? "WHERE EXISTS (SELECT 1 FROM json_each(entry, '$.wallets') WHERE lower(value) = lower(?))" : ''
   const rows = database()
     .query(`SELECT entry FROM logs ${where} ORDER BY time DESC, id DESC ${limit === undefined ? '' : 'LIMIT ?'}`)
-    .all(...([wallet, limit].filter((v) => v !== undefined) as (string | number)[])) as { entry: string }[]
+    .all(...[wallet, limit].filter((v) => v !== undefined)) as { entry: string }[]
   return rows.map((r) => JSON.parse(r.entry) as LogEntry)
 }
 
@@ -181,10 +181,14 @@ export async function clearLogs(): Promise<number> {
   return count
 }
 
+/** A number in two digits: 07. */
+function pad(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
 /** An entry in one line, for lists: "2026-12-05 11:02  Sent 0.1 ETH to 0x…". Local time. */
 export function logLine(entry: LogEntry): string {
   const d = new Date(entry.time)
-  const pad = (n: number) => String(n).padStart(2, '0')
   const when = Number.isNaN(d.getTime()) ? entry.time : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
   return `${when}  ${entry.text}`
 }

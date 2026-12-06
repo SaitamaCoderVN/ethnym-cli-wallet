@@ -41,7 +41,7 @@ const tokenSchema = z.object({
 const listedToken = z.object({ chainId: z.number(), address: z.string(), name: z.string(), symbol: z.string(), decimals: z.number() })
 const listedNft = z.object({ chainId: z.number(), address: z.string(), name: z.string(), symbol: z.string(), standard: z.string() })
 
-export function registerAssetCommands(cli: Cli.Cli<any, any, any>) {
+export function registerAssetCommands(cli: Cli.Cli) {
   cli.command('balance', {
     description: 'Show the native balance of an address, ENS name or wallet',
     args: z.object({ target: targetArg }),

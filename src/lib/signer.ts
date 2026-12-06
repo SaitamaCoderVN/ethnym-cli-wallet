@@ -117,18 +117,20 @@ async function agentDelegation(address: Address, confirm: boolean, transaction: 
   return unwrap(response).signed as Hex
 }
 
+/** What the agent's account answers to anything but a transaction or a Safe transaction. */
+async function unsupported(): Promise<never> {
+  throw new WalletError('INVALID_INPUT', 'The ethnym agent only signs transactions')
+}
+
 /** An account whose transactions the ethnym agent signs. */
 function agentAccount(address: Address, hint: SignerOptions['hint'], confirm: boolean): LocalAccount {
-  const unsupported = async (): Promise<never> => {
-    throw new WalletError('INVALID_INPUT', 'The ethnym agent only signs transactions')
-  }
   return toAccount({
     address,
     signMessage: unsupported,
     // Only a Safe transaction, sent as its fields: the agent describes it and works out the hash itself.
     async signTypedData(typed) {
       const domain = typed.domain as { chainId?: number | bigint; verifyingContract?: Address } | undefined
-      const keys = Object.keys(domain ?? {}).sort().join(',')
+      const keys = Object.keys(domain ?? {}).toSorted().join(',')
       if (typed.primaryType !== 'SafeTx' || keys !== 'chainId,verifyingContract' || !domain?.verifyingContract) return unsupported()
       report(
         !confirm

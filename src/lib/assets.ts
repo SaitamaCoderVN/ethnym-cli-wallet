@@ -24,7 +24,7 @@ const NATIVE_SENTINEL = '0xeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
  * over one bad address, which would hide every balance. (The bundled NFT list
  * has one: DeGods, with 41 hex characters.)
  */
-const valid = <T extends { address: string }>(entry: T) => isAddress(entry.address)
+const valid = (entry: { address: string }) => isAddress(entry.address)
 const LIST_TOKENS = (tokenList.tokens as TokenListToken[]).filter((t) => t.address.toLowerCase() !== NATIVE_SENTINEL && valid(t))
 const LIST_NFTS = (nftList.collections as NftCollection[]).filter(valid)
 
@@ -144,7 +144,7 @@ export async function addCustomNft(chain: ChainName, address: string, rpcUrl?: s
   if (name?.status !== 'success' || symbol?.status !== 'success') {
     throw new WalletError('NOT_FOUND', 'Could not fetch the collection\'s name and symbol. Check the address and the chain')
   }
-  const collection: NftCollection = { chainId, address: contract, name: String(name.result), symbol: String(symbol.result), standard: 'ERC721' }
+  const collection: NftCollection = { chainId, address: contract, name: name.result, symbol: symbol.result, standard: 'ERC721' }
   transact(() => {
     const nfts = readDoc<NftCollection[]>('custom-nfts', [])
     if (nfts.some((c) => c.chainId === chainId && same(c.address, contract))) {
@@ -207,7 +207,7 @@ export async function getTokenBalances({
   return tokens
     .map((t, i): TokenBalance => {
       const r = results[i]
-      const raw = r?.status === 'success' ? (r.result as bigint) : null
+      const raw = r?.status === 'success' ? r.result : null
       return {
         address: t.address,
         name: t.name,
@@ -262,7 +262,7 @@ export async function getNftHoldings({
   )
   const holdings = collections.map((c, i) => {
     const r = counts[i]
-    return { collection: c, count: r?.status === 'success' ? (r.result as bigint) : null }
+    return { collection: c, count: r?.status === 'success' ? r.result : null }
   })
   const owned = holdings.filter((h) => h.count !== null && h.count > 0n)
   const idCalls = owned.flatMap((h) =>

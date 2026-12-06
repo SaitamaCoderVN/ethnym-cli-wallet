@@ -118,29 +118,33 @@ export function safeTxToJson(tx: SafeTx): SafeTxJson {
   }
 }
 
+/** A Safe transaction's address field from JSON. */
+function addressField(value: unknown, field: string): Address {
+  if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(value)) throw new WalletError('INVALID_INPUT', `The Safe transaction's ${field} isn't an address`)
+  return getAddress(value)
+}
+
+/** A Safe transaction's whole-number field from JSON (a decimal string). */
+function uintField(value: unknown, field: string): bigint {
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new WalletError('INVALID_INPUT', `The Safe transaction's ${field} isn't a whole number`)
+  return BigInt(value)
+}
+
 /** Parses a Safe transaction from JSON, checking every field. */
 export function safeTxFromJson(json: SafeTxJson): SafeTx {
-  const address = (value: unknown, field: string): Address => {
-    if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(value)) throw new WalletError('INVALID_INPUT', `The Safe transaction's ${field} isn't an address`)
-    return getAddress(value)
-  }
-  const uint = (value: unknown, field: string): bigint => {
-    if (typeof value !== 'string' || !/^\d+$/.test(value)) throw new WalletError('INVALID_INPUT', `The Safe transaction's ${field} isn't a whole number`)
-    return BigInt(value)
-  }
   if (typeof json.data !== 'string' || !/^0x([0-9a-fA-F]{2})*$/.test(json.data)) throw new WalletError('INVALID_INPUT', "The Safe transaction's data isn't hex")
   if (json.operation !== 0 && json.operation !== 1) throw new WalletError('INVALID_INPUT', "The Safe transaction's operation must be 0 or 1")
   return {
-    to: address(json.to, 'to'),
-    value: uint(json.value, 'value'),
+    to: addressField(json.to, 'to'),
+    value: uintField(json.value, 'value'),
     data: json.data as Hex,
     operation: json.operation,
-    safeTxGas: uint(json.safeTxGas, 'safeTxGas'),
-    baseGas: uint(json.baseGas, 'baseGas'),
-    gasPrice: uint(json.gasPrice, 'gasPrice'),
-    gasToken: address(json.gasToken, 'gasToken'),
-    refundReceiver: address(json.refundReceiver, 'refundReceiver'),
-    nonce: uint(json.nonce, 'nonce'),
+    safeTxGas: uintField(json.safeTxGas, 'safeTxGas'),
+    baseGas: uintField(json.baseGas, 'baseGas'),
+    gasPrice: uintField(json.gasPrice, 'gasPrice'),
+    gasToken: addressField(json.gasToken, 'gasToken'),
+    refundReceiver: addressField(json.refundReceiver, 'refundReceiver'),
+    nonce: uintField(json.nonce, 'nonce'),
   }
 }
 
@@ -170,7 +174,7 @@ export async function packSignatures(safeTxHash: Hex, signatures: OwnerSignature
       .filter((owner, i) => !signatures.some((s) => isAddressEqual(s.signer, owner)) && approved.findIndex((o) => isAddressEqual(o, owner)) === i)
       .map((owner) => ({ signer: getAddress(owner), signature: concat([pad(owner), pad('0x00'), '0x01']) })),
   ]
-  const sorted = entries.sort((a, b) => (hexToBigInt(a.signer) < hexToBigInt(b.signer) ? -1 : 1))
+  const sorted = entries.toSorted((a, b) => (hexToBigInt(a.signer) < hexToBigInt(b.signer) ? -1 : 1))
   return sorted.length ? concat(sorted.map((s) => s.signature)) : '0x'
 }
 

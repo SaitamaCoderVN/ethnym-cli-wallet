@@ -7,7 +7,7 @@ import { VERSION } from './version'
 // for; a command's page wraps each option's description under it, with its
 // choices and default, at the terminal's width.
 
-type Schema = z.ZodObject<any>
+type Schema = z.ZodObject<Record<string, z.ZodType>>
 type Example = { args?: Record<string, unknown>; options?: Record<string, unknown>; description?: string }
 type Leaf = { description?: string; args?: Schema; options?: Schema; alias?: Record<string, string>; examples?: Example[]; hint?: string }
 type Group = { _group: true; description?: string; commands: Commands }
@@ -124,7 +124,8 @@ export type HelpStyle = { width: number; color: boolean }
 
 /** At a terminal: its width (up to 100) and bold headings, unless NO_COLOR is set. */
 export function terminalStyle(): HelpStyle {
-  const tty = Boolean(process.stdout.isTTY)
+  // Undefined, not false, when stdout is a file or a pipe, whatever its type says.
+  const tty = process.stdout.isTTY ?? false
   return { width: Math.min(tty ? process.stdout.columns || 100 : 100, 100), color: tty && !process.env.NO_COLOR }
 }
 
@@ -225,8 +226,8 @@ function leaf(out: Writer, path: string[], cmd: Leaf) {
   out.heading(name)
   if (cmd.description) out.wrap(cmd.description)
 
-  const args = Object.entries(cmd.args?.shape ?? {}) as [string, z.ZodType][]
-  const options = Object.entries(cmd.options?.shape ?? {}) as [string, z.ZodType][]
+  const args = Object.entries<z.ZodType>(cmd.args?.shape ?? {})
+  const options = Object.entries<z.ZodType>(cmd.options?.shape ?? {})
   const synopsis = [name, ...args.map(([key, schema]) => argLabel(key, schema)), ...(options.length ? ['[options]'] : [])]
   out.section('Usage', [[synopsis.join(' '), '']])
 
@@ -357,12 +358,14 @@ function isOptional(schema: z.ZodType): boolean {
   return schema instanceof z.ZodOptional || schema instanceof z.ZodDefault
 }
 
-function defaultOf(schema: z.ZodType): unknown {
+/** An option's default as help shows it (a list joined with commas), or undefined for none or an empty list. */
+function defaultOf(schema: z.ZodType): string | number | boolean | undefined {
   if (schema instanceof z.ZodOptional) return defaultOf(schema.unwrap() as z.ZodType)
   if (!(schema instanceof z.ZodDefault)) return undefined
-  const raw = (schema._def as { defaultValue: unknown }).defaultValue
-  const value = typeof raw === 'function' ? raw() : raw
-  return Array.isArray(value) && value.length === 0 ? undefined : value
+  // A getter: it calls a default given as a function.
+  const value = schema.def.defaultValue
+  if (Array.isArray(value)) return value.length ? value.join(',') : undefined
+  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : undefined
 }
 
 function choices(schema: z.ZodType): string[] | undefined {
@@ -371,7 +374,7 @@ function choices(schema: z.ZodType): string[] | undefined {
   if (item instanceof z.ZodEnum) return Object.values(item.enum).map(String)
   if (item instanceof z.ZodUnion) {
     const options = item.options as z.ZodType[]
-    if (options.every((o) => o instanceof z.ZodLiteral)) return options.map((o) => String((o as z.ZodLiteral).value))
+    if (options.every((o) => o instanceof z.ZodLiteral)) return options.map((o) => String(o.value))
   }
   return undefined
 }

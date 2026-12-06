@@ -312,7 +312,7 @@ function decodeKnownCall(data: Hex): KnownCall | undefined {
   try {
     const call = decodeFunctionData({ abi: erc721Abi, data })
     if (call.functionName === 'safeTransferFrom' || call.functionName === 'transferFrom') {
-      const canonical = encodeFunctionData({ abi: erc721Abi, functionName: call.functionName, args: call.args } as never)
+      const canonical = encodeFunctionData({ abi: erc721Abi, functionName: call.functionName, args: call.args })
       const argument = call.args.length === 4 && call.args[3] !== '0x' ? { data: call.args[3] } : {}
       return { kind: 'erc721', to: getAddress(call.args[1]), tokenId: call.args[2], ...argument, ...extraBytes(data, canonical) }
     }

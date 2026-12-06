@@ -3,7 +3,7 @@ import { z } from 'incur'
 import { applyUpdate, checkForUpdate, NPM_UPDATE, REPO } from '../lib/update'
 import { confirmOrYes } from './shared'
 
-export function registerUpdateCommands(cli: Cli.Cli<any, any, any>) {
+export function registerUpdateCommands(cli: Cli.Cli) {
   cli.command('update', {
     description: `Update ethnym to the latest release from github.com/${REPO}: checks the download against the release's SHA256SUMS and, when the GitHub CLI (gh) is logged in, its build provenance, runs it once, then replaces this binary. ETHNYM_VERIFY=strict requires the provenance check. --check only says whether there's a newer release. npm installs update with \`${NPM_UPDATE}\``,
     options: z.object({

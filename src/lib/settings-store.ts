@@ -131,7 +131,12 @@ export async function setUpdateCheck(on: boolean): Promise<Settings> {
 
 /** Sets the gas station wallet (gas-station.ts) by address, or none. `text` is the log entry. */
 export async function setGasStationAddress(address: string | null, text: string): Promise<Settings> {
-  const saved = updateSettings(({ gasStation: _, ...s }) => (address ? { ...s, gasStation: address } : s))
+  const saved = updateSettings((s) => {
+    const next = { ...s }
+    if (address) next.gasStation = address
+    else delete next.gasStation
+    return next
+  })
   await addLog({ action: 'settings.change', text, ...(address ? { wallets: [address] } : {}) })
   return saved
 }

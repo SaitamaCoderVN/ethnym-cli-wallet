@@ -98,7 +98,7 @@ export async function walletsMenu(state: MenuState) {
       return p.log.success(`Using ${picked.label}: ${picked.address}`)
     }
     case 'create':
-      return create(state)
+      return create()
     case 'import':
       return importWallet()
     case 'account':
@@ -160,7 +160,7 @@ export async function walletsMenu(state: MenuState) {
   }
 }
 
-async function create(state: MenuState) {
+async function create() {
   const kind = await choose<NewWalletKind | 'shamir'>('What kind of wallet?', [
     { value: '12-words', label: '12-word secret phrase' },
     { value: '24-words', label: '24-word secret phrase' },
@@ -212,7 +212,6 @@ async function create(state: MenuState) {
     ])
   }
   p.log.info('Back it up: Wallets → Reveal the secret, or Export.')
-  void state
 }
 
 async function createShares() {
@@ -379,7 +378,7 @@ async function accountsMenu(wallet: Wallet, state: MenuState) {
       if (action === 'save') {
         const paths = await chooseMany(
           'Which accounts? (space picks, enter saves)',
-          free.map((row) => ({ value: row.path, label: `${row.label}`, hint: row.address })),
+          free.map((row) => ({ value: row.path, label: row.label, hint: row.address })),
         )
         if (!paths.length) continue
         const added = await run(`Saving ${paths.length === 1 ? 'the account' : `${paths.length} accounts`}…`, () => browser.save(paths), (a) => `Saved ${a.length}`)

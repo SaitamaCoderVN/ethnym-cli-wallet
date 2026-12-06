@@ -129,7 +129,7 @@ export async function sendMenu(state: MenuState, replace?: Replacing) {
     if (kind === 'erc20') {
       const held = state.offline ? [] : await run('Finding your tokens…', () => getTokenBalances({ owner: wallet.address as `0x${string}`, chain: state.chain }), (t) => `${t.length} tokens`)
       const pick = await choose('Which token?', [
-        ...held.filter((t) => t.raw !== '0').map((t) => ({ value: t.address as string, label: `${t.symbol}`, hint: `${t.balance} available` })),
+        ...held.filter((t) => t.raw !== '0').map((t) => ({ value: t.address as string, label: t.symbol, hint: `${t.balance} available` })),
         { value: '', label: 'Another token…', hint: 'symbol or contract address' },
       ])
       const token = await findToken(state.chain, pick || (await ask('Token symbol or contract address')))

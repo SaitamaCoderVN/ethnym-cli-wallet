@@ -202,7 +202,7 @@ function present(host: string, seen: Seen, now: number): FreeAllowance {
 /** The free allowance of each RPC that has said so, most recently seen first. Makes no request. */
 export function freeAllowances(now = Date.now()): FreeAllowance[] {
   return Object.entries(current().free)
-    .sort(([, a], [, b]) => b.seenAt - a.seenAt)
+    .toSorted(([, a], [, b]) => b.seenAt - a.seenAt)
     .map(([host, seen]) => present(host, seen, now))
 }
 

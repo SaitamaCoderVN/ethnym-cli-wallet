@@ -208,7 +208,7 @@ export async function importSafe({
 }): Promise<{ safe: SafeRecord; states: (SafeState & { chain: ChainName })[] }> {
   const target = getAddress((await resolveTarget(address)).address)
   const states: (SafeState & { chain: ChainName })[] = []
-  for (const chain of [...new Set(wanted)]) {
+  for (const chain of new Set(wanted)) {
     const network = await connect(chain, rpcUrls?.[chain])
     states.push({ ...(await readSafeState(network, target)), chain })
   }

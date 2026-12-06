@@ -7,7 +7,8 @@ import { withSpinnerPaused } from './progress'
  * terminal: they fail with a coded error and a hint instead.
  */
 export function canPrompt(): boolean {
-  return !promptsDisabled && Boolean(process.stdin.isTTY && process.stdout.isTTY)
+  // isTTY is undefined, not false, on a pipe or a file, whatever its type says.
+  return !promptsDisabled && (process.stdin.isTTY ?? false) && (process.stdout.isTTY ?? false)
 }
 
 let promptsDisabled = false
@@ -49,7 +50,8 @@ function readLineNow(label: string, { mask }: { mask: boolean }): Promise<string
   process.stderr.write(label)
 
   return new Promise((resolve, reject) => {
-    let value = ''
+    // What was typed, a character (code point) each, so backspace removes one.
+    const typed: string[] = []
     const wasRaw = stdin.isRaw
     stdin.setRawMode(true)
     stdin.resume()
@@ -60,25 +62,25 @@ function readLineNow(label: string, { mask }: { mask: boolean }): Promise<string
       stdin.pause()
       process.stderr.write('\n')
       if (error) reject(error)
-      else resolve(value)
+      else resolve(typed.join(''))
     }
 
     const onData = (chunk: Buffer) => {
       // Drop escape sequences (arrow keys, bracketed-paste markers) so none of their bytes become input.
-      const text = chunk.toString('utf8').replace(/\u001B\[[0-9;?]*[A-Za-z~]/g, '')
+      const text = Bun.stripANSI(chunk.toString('utf8'))
       for (const char of text) {
         if (char === '\r' || char === '\n') return done()
         if (char === '\u0003') return done(new WalletError('INVALID_INPUT', 'Cancelled'))
         if (char === '\u007f' || char === '\b') {
-          if (value) {
-            value = [...value].slice(0, -1).join('')
+          if (typed.length) {
+            typed.pop()
             if (!mask) process.stderr.write('\b \b')
           }
           continue
         }
         // Ignore other control characters, including the start of arrow-key sequences.
         if (char < ' ') continue
-        value += char
+        typed.push(char)
         if (!mask) process.stderr.write(char)
       }
     }

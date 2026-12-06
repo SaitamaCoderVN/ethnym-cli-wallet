@@ -24,7 +24,7 @@ if (process.platform === 'win32') {
 //   menus: `ethnym settings ui` picks), and `ethnym app` / `ethnym menu` open either.
 // - Everything else (subcommands, flags, pipes, agents, --mcp) is the incur CLI.
 const args = process.argv.slice(2)
-const terminal = Boolean(process.stdin.isTTY && process.stdout.isTTY)
+const terminal = process.stdin.isTTY && process.stdout.isTTY
 // No update notice for these: they say what they say and nothing else.
 const QUIET = new Set(['help', 'update', '--version', '-v', '--help', '-h', '--llms', '--llms-full', 'completions', 'skills', 'mcp'])
 const mode = args.length === 0 ? 'default' : args.length === 1 && (args[0] === 'app' || args[0] === 'menu') ? args[0] : undefined

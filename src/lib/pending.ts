@@ -133,10 +133,10 @@ export async function pendingTransactions({
     .query(`SELECT * FROM pending${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY id`)
     .all(...params) as Row[]
   const groups = group(rows, false)
-  const newestFirst = (list: Pending[]) => list.sort((a, b) => b.sent[0]!.sentAt - a.sent[0]!.sentAt)
+  const newestFirst = (list: Pending[]) => list.toSorted((a, b) => b.sent[0]!.sentAt - a.sent[0]!.sentAt)
   if (!groups.length || !check || (await loadSettings()).offlineMode) return newestFirst(groups)
   const result: Pending[] = []
-  for (const name of [...new Set(groups.map((g) => g.chain))]) {
+  for (const name of new Set(groups.map((g) => g.chain))) {
     const here = groups.filter((g) => g.chain === name)
     try {
       const network = await connect(name, chain ? rpcUrl : undefined)
@@ -175,7 +175,7 @@ async function receiptOf(network: Network, hash: Hex): Promise<TransactionReceip
 
 /** A used nonce: records whichever of its transactions was mined, and forgets them all. */
 async function settleUsed(network: Network, g: Pending): Promise<void> {
-  for (const entry of [...g.sent].reverse()) {
+  for (const entry of g.sent.toReversed()) {
     const receipt = await receiptOf(network, entry.hash)
     if (receipt) return settleMined(g.chainId, g.sender, g.nonce, receipt)
   }
@@ -316,8 +316,12 @@ export async function findPending(
  * another), and at least 1 wei more.
  */
 export function minimumReplacementFees(fees: Fees): Fees {
-  const bump = (fee: bigint) => max((fee * 110n + 99n) / 100n, fee + 1n)
-  return { maxFeePerGas: bump(fees.maxFeePerGas), maxPriorityFeePerGas: bump(fees.maxPriorityFeePerGas) }
+  return { maxFeePerGas: bumped(fees.maxFeePerGas), maxPriorityFeePerGas: bumped(fees.maxPriorityFeePerGas) }
+}
+
+/** A fee 10% higher, rounded up, and at least 1 wei higher. */
+function bumped(fee: bigint): bigint {
+  return max((fee * 110n + 99n) / 100n, fee + 1n)
 }
 
 /** `fees`, raised to `minimum` where they're below it. */

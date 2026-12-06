@@ -60,7 +60,7 @@ export function createSpinner(initial: string, stream: NodeJS.WriteStream = proc
   let frame = 0
   let paused = false
   let timer: ReturnType<typeof setInterval> | undefined
-  const enabled = Boolean(stream.isTTY)
+  const enabled = stream.isTTY ?? false
   const columns = () => Math.max(20, (stream.columns || 80) - 1)
   const draw = () => {
     if (!enabled || paused) return

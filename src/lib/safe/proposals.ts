@@ -123,7 +123,7 @@ async function findTransaction(ref: ProposalRef, rpcUrl?: string): Promise<{ net
   for (const chain of order) {
     const network = await connect(chain, ref.chain ? rpcUrl : undefined)
     report(`Looking for the approval on ${chains[chain].name}…`)
-    const tx = (await rpc(() => network.client.request({ method: 'eth_getTransactionByHash', params: [ref.txHash] }))) as RawTransaction | null
+    const tx = await rpc<RawTransaction | null>(() => network.client.request({ method: 'eth_getTransactionByHash', params: [ref.txHash] }))
     if (tx) return { network, tx }
   }
   throw new WalletError('NOT_FOUND', `No transaction ${ref.txHash} on ${order.map((c) => chains[c].name).join(', ')}`, {
@@ -324,7 +324,7 @@ export async function listProposals({ safe, chain, all = false }: { safe?: Addre
     try {
       const network = networks.get(record.chain) ?? (await connect(record.chain as ChainName))
       networks.set(record.chain, network)
-      const proposal = await proposalFor(network, getAddress(record.safe), safeTxFromJson(record.tx as never))
+      const proposal = await proposalFor(network, getAddress(record.safe), safeTxFromJson(record.tx))
       if (proposal.status === 'done' && !all) continue
       out.push({ record, proposal, share, error: null })
     } catch (error) {
@@ -389,14 +389,14 @@ export async function prepareApproval({
   const rank = (w: Wallet) => (chosen && same(w.address, chosen.address) ? 0 : w.id === selectedId ? 1 : 2)
   const isOwner = (w: Wallet) => state.owners.some((o) => same(o, w.address))
   const hasApproved = (w: Wallet) => proposal.approvedBy.some((o) => same(o, w.address))
-  const mine = all.filter(isOwner).sort((a, b) => rank(a) - rank(b))
+  const mine = all.filter(isOwner).toSorted((a, b) => rank(a) - rank(b))
   const fresh = mine.filter((w) => !hasApproved(w))
   const base = { proposal, speed, approvals: [], execution: null }
 
   if (proposal.status !== 'queued') {
     // Who sends it: the chosen wallet, else a signer here who hasn't approved
     // (sending counts as their signature), else any signer here, else any wallet.
-    const executor = chosen ?? fresh[0] ?? mine[0] ?? [...all].sort((a, b) => rank(a) - rank(b))[0]
+    const executor = chosen ?? fresh[0] ?? mine[0] ?? all.toSorted((a, b) => rank(a) - rank(b))[0]
     if (executor) {
       const counted = isOwner(executor) && !hasApproved(executor)
       const approved = [...proposal.approvedBy, ...(counted ? [getAddress(executor.address)] : [])]
@@ -560,12 +560,13 @@ async function recordSafeTransaction(network: Network, safe: Address, tx: SafeTx
   // A native send's data is its message, if it has one.
   const message = tx.data === '0x' ? undefined : decodeMessage(tx.data)
   if (tx.data === '0x' || message !== undefined) {
-    return void (await recordTransaction({ ...common, to: tx.to, type: 'native', nativeValue: tx.value.toString(), ...(message !== undefined ? { message } : {}) }))
+    await recordTransaction({ ...common, to: tx.to, type: 'native', nativeValue: tx.value.toString(), ...(message !== undefined ? { message } : {}) })
+    return
   }
   try {
     const call = decodeFunctionData({ abi: erc20Abi, data: tx.data })
     if (call.functionName === 'transfer' && hint?.symbol && hint.decimals !== undefined) {
-      return void (await recordTransaction({
+      await recordTransaction({
         ...common,
         to: getAddress(call.args[0]),
         type: 'erc20',
@@ -573,7 +574,8 @@ async function recordSafeTransaction(network: Network, safe: Address, tx: SafeTx
         tokenAddress: tx.to,
         tokenSymbol: hint.symbol,
         tokenDecimals: hint.decimals,
-      }))
+      })
+      return
     }
   } catch {}
   try {

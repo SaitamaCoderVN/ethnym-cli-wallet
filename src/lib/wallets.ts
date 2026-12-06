@@ -1,4 +1,6 @@
+import { readFile } from 'node:fs/promises'
 import { validateMnemonic } from '@scure/bip39'
+import { z } from 'incur'
 import type { Keystore } from 'ox'
 import { getAddress, type Hex, isAddress } from 'viem'
 import { english, mnemonicToAccount, privateKeyToAccount } from 'viem/accounts'
@@ -86,19 +88,21 @@ export function selectedWallet(wallets: Wallet[], state: WalletState): Wallet | 
   return active ? wallets.find((w) => w.id === active.id && sameAddress(w.address, active.address)) : undefined
 }
 
+function noWalletsError(): WalletError {
+  return new WalletError('NO_WALLETS', 'There are no wallets yet', {
+    hint: 'Create one with `ethnym wallet create`, or import one with `ethnym wallet import`.',
+  })
+}
+
 /**
  * A wallet by id, address, or label ("Main", "Main · Account 2"; any case), or
  * the selected wallet when `query` is empty.
  */
 export async function resolveWallet(query?: string): Promise<{ wallet: Wallet }> {
-  const none = () =>
-    new WalletError('NO_WALLETS', 'There are no wallets yet', {
-      hint: 'Create one with `ethnym wallet create`, or import one with `ethnym wallet import`.',
-    })
   if (!query?.trim()) {
     const wallet = selectedRecord()
     if (wallet) return { wallet }
-    if (walletCount() === 0) throw none()
+    if (walletCount() === 0) throw noWalletsError()
     throw new WalletError('NO_WALLET_SELECTED', 'No wallet is selected', {
       hint: 'Pick one with `ethnym wallet use <name or address>`, or pass --wallet.',
     })
@@ -108,7 +112,7 @@ export async function resolveWallet(query?: string): Promise<{ wallet: Wallet }>
   let matches = walletsWithId(q)
   if (!matches.length) matches = walletsWithAddress(q)
   if (!matches.length) matches = allWallets().filter((w) => walletLabel(w).toLowerCase() === q)
-  if (!matches.length && walletCount() === 0) throw none()
+  if (!matches.length && walletCount() === 0) throw noWalletsError()
   if (matches.length === 1) return { wallet: matches[0] as Wallet }
   if (matches.length > 1) {
     throw new WalletError('AMBIGUOUS_WALLET', `${matches.length} wallets match "${query}"`, {
@@ -153,7 +157,7 @@ export function summarize(wallet: Wallet, selected?: Wallet): WalletSummary {
     name: wallet.name,
     label: walletLabel(wallet),
     address: wallet.address,
-    type: walletType(wallet) ?? String(wallet.meta?.type ?? 'unknown'),
+    type: walletType(wallet) ?? wallet.meta?.type ?? 'unknown',
     account: index === undefined ? null : index + 1,
     path: walletPath(wallet) ?? null,
     status,
@@ -320,7 +324,53 @@ async function toWalletRecord(
     throw new WalletError('INVALID_INPUT', "The keystore's address doesn't match its key")
   }
   const meta = secret.type === 'private-key' ? privateKeyMeta() : secretPhraseMeta()
-  return { ...keystore, meta, name, address: getAddress(address) } as WalletKeystore
+  return { ...keystore, meta, name, address: getAddress(address) }
+}
+
+// A keystore file to decrypt: a v3 keystore, or a wallet record (which adds its
+// meta). The shapes of Keystore.Keystore (ox) and of the metas in types/wallet.ts.
+const keystoreFileSchema = z.object({
+  crypto: z.intersection(
+    z.object({ cipher: z.literal('aes-128-ctr'), ciphertext: z.string(), cipherparams: z.object({ iv: z.string() }), mac: z.string() }),
+    z.discriminatedUnion('kdf', [
+      z.object({ kdf: z.literal('pbkdf2'), kdfparams: z.object({ c: z.number(), dklen: z.number(), prf: z.literal('hmac-sha256'), salt: z.string() }) }),
+      z.object({ kdf: z.literal('scrypt'), kdfparams: z.object({ dklen: z.number(), n: z.number(), p: z.number(), r: z.number(), salt: z.string() }) }),
+    ]),
+  ),
+  id: z.string(),
+  version: z.literal(3),
+  meta: z
+    .union([
+      z.object({ walletVersion: z.number(), type: z.literal('secret-phrase'), path: z.string(), hasPassphrase: z.boolean(), note: z.string() }),
+      z.object({ walletVersion: z.number(), type: z.literal('private-key'), note: z.string() }),
+      z.object({ walletVersion: z.undefined().optional(), type: z.string(), note: z.string(), umVersion: z.string().optional() }),
+    ])
+    .optional(),
+})
+
+function keystoreFileError(why: string): WalletError {
+  return new WalletError('INVALID_INPUT', "Can't read that file as a keystore", {
+    hint: `${why}. Give a v3 keystore (.json), such as a file from \`ethnym keystore encrypt\` or \`ethnym wallet export\`.`,
+  })
+}
+
+/** A keystore file for decryptSecret. Throws INVALID_INPUT when it can't be read, isn't JSON or isn't a keystore. */
+export async function readKeystoreFile(path: string): Promise<Keystore.Keystore & Partial<Pick<WalletKeystore, 'meta'>>> {
+  let text: string
+  try {
+    text = await readFile(path, 'utf8')
+  } catch (error) {
+    throw keystoreFileError(`${path} can't be read (${error instanceof Error ? error.message : String(error)})`)
+  }
+  let json: unknown
+  try {
+    json = JSON.parse(text)
+  } catch {
+    throw keystoreFileError(`${path} isn't JSON`)
+  }
+  const parsed = keystoreFileSchema.safeParse(json)
+  if (!parsed.success) throw keystoreFileError(`${path} isn't a keystore`)
+  return parsed.data
 }
 
 function requireName(name: string) {
@@ -342,7 +392,7 @@ function accountOrder(wallet: Wallet): [number, number, string] {
 export function walletAccounts(wallet: Wallet, wallets: Wallet[]): Wallet[] {
   return wallets
     .filter((w) => sharesSecret(w, wallet))
-    .sort((a, b) => {
+    .toSorted((a, b) => {
       const [x, y] = [accountOrder(a), accountOrder(b)]
       return x[0] - y[0] || x[1] - y[1] || x[2].localeCompare(y[2])
     })
@@ -441,16 +491,18 @@ const KNOWN_ERRORS: [RegExp, WalletError['code']][] = [
  * sentences meant for people, and gives those errors the CLI's stable codes.
  */
 export function withWalletErrors<T>(run: () => T): T {
-  const convert = (error: unknown): never => {
-    if (error instanceof WalletError) throw error
-    const message = error instanceof Error ? error.message : String(error)
-    const code = KNOWN_ERRORS.find(([pattern]) => pattern.test(message))?.[1] ?? 'INVALID_INPUT'
-    throw new WalletError(code, message.replace(/\.$/, ''))
-  }
   try {
     const result = run()
-    return result instanceof Promise ? (result.catch(convert) as T) : result
+    return result instanceof Promise ? (result.catch(toWalletError) as T) : result
   } catch (error) {
-    return convert(error)
+    return toWalletError(error)
   }
+}
+
+/** Throws a WalletError as it is, and any other error as one with the code its message matches. */
+function toWalletError(error: unknown): never {
+  if (error instanceof WalletError) throw error
+  const message = error instanceof Error ? error.message : String(error)
+  const code = KNOWN_ERRORS.find(([pattern]) => pattern.test(message))?.[1] ?? 'INVALID_INPUT'
+  throw new WalletError(code, message.replace(/\.$/, ''))
 }

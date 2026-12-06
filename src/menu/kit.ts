@@ -92,20 +92,22 @@ export async function walletPassword(wallet: Wallet, { always = false } = {}): P
   return askSecret(`Password for ${walletLabel(wallet)}`)
 }
 
+/** Asks for a wallet's password when it can't sign without one (or, with `alsoTouchId`, when Touch ID would). */
+async function passwordIfNeeded(w: Wallet | null, alsoTouchId: boolean, label: string): Promise<string | undefined> {
+  if (!w) return undefined
+  const route = await signsWithout(w)
+  return route === null || (alsoTouchId && route === 'touchid') ? askSecret(`Password for ${label}`) : undefined
+}
+
 /**
  * Signs with the wallet, and the gas station too when it pays: asks for each
  * password that's needed, and again for Touch ID's after a cancelled prompt.
  */
 export async function signWithPasswords<T>(wallet: Wallet, station: Wallet | null, sign: (password?: string, stationPassword?: string) => Promise<T>): Promise<T> {
-  const ask = async (w: Wallet | null, alsoTouchId: boolean, label: string) => {
-    if (!w) return undefined
-    const route = await signsWithout(w)
-    return route === null || (alsoTouchId && route === 'touchid') ? askSecret(`Password for ${label}`) : undefined
-  }
   // One after the other: two prompts can't share the terminal.
   const passwords = async (alsoTouchId: boolean) => {
-    const password = await ask(wallet, alsoTouchId, walletLabel(wallet))
-    return [password, await ask(station, alsoTouchId, station ? `the gas station, ${walletLabel(station)}` : '')] as const
+    const password = await passwordIfNeeded(wallet, alsoTouchId, walletLabel(wallet))
+    return [password, await passwordIfNeeded(station, alsoTouchId, station ? `the gas station, ${walletLabel(station)}` : '')] as const
   }
   try {
     return await sign(...(await passwords(false)))

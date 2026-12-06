@@ -142,5 +142,5 @@ export function decodeSafeDeployment(factory: Address, data: Hex): SafeSetup | u
  */
 export function isStandardSetup(setup: SafeSetup): boolean {
   const fields = ['factory', 'singleton', 'to', 'data', 'fallbackHandler', 'paymentToken', 'payment', 'paymentReceiver'] as const
-  return fields.every((field) => String(setup[field]).toLowerCase() === String(STANDARD_CONTRACTS[field]).toLowerCase())
+  return fields.every((field) => setup[field].toLowerCase() === STANDARD_CONTRACTS[field].toLowerCase())
 }

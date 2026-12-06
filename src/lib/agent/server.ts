@@ -58,7 +58,7 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
   async function handle(request: AgentRequest): Promise<AgentResponse> {
     switch (request.type) {
       case 'status':
-        return { ok: true, pid: process.pid, keys: [...keys.values()].map(({ address, label, expiresAt, confirm }) => ({ address, label, expiresAt, confirm })) }
+        return { ok: true, pid: process.pid, keys: [...keys.values()].map((k) => ({ address: k.address, label: k.label, expiresAt: k.expiresAt, confirm: k.confirm })) }
       case 'add': {
         const key = hexToBytes(request.privateKey)
         const address = getAddress(request.address)
@@ -97,7 +97,8 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
         return { ok: true }
       }
       case 'remove-all':
-        for (const [address, held] of [...keys.entries()]) {
+        // Deleting the entry being visited is safe while iterating a Map.
+        for (const [address, held] of keys) {
           await logLock(held, 'Locked')
           forget(address)
         }
@@ -183,6 +184,9 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
         const signed = await signBatchWith(privateKeyToAccount(bytesToHex(held.key)), batch)
         return { ok: true, signed }
       }
+      default:
+        // Requests arrive as JSON from other processes, so the type is only a promise.
+        throw new Error("The agent doesn't know this request")
     }
   }
 
@@ -208,9 +212,8 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
 
   const server = createServer((socket: Socket) => {
     let buffer = ''
-    socket.setEncoding('utf8')
-    socket.on('data', async (chunk: string) => {
-      buffer += chunk
+    /** Answers each complete line in the buffer, one request per line. */
+    const answerLines = async () => {
       let newline = buffer.indexOf('\n')
       while (newline >= 0) {
         const line = buffer.slice(0, newline)
@@ -224,16 +227,26 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
         if (!socket.destroyed) socket.write(`${JSON.stringify(response)}\n`)
         newline = buffer.indexOf('\n')
       }
+    }
+    socket.setEncoding('utf8')
+    socket.on('data', (chunk: string) => {
+      buffer += chunk
+      // handle() answers its own failures; one here means the answer can't be
+      // sent, so drop the connection rather than the agent and its keys.
+      answerLines().catch(() => socket.destroy())
     })
     socket.on('error', () => {})
   })
 
   let stopped = false
+  const idle = () => options.onIdle?.()
   function stop() {
     if (stopped) return
     stopped = true
     server.close()
-    rm(socketPath, { force: true }).finally(() => options.onIdle?.())
+    // A socket file that can't be removed is harmless: the next agent removes
+    // it before listening (above), so stopping goes on either way.
+    rm(socketPath, { force: true }).then(idle, idle)
   }
   // Started for an unlock that then failed: don't wait around.
   const firstKeyTimer = setTimeout(() => keys.size === 0 && stop(), options.firstKeyTimeoutMs ?? 30_000)

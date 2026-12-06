@@ -12,7 +12,7 @@ import { readNewPassword, readPassword } from '../lib/password'
 import { report } from '../lib/progress'
 import { canPrompt, promptSecret } from '../lib/prompt'
 import { describeScheme, parseScheme, toSlip39 } from '../lib/shamir-scheme'
-import { normalizeSecret, withWalletErrors } from '../lib/wallets'
+import { normalizeSecret, readKeystoreFile, withWalletErrors } from '../lib/wallets'
 import { passwordFileOption } from './shared'
 
 // ── Keystore tool ────────────────────────────────────────────────────────────
@@ -54,13 +54,7 @@ keystore.command('decrypt', {
   output: z.object({ type: z.string(), secret: z.string() }),
   run: async ({ args, options }) => {
     if (!canPrompt()) throw new WalletError('TTY_REQUIRED', 'Secrets are only shown at a terminal')
-    let json: Parameters<typeof decryptSecret>[0]
-    try {
-      json = JSON.parse(await readFile(args.file, 'utf8'))
-    } catch {
-      throw new WalletError('INVALID_INPUT', `${args.file} isn't a readable JSON file`)
-    }
-    if (!json || typeof json !== 'object' || !('crypto' in json)) throw new WalletError('INVALID_INPUT', "That file isn't a keystore")
+    const json = await readKeystoreFile(args.file)
     const password = await readPassword(options, args.file)
     const secret = withWalletErrors(() => decryptSecret(json, password))
     return { type: secret.type, secret: secretToString(secret) }

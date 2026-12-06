@@ -12,11 +12,12 @@ export const MESSAGE_MAX_BYTES = 1024
 export const PUBLIC_MESSAGE = 'Anyone can read the message, on-chain, for good.'
 
 /**
- * What a message can't hold: control characters (new lines and tabs are fine),
- * line separators, and the characters that reorder or hide text, which could
- * make a description read differently from what's signed.
+ * What a message can't hold: control characters (Unicode's Cc, U+0000 to U+001F
+ * and U+007F to U+009F; new lines and tabs are fine), line separators, and the
+ * characters that reorder or hide text, which could make a description read
+ * differently from what's signed.
  */
-const UNSAFE = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/
+const UNSAFE = /(?![\t\n])[\p{Cc}\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/u
 
 /** A message's bytes, or undefined for none (empty or blank). Throws INVALID_INPUT when it can't be sent. */
 export function encodeMessage(text: string | undefined): Hex | undefined {

@@ -38,7 +38,7 @@ import {
 } from '../lib/safe/proposals'
 import { executeSafeSend, prepareSafeSend, safeSendReviewLines } from '../lib/safe/safe-send'
 import { findSafe, loadSafes, removeSafe, setSafeNetwork } from '../lib/safe/safes'
-import { type Asset, explorerUrl } from '../lib/send'
+import type { Asset } from '../lib/send'
 import { loadWallets, resolveWallet } from '../lib/wallets'
 import { PUBLIC_MESSAGE } from '../lib/message'
 import { chainFrom, confirmOrYes, messageOption, passwordFileOption, speedOption, waitOption } from './shared'

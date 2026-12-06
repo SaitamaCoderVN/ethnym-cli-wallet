@@ -124,6 +124,11 @@ export function backupFileName(date = new Date(), { plain = false } = {}): strin
   return `ethnym-cli-backup-${plain ? 'plain-' : ''}${date.toISOString().slice(0, 10)}.json`
 }
 
+/** A merge's added and skipped counts, without the rest of its result. */
+function count({ added, skipped }: { added: number; skipped: number }) {
+  return { added, skipped }
+}
+
 function countsOf(contents: BackupContents) {
   return {
     wallets: contents.wallets.length,
@@ -251,7 +256,6 @@ export async function restoreBackup(contents: BackupContents): Promise<RestoreCo
     const selectable = contents.activeWalletAddress ? walletsWithAddress(contents.activeWalletAddress)[0] : undefined
     if (!state.activeWallet && selectable) writeDoc('state', { ...state, activeWallet: { id: selectable.id, address: selectable.address } })
 
-    const count = ({ added, skipped }: { added: number; skipped: number }) => ({ added, skipped })
     return {
       wallets: count(wallets),
       contacts: count(contacts),

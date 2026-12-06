@@ -186,7 +186,7 @@ export async function executeDelegation(
   }
   const hash = keccak256(signed)
   const sender = getAddress((gasStation ?? wallet).address)
-  const what = `${delegate ? `Delegated ${walletLabel(wallet)} to ${delegateText(delegate.address)}` : `Removed ${walletLabel(wallet)}'s delegation`}`
+  const what = delegate ? `Delegated ${walletLabel(wallet)} to ${delegateText(delegate.address)}` : `Removed ${walletLabel(wallet)}'s delegation`
   await broadcastRaw(network, signed)
   // Kept as pending until it's mined, so it can be sped up (pending.ts). It isn't a send: no history record.
   if (!isSessionWallet(wallet)) {

@@ -16,13 +16,13 @@ export async function rpc<T>(fn: () => Promise<T>): Promise<T> {
     return await fn()
   } catch (error) {
     if (!(error instanceof BaseError)) throw error
-    const http = error.walk((e) => typeof (e as { status?: unknown }).status === 'number') as (BaseError & { status: number; url?: string }) | null
-    if (http?.status === 402) {
+    const failed = error.walk((e) => typeof (e as { status?: unknown }).status === 'number') as (BaseError & { status: number; url?: string }) | null
+    if (failed?.status === 402) {
       throw new WalletError('OUT_OF_CREDITS', 'The zxstim-rpc account is out of credits', {
         hint: 'Buy more with `ethnym rpc pay` (it says how long the server takes to count a payment), or use the free tier again: `ethnym rpc logout`.',
       })
     }
-    if (http?.status === 401 && http.url && apiKeyIn(http.url)) {
+    if (failed?.status === 401 && failed.url && apiKeyIn(failed.url)) {
       throw new WalletError('KEY_REJECTED', "zxstim-rpc doesn't know this device's API key: it was revoked, or never registered", {
         hint: 'Sign in again: `ethnym rpc login`. Or use the free tier: `ethnym rpc logout`.',
       })
@@ -67,7 +67,7 @@ export function transportFor(url: string, options: { batch?: boolean } = {}): Ht
     },
   })
   if (!apiKey) return transport
-  return ((params: Parameters<HttpTransport>[0]) => {
+  return (params: Parameters<HttpTransport>[0]) => {
     const built = transport(params)
     const request = (async (args: unknown, opts: unknown) => {
       try {
@@ -77,7 +77,7 @@ export function transportFor(url: string, options: { batch?: boolean } = {}): Ht
       }
     }) as typeof built.request
     return { ...built, request }
-  }) as HttpTransport
+  }
 }
 
 /** Replaces an API key in an error and its causes, in place: their classes stay, so viem still decodes reverts from them. */

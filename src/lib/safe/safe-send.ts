@@ -206,7 +206,7 @@ async function pickSigners(
     .map((owner) => usable.find((w) => isAddressEqual(w.address as Address, owner)))
     .filter((w): w is Wallet => !!w)
   const rank = (w: Wallet) => (executor && isAddressEqual(w.address as Address, executor.address as Address) ? 0 : w.id === selectedId ? 1 : 2)
-  const ordered = [...byOwner].sort((a, b) => rank(a) - rank(b))
+  const ordered = byOwner.toSorted((a, b) => rank(a) - rank(b))
   if (ordered.length >= state.threshold) {
     const signers = ordered.slice(0, state.threshold)
     return { mode: 'execute', signers, executor: executor ?? signers[0]! }

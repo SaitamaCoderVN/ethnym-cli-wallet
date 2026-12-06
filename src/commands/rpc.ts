@@ -7,7 +7,7 @@ import { executePayment, PAY_CHAIN_NAMES, PAY_WAIT_TEXT, type PreparedPayment, p
 import { creditsSeen, freeAllowances, keyHashOf } from '../lib/rpc-usage'
 import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, selectRpc } from '../lib/settings-store'
 import { resolveWallet } from '../lib/wallets'
-import { showSettings, settingsOutput } from './settings'
+import { settingsOutput, showSettings } from './settings-show'
 import { chainFrom, chainOption, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const

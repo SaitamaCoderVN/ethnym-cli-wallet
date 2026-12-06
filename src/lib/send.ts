@@ -317,7 +317,7 @@ export async function prepareMessage(input: Omit<SendInput, 'asset' | 'amount' |
 }
 
 /** The call that sends `asset` from `from` to `to`. A native send's data is its message, if it has one. */
-export function sendCall(asset: Asset, from: Address, to: Address, value: bigint, message?: Hex | undefined): { to: Address; value: bigint; data?: Hex } {
+export function sendCall(asset: Asset, from: Address, to: Address, value: bigint, message?: Hex): { to: Address; value: bigint; data?: Hex } {
   if (asset.kind === 'native') return { to, value, ...(message ? { data: message } : {}) }
   if (asset.kind === 'erc20') return { to: getAddress(asset.token.address), value: 0n, data: transferData(to, value) }
   return { to: getAddress(asset.contract), value: 0n, data: encodeFunctionData({ abi: erc721Abi, functionName: 'safeTransferFrom', args: [from, to, asset.tokenId] }) }

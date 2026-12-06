@@ -278,7 +278,7 @@ function snapshotBeforeUpgrade(db: Database, home: string, from: number): string
   const old = readdirSync(dir)
     .filter((f) => /^ethnym-v\d+-.*\.db$/.test(f))
     .map((f) => ({ f, at: statSync(join(dir, f)).mtimeMs }))
-    .sort((a, b) => b.at - a.at || b.f.localeCompare(a.f))
+    .toSorted((a, b) => b.at - a.at || b.f.localeCompare(a.f))
     .slice(SNAPSHOTS_KEPT)
   for (const { f } of old) rmSync(join(dir, f), { force: true })
   return file

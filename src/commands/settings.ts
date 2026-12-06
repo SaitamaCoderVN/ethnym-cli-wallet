@@ -3,14 +3,12 @@ import { isAddress } from 'viem'
 import { WalletError } from '../lib/errors'
 import { LOG_ACTIONS, clearLogs, loadLogs } from '../lib/logs'
 import { ANSWER_TEXT, previewConfirmDialog } from '../lib/agent/preview'
-import { chainNames, chains, defaultRpcUrl } from '../lib/chains'
+import { chainNames, chains } from '../lib/chains'
 import { explorerUrl } from '../lib/send'
 import {
-  activeRpcFor,
   CONFIRM_STYLES,
   confirmPrefs,
   setConfirmPrefs,
-  defaultChain,
   loadSettings,
   setDefaultChain,
   setInteractiveMode,
@@ -18,62 +16,14 @@ import {
   setUpdateCheck,
   setOfflineMode,
 } from '../lib/settings-store'
-import { gasStationAddress, loadGasStation, setGasStation } from '../lib/gas-station'
+import { setGasStation } from '../lib/gas-station'
 import { rpcCommands } from './rpc'
-import { rpcAccount } from '../lib/rpc-account'
-import { walletLabel } from '@/lib/wallet-meta'
+import { gasStationSummary, settingsOutput, showSettings } from './settings-show'
 import { resolveWallet } from '../lib/wallets'
-import { chainFrom, chainOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
 
-export const settingsOutput = z.object({
-  chain: z.enum(chainNames).describe('Default chain'),
-  offline: z.boolean().describe('Offline mode: no network requests; sends are signed but not broadcast'),
-  ui: z.enum(['app', 'menu']).describe('What \`ethnym\` opens'),
-  logs: z.boolean().describe('Whether logs are kept (`ethnym logs`)'),
-  updateCheck: z.boolean().describe('Whether ethnym asks GitHub once a day for a newer release'),
-  gasStation: z
-    .object({ address: z.string(), label: z.string().nullable().describe("null when that wallet isn't saved here any more") })
-    .nullable()
-    .describe('The wallet that pays the gas for delegated wallets (`--gas-station`), or null'),
-  rpcs: z
-    .array(
-      z.object({
-        chain: z.enum(chainNames),
-        url: z.string().describe("The RPC's URL (a paid one without its key)"),
-        custom: z.boolean(),
-        paid: z.boolean().describe('Spends the signed-in zxstim-rpc account\'s credits (`ethnym rpc login`)'),
-      }),
-    )
-    .describe('The RPC each chain uses'),
-})
-
-export async function showSettings() {
-  const settings = await loadSettings()
-  const signedIn = rpcAccount() !== undefined
-  return {
-    chain: await defaultChain(),
-    offline: settings.offlineMode,
-    ui: settings.ui ?? 'app',
-    logs: settings.logs === true,
-    updateCheck: settings.updateCheck !== false,
-    gasStation: await gasStationSummary(),
-    rpcs: chainNames.map((chain) => {
-      const active = activeRpcFor(settings, chains[chain].id)
-      return { chain, url: active?.url ?? defaultRpcUrl(chain), custom: active !== null, paid: active === null && signedIn }
-    }),
-  }
-}
-
-async function gasStationSummary() {
-  const address = await gasStationAddress()
-  if (!address) return null
-  const wallet = await loadGasStation()
-  return { address, label: wallet ? walletLabel(wallet) : null }
-}
-
-export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
+export function registerSettingsCommands(cli: Cli.Cli) {
   const settings = Cli.create('settings', { description: 'Default chain, offline mode, logs, the gas station, and which RPC each chain uses' })
 
   settings.command('show', { description: 'Show the settings', mcp: readOnly, output: settingsOutput, run: showSettings })
@@ -104,7 +54,7 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
   })
 
   settings.command('ui', {
-    description: 'What \`ethnym\` with no arguments opens: the full-screen app (like the web wallet) or the menus',
+    description: 'What `ethnym` with no arguments opens: the full-screen app (like the web wallet) or the menus',
     args: z.object({ mode: z.enum(['app', 'menu']).describe('app: the full-screen app; menu: one question at a time') }),
     output: z.object({ ui: z.enum(['app', 'menu']) }),
     run: async ({ args }) => {
@@ -207,7 +157,7 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
             wallets: e.wallets ?? [],
             chain: e.chain ?? null,
             txHash: e.txHash ?? null,
-            explorerUrl: chainId !== undefined && e.txHash ? explorerUrl(chainId, e.txHash as `0x${string}`) : null,
+            explorerUrl: chainId !== undefined && e.txHash ? explorerUrl(chainId, e.txHash) : null,
           }
         }),
       }

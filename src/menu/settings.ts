@@ -34,8 +34,7 @@ import { touchIdStatus } from '../lib/touchid'
 import { hasTouchIdLink, linkTouchId, listTouchIdLinks, unlinkTouchId } from '../lib/touchid-link'
 import { applyUpdate, availableUpdate, checkForUpdate, NPM_UPDATE } from '../lib/update'
 import { gasStationAddress, loadGasStation, setGasStation } from '../lib/gas-station'
-import { loadWallets } from '../lib/wallets'
-import { normalizeSecret, withWalletErrors } from '../lib/wallets'
+import { loadWallets, normalizeSecret, readKeystoreFile, withWalletErrors } from '../lib/wallets'
 import { VERSION } from '../version'
 import type { Wallet } from '@/types/wallet'
 import type { MenuState } from '.'
@@ -58,7 +57,7 @@ export async function backupMenu() {
     const password = kind === 'encrypted' ? await newPassword('the backup') : ''
     const isDir = await stat(out).then((s) => s.isDirectory(), () => false)
     const file = resolve(isDir ? join(out, backupFileName(new Date(), { plain: kind === 'plain' })) : out)
-    const { counts } = await run(
+    await run(
       'Gathering wallets, contacts, settings, transactions and Safes…',
       async () => {
         const made = kind === 'plain' ? await createPlainBackup() : await createBackup(password)
@@ -68,11 +67,11 @@ export async function backupMenu() {
       },
       (made) => `Wrote ${file}: ${backupSummary(made.counts)}`,
     )
-    return void counts
+    return
   }
   if (action === 'restore') {
     const path = await askFile('Backup file (.json)')
-    const json = JSON.parse(await readFile(path, 'utf8').catch(() => '"unreadable"'))
+    const json: unknown = JSON.parse(await readFile(path, 'utf8').catch(() => '"unreadable"'))
     if (isPlainBackup(json)) {
       await run('Reading the backup…', async () => restoreBackup(openPlainBackup(json)), restoredSummary)
       return
@@ -95,12 +94,7 @@ export async function backupMenu() {
     return
   }
   const path = await askFile('Keystore file (.json)')
-  let json: Parameters<typeof decryptSecret>[0]
-  try {
-    json = JSON.parse(await readFile(path, 'utf8'))
-  } catch {
-    throw new WalletError('INVALID_INPUT', "Can't read that file as JSON")
-  }
+  const json = await readKeystoreFile(path)
   const password = await askSecret('Its password')
   const secret = await run('Decrypting the keystore…', async () => {
     await reportBeforeBlocking('Decrypting the keystore…')
