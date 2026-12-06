@@ -1,13 +1,16 @@
 import { Database } from 'bun:sqlite'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { RELEASE_BUILD } from '../version'
 import { join } from 'node:path'
 import { VERSION } from '../version'
 import { WalletError } from './errors'
 import { report } from './progress'
 
 /**
- * Where ethnym keeps its data: $ETHNYM_HOME, or ~/.ethnym. Everything is in one
+ * Where ethnym keeps its data: $ETHNYM_HOME, or ~/.ethnym. A dev build (not
+ * from `bun run build:all`) uses ~/.ethnym-dev instead, so it never touches an
+ * installed ethnym's wallets, or upgrades its database. Everything is in one
  * SQLite database there, ethnym.db, readable only by the user (it holds the
  * wallets' encrypted keys):
  *
@@ -35,7 +38,7 @@ import { report } from './progress'
  * all as JSON.
  */
 export function ethnymHome(): string {
-  return process.env.ETHNYM_HOME || join(homedir(), '.ethnym')
+  return process.env.ETHNYM_HOME || join(homedir(), RELEASE_BUILD ? '.ethnym' : '.ethnym-dev')
 }
 
 export type StoreDoc =

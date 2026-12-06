@@ -322,6 +322,8 @@ bun run build:all                    # every release target + dist/SHA256SUMS
 bun run build:native                 # macOS: ETHnym.app, the Touch ID helper, for running from source
 ```
 
+Dev builds (`bun run dev`, and `dist/ethnym` from `bun run build`) keep their data in `~/.ethnym-dev`, not `~/.ethnym`. An installed ethnym and the one you're working on never share wallets, the agent or the Touch ID helper, and a dev build can't upgrade the installed one's database past what it knows. Dev builds don't update themselves either. Only `bun run build:all`, which the release workflow runs, makes release builds. `ETHNYM_HOME` overrides both: `ETHNYM_HOME=~/.ethnym dist/ethnym …` runs a dev build on the real data, on purpose.
+
 ### Layout
 
 ```

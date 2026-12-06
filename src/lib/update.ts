@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { VERSION } from '../version'
+import { RELEASE_BUILD, VERSION } from '../version'
 import { agentRequest } from './agent/client'
 import { WalletError } from './errors'
 import { addLog } from './logs'
@@ -161,10 +161,13 @@ export function platformAsset(): string {
 
 export type Install = { kind: 'binary'; path: string } | { kind: 'npm'; path: string } | { kind: 'source' }
 
-/** How this ethnym was installed, which says how it updates: itself, with npm, or not at all (run from source). */
-export function currentInstall(execPath: string = process.execPath): Install {
+/**
+ * How this ethnym was installed, which says how it updates: itself, with npm,
+ * or not at all (run from source, or a dev build: see RELEASE_BUILD).
+ */
+export function currentInstall(execPath: string = process.execPath, release: boolean = RELEASE_BUILD): Install {
   const name = basename(execPath).replace(/\.exe$/i, '').toLowerCase()
-  if (name === 'bun' || name === 'node') return { kind: 'source' }
+  if (name === 'bun' || name === 'node' || !release) return { kind: 'source' }
   let path = execPath
   try {
     // Through a symlink to the file itself, which is what gets replaced.
@@ -203,7 +206,7 @@ export async function checkForUpdate(): Promise<UpdateCheck> {
 export async function applyUpdate(check: UpdateCheck): Promise<Installed & { agentRunning: boolean }> {
   if (!check.latest || !check.newer) throw new WalletError('UPDATE_FAILED', `ethnym ${VERSION} is the latest release`)
   if (check.install.kind === 'npm') throw new WalletError('UPDATE_FAILED', 'This ethnym was installed with npm, so npm updates it', { hint: `Run \`${NPM_UPDATE}\`.` })
-  if (check.install.kind === 'source') throw new WalletError('UPDATE_FAILED', 'This ethnym runs from source', { hint: 'Pull and rebuild it, or install a release.' })
+  if (check.install.kind === 'source') throw new WalletError('UPDATE_FAILED', 'This is a dev build of ethnym', { hint: 'Pull and rebuild it, or install a release.' })
   const installed = await installUpdate(check.latest, { target: check.install.path })
   try {
     rememberCheck(installed.to)
@@ -394,7 +397,7 @@ export function updateNotice(): string | undefined {
 /**
  * Whether the daily check runs: not turned off (`ethnym settings update-check
  * off`, or ETHNYM_NO_UPDATE_CHECK), not in offline mode, not in CI, and not
- * when running from source.
+ * in a dev build.
  */
 export async function updateChecksOn(): Promise<boolean> {
   if (process.env.ETHNYM_NO_UPDATE_CHECK || process.env.CI) return false

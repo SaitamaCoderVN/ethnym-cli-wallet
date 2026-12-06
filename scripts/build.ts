@@ -60,6 +60,8 @@ function touchIdHelper(app: string | undefined): Bun.BunPlugin {
   }
 }
 
+// --all builds the release binaries. The rest are dev builds, which keep their
+// data in ~/.ethnym-dev rather than ~/.ethnym (src/version.ts).
 const all = process.argv.includes('--all')
 
 // The version the binaries report: package.json's, unless ETHNYM_VERSION says
@@ -92,7 +94,7 @@ for (const target of all ? RELEASE_TARGETS : [undefined]) {
     // Embedded in the executable for readable stack traces (about 2 MB).
     sourcemap: 'inline',
     plugins: [noInkDevtools, touchIdHelper(app)],
-    define: { ETHNYM_BUILD_VERSION: JSON.stringify(version) },
+    define: { ETHNYM_BUILD_VERSION: JSON.stringify(version), ETHNYM_RELEASE_BUILD: JSON.stringify(all) },
   })
   if (!result.success) {
     for (const log of result.logs) console.error(log)

@@ -410,7 +410,7 @@ async function updateMenu() {
   )
   if (!check.newer) return
   if (check.install.kind !== 'binary') {
-    return p.log.info(check.install.kind === 'npm' ? `This ethnym was installed with npm: update with \`${NPM_UPDATE}\`.` : 'This ethnym runs from source: pull and rebuild it.')
+    return p.log.info(check.install.kind === 'npm' ? `This ethnym was installed with npm: update with \`${NPM_UPDATE}\`.` : 'This is a dev build: pull and rebuild it.')
   }
   if (!(await yes(`Update to ${check.latest!.version}? It's checked against the release's SHA256SUMS (and its build provenance, with gh logged in), then replaces ${check.install.path}.`, true))) return
   await run('Downloading…', () => applyUpdate(check), (done) =>

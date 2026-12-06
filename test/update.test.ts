@@ -1,9 +1,11 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import cli from '../src/cli'
 import { loadLogs } from '../src/lib/logs'
 import { setLogs, setOfflineMode, setUpdateCheck } from '../src/lib/settings-store'
+import { ethnymHome } from '../src/lib/store'
 import {
   applyUpdate,
   availableUpdate,
@@ -89,9 +91,25 @@ describe('versions and installs', () => {
   })
 
   test('tells a release binary from npm and from source', () => {
-    expect(currentInstall('/Users/me/.bun/bin/bun')).toEqual({ kind: 'source' })
-    expect(currentInstall('/usr/lib/node_modules/@ethnym/cli-linux-x64/bin/ethnym')).toMatchObject({ kind: 'npm' })
-    expect(currentInstall('/Users/me/.ethnym/bin/ethnym')).toEqual({ kind: 'binary', path: '/Users/me/.ethnym/bin/ethnym' })
+    expect(currentInstall('/Users/me/.bun/bin/bun', true)).toEqual({ kind: 'source' })
+    expect(currentInstall('/usr/lib/node_modules/@ethnym/cli-linux-x64/bin/ethnym', true)).toMatchObject({ kind: 'npm' })
+    expect(currentInstall('/Users/me/.ethnym/bin/ethnym', true)).toEqual({ kind: 'binary', path: '/Users/me/.ethnym/bin/ethnym' })
+  })
+
+  test('a dev build (`bun run build`) updates like source: it never turns itself into a release', () => {
+    expect(currentInstall('/Users/me/dev/ethnym-cli/dist/ethnym', false)).toEqual({ kind: 'source' })
+    expect(currentInstall('/Users/me/dev/ethnym-cli/dist/ethnym')).toEqual({ kind: 'source' })
+  })
+
+  test("a dev build keeps its data in ~/.ethnym-dev, apart from an installed ethnym's", () => {
+    const home = process.env.ETHNYM_HOME
+    try {
+      delete process.env.ETHNYM_HOME
+      expect(ethnymHome()).toBe(join(homedir(), '.ethnym-dev'))
+    } finally {
+      process.env.ETHNYM_HOME = home
+    }
+    expect(ethnymHome()).toBe(home!)
   })
 
   test('picks the build for this machine, as the installer does', () => {
@@ -221,7 +239,7 @@ describe('ethnym update', () => {
     expect((await run(['update', '--check'])).data).toMatchObject({ current: VERSION, latest: '9.9.9', updateAvailable: true, updated: false, install: 'source' })
     expect((await run(['update'])).data).toMatchObject({ code: 'TTY_REQUIRED' })
     // From source, even --yes only says how.
-    expect((await run(['update', '--yes'])).data).toMatchObject({ code: 'UPDATE_FAILED', message: 'This ethnym runs from source' })
+    expect((await run(['update', '--yes'])).data).toMatchObject({ code: 'UPDATE_FAILED', message: 'This is a dev build of ethnym' })
     release.tag = `v${VERSION}`
     expect((await run(['update'])).data).toMatchObject({ updateAvailable: false, note: `ethnym ${VERSION} is the latest release` })
   })

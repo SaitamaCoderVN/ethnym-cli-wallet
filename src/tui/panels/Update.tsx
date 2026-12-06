@@ -43,7 +43,7 @@ export function UpdatePanel() {
           if (!found.latest) return { tone: 'info', text: 'No release is published yet' }
           if (!found.newer) return { tone: 'ok', text: `ethnym ${VERSION} is the latest release` }
           if (found.install.kind === 'npm') return { tone: 'info', text: `ethnym ${found.latest.version} is out. This one was installed with npm: update with \`${NPM_UPDATE}\`.` }
-          if (found.install.kind === 'source') return { tone: 'info', text: `ethnym ${found.latest.version} is out. This one runs from source: pull and rebuild it.` }
+          if (found.install.kind === 'source') return { tone: 'info', text: `ethnym ${found.latest.version} is out. This is a dev build: pull and rebuild it.` }
           return { tone: 'info', text: `ethnym ${found.latest.version} is out. Enter updates.` }
         })
       }
