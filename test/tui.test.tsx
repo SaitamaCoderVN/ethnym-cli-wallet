@@ -276,7 +276,8 @@ describe('the interactive UI', () => {
       await app.waitFor('Gas station: none')
       await app.press(DOWN, ENTER)
       await app.waitFor('Second is the gas station')
-      expect(app.frame()).toContain('Second (gas station)')
+      // The wallet list reloads after the message shows.
+      await app.waitFor('Second (gas station)')
 
       await app.press('7')
       await app.waitFor('Network fee paid by: Anvil')
