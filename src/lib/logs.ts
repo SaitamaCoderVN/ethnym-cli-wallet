@@ -62,6 +62,10 @@ export const LOG_ACTIONS = [
   'send.speed-up',
   'send.cancel',
   'send.replace',
+  'rpc.sign-in',
+  'rpc.sign-out',
+  'rpc.new-key',
+  'rpc.pay',
 ] as const
 
 export type LogAction = (typeof LOG_ACTIONS)[number]

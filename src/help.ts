@@ -88,7 +88,7 @@ export const SECTIONS: { title: string; commands: [name: string, summary: string
     title: 'Settings',
     commands: [
       ['settings', 'Default chain, offline mode, the gas station, logs and update checks'],
-      ['rpc', 'Use your own RPC endpoints instead of rpc.zxstim.com'],
+      ['rpc', 'Which RPC each chain uses: your own, or zxstim-rpc, free or with prepaid credits (sign in, pay, check, get the key)'],
       ['logs', 'What was done with ethnym on this device (off by default)'],
       ['update', 'Update ethnym to the latest release'],
     ],

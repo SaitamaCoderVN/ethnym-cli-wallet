@@ -6,8 +6,11 @@ import { accountPrivateKey } from '../lib/account-key'
 import { agentRequest, ensureAgent, unwrap } from '../lib/agent/client'
 import { type BackupCounts, backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../lib/backup'
 import { ANSWER_TEXT, previewConfirmDialog } from '../lib/agent/preview'
-import { chainNames, chains, defaultRpcUrl } from '../lib/chains'
+import { chainNames, chains, defaultRpcUrl, paidRpcUrl } from '../lib/chains'
 import { WalletError } from '../lib/errors'
+import { creditsSeen, describeCredits, describeFreeAllowance, freeAllowanceFor, keyHashOf } from '../lib/rpc-usage'
+import { checkCredits, newKey, rpcAccount, signIn, signOut } from '../lib/rpc-account'
+import { executePayment, PAY_CHAIN_NAMES, PAY_CHAINS, PAY_WAIT_TEXT, type PayChain, type PayToken, payOptions, preparePayment } from '../lib/rpc-pay'
 import { report, reportBeforeBlocking } from '../lib/progress'
 import {
   activeRpcFor,
@@ -34,6 +37,7 @@ import { gasStationAddress, loadGasStation, setGasStation } from '../lib/gas-sta
 import { loadWallets } from '../lib/wallets'
 import { normalizeSecret, withWalletErrors } from '../lib/wallets'
 import { VERSION } from '../version'
+import type { Wallet } from '@/types/wallet'
 import type { MenuState } from '.'
 import { ask, askFile, askSecret, choose, newPassword, p, run, showPrivately, walletPassword, yes } from './kit'
 
@@ -207,11 +211,68 @@ async function rpcMenu(state: MenuState) {
   const chainId = chains[state.chain].id
   const saved = settings.rpcList.filter((r) => r.chainId === chainId)
   const current = activeRpcFor(settings, chainId)
+  const account = rpcAccount()
+  // From the RPC's last answers (rpc-usage.ts): no request.
+  if (account) {
+    const credits = creditsSeen(keyHashOf(account.apiKey))
+    p.log.info(`zxstim-rpc account of ${account.address}: ${credits ? describeCredits(credits) : 'credits not seen yet'}`)
+  }
+  // Out of credits, the paid route sends calls to the free tier.
+  const outOfCredits = account && creditsSeen(keyHashOf(account.apiKey))?.remaining === 0
+  const allowance = account && !current && !outOfCredits ? undefined : freeAllowanceFor(current?.url ?? defaultRpcUrl(state.chain))
+  if (allowance) p.log.info(describeFreeAllowance(allowance))
   const pick = await choose(`RPCs for ${state.chain}`, [
+    ...(account
+      ? [
+          { value: 'credits', label: 'Check the credits', hint: 'asks zxstim-rpc, which looks for new payments first' },
+          { value: 'pay', label: 'Buy credits…', hint: `ETH, USDC or USDT on ${PAY_CHAIN_NAMES.join(', ')}` },
+          { value: 'key', label: 'Show the API key…', hint: 'to use the credits in another wallet' },
+          { value: 'new-key', label: 'Replace the API key…', hint: 'revokes this one' },
+          { value: 'logout', label: 'Sign out of zxstim-rpc', hint: 'back to the free tier; the credits stay' },
+        ]
+      : [{ value: 'login', label: 'Sign in to zxstim-rpc for credits…', hint: state.active ? `with ${walletLabel(state.active)}` : 'select a wallet first' }]),
     { value: 'add', label: 'Add an RPC…' },
     ...saved.map((r) => ({ value: r.id, label: `${r.name ?? 'custom'}${current?.id === r.id ? ' (in use)' : ''}`, hint: r.url })),
-    ...(current ? [{ value: 'reset', label: 'Go back to rpc.zxstim.com' }] : []),
+    ...(current ? [{ value: 'reset', label: 'Go back to zxstim-rpc' }] : []),
   ])
+  if (pick === 'login' || pick === 'pay' || pick === 'new-key') {
+    const wallet = pick === 'new-key' ? state.wallets.find((w) => w.address.toLowerCase() === account?.address.toLowerCase()) : state.active
+    if (!wallet) {
+      throw new WalletError('WALLET_NOT_FOUND', pick === 'new-key' ? "The account's wallet isn't saved here" : 'Select a wallet first')
+    }
+    if (isPasskeyWallet(wallet)) throw new WalletError('PASSKEY_UNSUPPORTED', 'Passkey wallets only sign in the web wallet')
+    if (pick === 'login') {
+      p.log.info('The wallet signs a fixed message (nothing on-chain): the same account in any wallet or app that signs it.')
+      const password = await walletPassword(wallet)
+      await run(`Signing in with ${walletLabel(wallet)}…`, () => signIn(wallet, { password }), () => 'Signed in: chains without a custom RPC now spend its credits')
+      return
+    }
+    if (pick === 'new-key') {
+      if (!(await yes('Wallets using the current key stop working. Replace it?', false))) return
+      const password = await walletPassword(wallet)
+      await run('Replacing the API key…', () => newKey({ password }), (k) => `Now on key ${k.keyIndex}; the old one is revoked`)
+      return
+    }
+    return payMenu(state, wallet)
+  }
+  if (pick === 'credits') {
+    await run('Asking zxstim-rpc for the balance…', () => checkCredits(), (c) => describeCredits(c))
+    return
+  }
+  if (pick === 'key') {
+    const key = rpcAccount()!.apiKey
+    return showPrivately('zxstim-rpc API key: anyone with it spends the credits', [
+      key,
+      '',
+      ...chainNames.map((chain) => `${chain}: ${paidRpcUrl(chain, key)}`),
+      '',
+      'Paste a URL into another wallet as its RPC. To stop one, replace the key.',
+    ])
+  }
+  if (pick === 'logout') {
+    await signOut()
+    return p.log.success('Signed out: chains use the free tier again. `Sign in` gets the account back.')
+  }
   if (pick === 'add') {
     const url = await ask('URL (http or https)')
     const name = await ask('Name', { optional: true, placeholder: 'Alchemy' })
@@ -221,7 +282,7 @@ async function rpcMenu(state: MenuState) {
   }
   if (pick === 'reset') {
     await resetRpc(state.chain)
-    return p.log.success(`${state.chain} uses rpc.zxstim.com again`)
+    return p.log.success(`${state.chain} uses zxstim-rpc again`)
   }
   const entry = saved.find((r) => r.id === pick)!
   const what = await choose(entry.name ?? entry.url, [
@@ -231,6 +292,27 @@ async function rpcMenu(state: MenuState) {
   if (what === 'use') await useRpc(entry.id)
   else await removeRpc(entry.id)
   p.log.success(what === 'use' ? `${state.chain} now uses ${entry.url}` : 'Removed')
+}
+
+/** Buys credits: a chain, a token, a fixed amount, then the payment after a look at what it does. */
+async function payMenu(state: MenuState, wallet: Wallet) {
+  p.log.info(`$1 buys 10,000 credits (1 credit = 1 call). ${PAY_WAIT_TEXT}`)
+  const chain = await choose<PayChain>(
+    'On which chain?',
+    PAY_CHAIN_NAMES.map((c) => ({ value: c, label: c, hint: `counted ${PAY_CHAINS[c].confirmSec} s after it's mined` })),
+    (PAY_CHAIN_NAMES as readonly string[]).includes(state.chain) ? (state.chain as PayChain) : 'base',
+  )
+  const options = payOptions(chain)
+  const token = await choose<PayToken>('Pay with', options.map((o) => ({ value: o.token, label: o.symbol })))
+  const { symbol, tiers } = options.find((o) => o.token === token)!
+  const amount = await choose('How much?', tiers.map((t) => ({ value: t, label: `${t} ${symbol}` })))
+  const prepared = await run('Preparing the payment…', () => preparePayment({ payer: wallet, chain, token, amount }), () => 'Ready')
+  p.note(prepared.lines.join('\n'), 'Payment')
+  if (!(await yes('Sign and send?', false))) return
+  const password = await walletPassword(wallet)
+  await run('Paying…', () => executePayment(prepared, { password }), (r) =>
+    r.credits ? `Paid: ${r.hash}. ${describeCredits(r.credits)}${r.credited === false ? ' (not counted yet: check again in a minute)' : ''}` : `Paid: ${r.hash}`,
+  )
 }
 
 async function unlockMenu(state: MenuState) {

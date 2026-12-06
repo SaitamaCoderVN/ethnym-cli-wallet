@@ -1,12 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import { stripVTControlCharacters } from 'node:util'
 import { render } from 'ink-testing-library'
-import { parseEther } from 'viem'
+import { keccak256, parseEther } from 'viem'
 import { encryptSecretPhrase } from '@/lib/ethnym-wallet'
 import { forgetSessionSecrets } from '@/lib/session-secrets'
 import { createShamirBackup, openShamirWallet, shamirWalletAccount } from '@/lib/shamir-wallet'
 import { addContact } from '../src/lib/contacts'
 import { addRpc, useRpc } from '../src/lib/settings-store'
+import { writeDoc } from '../src/lib/store'
 import { setPollingInterval } from '../src/lib/network'
 import { executeSend, prepareSend } from '../src/lib/send'
 import { insertWallets } from '../src/lib/wallet-table'
@@ -497,6 +498,40 @@ describe('the interactive UI', () => {
       app.done()
     }
   })
+
+  test("settings: the RPC panel shows the free calls left today, from the RPC's last answer", async () => {
+    const app = await renderApp()
+    try {
+      writeDoc('rpc-usage', { free: { [new URL(app.chain.url).host]: { remaining: 8766, limit: 10000, seenAt: Date.now() } } })
+      await app.press('5', TAB)
+      await app.waitFor('8,766 of 10,000 free calls left today')
+    } finally {
+      app.done()
+    }
+  })
+
+  test('settings: the RPC panel shows the zxstim-rpc account, its credits and, on v, the key; L signs out', async () => {
+    await withAnvil()
+    const apiKey = `0x${'ab'.repeat(32)}` as const
+    const app = await renderApp()
+    try {
+      writeDoc('rpc-account', { address: ANVIL[0], accountId: `0x${'01'.repeat(32)}`, keyIndex: 0, apiKey, viewKey: `0x${'02'.repeat(32)}`, signedInAt: new Date().toISOString() })
+      writeDoc('rpc-usage', { credits: { [keccak256(apiKey)]: { remaining: 49_123, seenAt: Date.now() } } })
+      await app.press('5', TAB)
+      await app.waitFor('49,123 credits left')
+      expect(app.frame()).toContain(`zxstim-rpc account: Anvil ${ANVIL[0]}`)
+      expect(app.frame()).not.toContain(apiKey)
+      await app.press('v')
+      await app.waitFor(apiKey)
+      expect(app.frame()).toContain('the RPC URL is https://rpc.zxstim.com/rpc/ethereum/ then the key')
+      await app.press('L')
+      await app.waitFor('Signed out')
+      await app.waitFor('l signs in with the selected wallet')
+      expect(app.frame()).not.toContain(apiKey)
+    } finally {
+      app.done()
+    }
+  }, 20_000)
 
   test('o logs out: the wallet stays saved but is no longer selected', async () => {
     await withAnvil()

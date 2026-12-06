@@ -52,6 +52,10 @@ export type WalletErrorCode =
   | 'TOUCHID_CANCELLED'
   | 'TOUCHID_TIMEOUT'
   | 'TOUCHID_LINK_BROKEN'
+  // zxstim-rpc credits (rpc-account.ts)
+  | 'NOT_SIGNED_IN'
+  | 'OUT_OF_CREDITS'
+  | 'KEY_REJECTED'
 
 /**
  * An expected failure with a stable code that agents can branch on.

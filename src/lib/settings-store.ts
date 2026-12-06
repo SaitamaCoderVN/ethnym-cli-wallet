@@ -1,6 +1,6 @@
 import { createPublicClient, http } from 'viem'
 import type { RpcEntry, WalletSettings } from '@/types/setting'
-import { type ChainName, chainList, chainNames, chains, defaultRpcUrl } from './chains'
+import { type ChainName, chainList, chainNames, chains, defaultRpcUrl, paidRpcUrl } from './chains'
 import { WalletError } from './errors'
 import { hostOf, report } from './progress'
 import { addLog } from './logs'
@@ -153,10 +153,17 @@ export function activeRpcFor(settings: Settings, chainId: number): RpcEntry | nu
   return settings.activeRpcs?.[String(chainId)] ?? null
 }
 
-/** The RPC URL for a chain: an override (--rpc), the chain's active custom RPC, or zxstim-rpc. */
+/**
+ * The RPC URL for a chain: an override (--rpc), the chain's active custom RPC,
+ * or zxstim-rpc: its paid route when an account is signed in (rpc-account.ts),
+ * else the free one. A paid URL holds the API key: show only its host.
+ */
 export async function rpcUrlFor(chain: ChainName, override?: string): Promise<string> {
   if (override) return override
-  return activeRpcFor(await loadSettings(), chains[chain].id)?.url ?? defaultRpcUrl(chain)
+  const custom = activeRpcFor(await loadSettings(), chains[chain].id)?.url
+  if (custom) return custom
+  const apiKey = readDoc<{ apiKey?: string } | null>('rpc-account', null)?.apiKey
+  return apiKey ? paidRpcUrl(chain, apiKey) : defaultRpcUrl(chain)
 }
 
 /** The web wallet's check for an RPC URL. Returns the problem, or null. */

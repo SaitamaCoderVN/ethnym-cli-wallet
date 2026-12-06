@@ -22,6 +22,8 @@ export type SignerOptions = PasswordSource & {
   passphrase?: string | undefined
   /** For the agent's confirmation dialog: the token being sent. */
   hint?: { symbol?: string | undefined; decimals?: number | undefined }
+  /** Open the wallet here even if the agent holds it: the agent signs only transactions, not messages. */
+  noAgent?: boolean | undefined
 }
 
 /** A signature can wait for the person at the desktop (--confirm). */
@@ -55,7 +57,7 @@ export type AuthorizationRequest = { contract: Address; chainId: number; nonce: 
  * linked SSH key, Touch ID, or a prompt at a terminal.
  */
 export async function walletSigner(wallet: Wallet, options: SignerOptions = {}): Promise<WalletSigner> {
-  const status = await agentRequest({ type: 'status' }).catch(() => undefined)
+  const status = options.noAgent ? undefined : await agentRequest({ type: 'status' }).catch(() => undefined)
   const held = status?.ok ? status.keys?.find((k) => k.address.toLowerCase() === wallet.address.toLowerCase()) : undefined
   if (held) {
     const address = wallet.address as Address

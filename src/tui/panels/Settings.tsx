@@ -6,9 +6,12 @@ import { accountPrivateKey } from '../../lib/account-key'
 import { agentRequest, ensureAgent, unwrap } from '../../lib/agent/client'
 import type { AgentKey } from '../../lib/agent/protocol'
 import { chainNames, chains, defaultRpcUrl } from '../../lib/chains'
+import { creditsSeen, describeCredits, describeFreeAllowance, freeAllowanceFor, keyHashOf } from '../../lib/rpc-usage'
+import { checkCredits, rpcAccount, signIn, signOut } from '../../lib/rpc-account'
+import { executePayment, PAY_CHAIN_NAMES, PAY_CHAINS, PAY_WAIT_TEXT, type PayChain, type PayToken, payOptions, type PreparedPayment, preparePayment } from '../../lib/rpc-pay'
 import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, useRpc } from '../../lib/settings-store'
 import { linkSshKey, listSshLinks, pickSshKey, type SshLinkSummary, unlinkSshKey } from '../../lib/ssh-link'
-import { Form, type FormValues } from '../components/Form'
+import { type Field, Form, type FormValues } from '../components/Form'
 import { Menu } from '../components/Menu'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
@@ -45,61 +48,96 @@ export function NetworkPanel() {
   )
 }
 
-/** Custom RPCs for the current chain. */
+/** The current chain's RPC: custom ones, or zxstim-rpc, free or with the signed-in account's credits. */
 export function RpcPanel() {
   const app = useAppState()
   const { active, setHint } = usePanel()
   const [rpcs, setRpcs] = useState<RpcEntry[]>([])
   const [current, setCurrent] = useState<RpcEntry | null>(null)
   const [cursor, setCursor] = useState(0)
-  const [adding, setAdding] = useState(false)
+  const [mode, setMode] = useState<'view' | 'add' | 'login' | 'pay' | 'review'>('view')
+  const [review, setReview] = useState<{ prepared: PreparedPayment; password: string }>()
+  const [showKey, setShowKey] = useState(false)
   const [status, setStatus] = useState<Status>()
   const [busy, setBusy] = useState<string>()
+  const [known, setKnown] = useState<string>()
   const chainId = chains[app.chain].id
+  const wallet = app.active
+  const account = rpcAccount()
 
-  useEffect(() => setHint(adding ? undefined : 'enter use · a add · x remove · d back to the default'), [adding, setHint])
+  useEffect(
+    () =>
+      setHint(
+        mode === 'review'
+          ? 'enter pay · esc cancel'
+          : mode !== 'view'
+            ? undefined
+            : `enter use · a add · x remove · d back to zxstim-rpc · ${account ? 'c credits · p pay · v view the key · L sign out' : 'l sign in for credits'}`,
+      ),
+    [mode, setHint, account],
+  )
   useEffect(() => {
     loadSettings().then((s) => {
       setRpcs(s.rpcList.filter((r) => r.chainId === chainId))
       setCurrent(activeRpcFor(s, chainId))
     })
-  }, [chainId, app.revision])
+    if (wallet) knownPassword(wallet).then(setKnown)
+  }, [chainId, app.revision, wallet])
 
-  const act = async (run: () => Promise<string>) => {
+  const act = async (first: string, run: () => Promise<string>) => {
     try {
-      setStatus({ tone: 'ok', text: await run() })
+      setStatus({ tone: 'ok', text: await track(setBusy, first, run) })
+      setMode('view')
       app.refresh()
     } catch (e) {
       setStatus({ tone: 'error', text: errorText(e) })
+    } finally {
+      setBusy(undefined)
     }
   }
 
   useInput(
     (input, key) => {
+      if (mode === 'review' && review) {
+        if (key.escape) return (setMode('view'), setReview(undefined))
+        if (key.return) {
+          return act('Paying…', async () => {
+            const result = await executePayment(review.prepared, { password: review.password })
+            setReview(undefined)
+            return `Paid ${review.prepared.amount} ${review.prepared.symbol}: ${result.hash}. ${result.note}`
+          })
+        }
+        return
+      }
       const moved = moveCursor(input, key, cursor, rpcs.length)
       if (moved !== undefined) return setCursor(moved)
       const rpc = rpcs[cursor]
-      if (input === 'a') return setAdding(true)
-      if (input === 'd') return act(async () => (await resetRpc(app.chain), `${app.chain} uses rpc.zxstim.com again`))
-      if (key.return && rpc) return act(async () => (await useRpc(rpc.id), `${app.chain} now uses ${rpc.name ?? rpc.url}`))
-      if (input === 'x' && rpc) return act(async () => (await removeRpc(rpc.id), `Removed ${rpc.name ?? rpc.url}`))
+      if (input === 'a') return setMode('add')
+      if (input === 'd') return act('Saving…', async () => (await resetRpc(app.chain), `${app.chain} uses zxstim-rpc again`))
+      if (key.return && rpc) return act('Saving…', async () => (await useRpc(rpc.id), `${app.chain} now uses ${rpc.name ?? rpc.url}`))
+      if (input === 'x' && rpc) return act('Removing…', async () => (await removeRpc(rpc.id), `Removed ${rpc.name ?? rpc.url}`))
+      if (input === 'l' || (input === 'p' && account)) {
+        if (!wallet) return setStatus({ tone: 'error', text: 'Select a wallet first' })
+        if (isPasskeyWallet(wallet)) return setStatus({ tone: 'error', text: 'Passkey wallets only sign in the web wallet' })
+        if (input === 'p' && !(app.chain in PAY_CHAINS)) {
+          return setStatus({ tone: 'error', text: `Credits are bought on ${PAY_CHAIN_NAMES.join(', ')}: switch the chain in Network first. Testnet payments buy nothing.` })
+        }
+        return setMode(input === 'l' ? 'login' : 'pay')
+      }
+      if (!account) return
+      if (input === 'c') return act('Asking for the balance…', async () => describeCredits(await checkCredits()))
+      if (input === 'v') return setShowKey((shown) => !shown)
+      if (input === 'L') return act('Signing out…', async () => (await signOut(), 'Signed out: chains use the free tier again'))
     },
-    { isActive: active && !adding },
+    { isActive: active && (mode === 'view' || mode === 'review') && !busy },
   )
 
-  if (adding) {
-    const submit = async (v: FormValues) => {
-      try {
-        const entry = await track(setBusy, 'Saving the RPC…', () => addRpc({ url: v.url ?? '', name: v.name, chain: app.chain }))
-        setStatus({ tone: 'ok', text: `Saved ${entry.name ?? entry.url}. Enter on it to use it.` })
-        setAdding(false)
-        app.refresh()
-      } catch (e) {
-        setStatus({ tone: 'error', text: errorText(e) })
-      } finally {
-        setBusy(undefined)
-      }
-    }
+  if (mode === 'add') {
+    const submit = (v: FormValues) =>
+      act('Saving the RPC…', async () => {
+        const entry = await addRpc({ url: v.url ?? '', name: v.name, chain: app.chain })
+        return `Saved ${entry.name ?? entry.url}. Enter on it to use it.`
+      })
     return (
       <Box flexDirection="column" gap={1}>
         <Text bold>New RPC for {app.chain}</Text>
@@ -109,7 +147,7 @@ export function RpcPanel() {
             { key: 'name', label: 'Name', kind: 'text', optional: true, placeholder: 'Alchemy' },
           ]}
           onSubmit={submit}
-          onCancel={() => setAdding(false)}
+          onCancel={() => setMode('view')}
           busy={busy}
           error={status?.tone === 'error' ? status.text : undefined}
           submitLabel="Save"
@@ -118,13 +156,108 @@ export function RpcPanel() {
     )
   }
 
+  if ((mode === 'login' || mode === 'pay') && wallet) {
+    const asks = needsPassword(wallet) && known === undefined
+    const password = asks ? [{ key: 'password', label: `Password for ${walletLabel(wallet)}`, kind: 'secret' as const }] : []
+    const passwordOf = async (v: FormValues) => (!needsPassword(wallet) ? '' : asks ? await passwordFor(wallet, v.password, undefined) : (known ?? ''))
+    if (mode === 'login') {
+      const submit = (v: FormValues) =>
+        act(`Signing in with ${walletLabel(wallet)}…`, async () => {
+          const summary = await signIn(wallet, { password: await passwordOf(v) })
+          return `Signed in with ${summary.wallet ?? summary.address}: every chain without a custom RPC now spends its credits. p buys some.`
+        })
+      return (
+        <Box flexDirection="column" gap={1}>
+          <Text bold>Sign in to zxstim-rpc with {walletLabel(wallet)}</Text>
+          <Text dimColor>The wallet signs a fixed message (nothing on-chain): the same account in any wallet or app that signs it.</Text>
+          <Form fields={password} onSubmit={submit} onCancel={() => setMode('view')} busy={busy} error={status?.tone === 'error' ? status.text : undefined} submitLabel="Sign in" />
+        </Box>
+      )
+    }
+    const chain = app.chain as PayChain
+    const options = payOptions(chain)
+    const fields = (v: FormValues): Field[] => {
+      const token = options.find((o) => o.token === v.token) ?? options[0]!
+      return [
+        { key: 'token', label: 'Pay with', kind: 'choice', options: options.map((o) => ({ label: o.symbol, value: o.token })) },
+        { key: `amount-${token.token}`, label: 'Amount', kind: 'choice', options: token.tiers.map((t) => ({ label: `${t} ${token.symbol}`, value: t })) },
+        ...password,
+      ]
+    }
+    // Prepares, then shows what it will do: enter on that screen signs and sends.
+    const submit = async (v: FormValues) => {
+      const token = (v.token ?? options[0]!.token) as PayToken
+      const amount = v[`amount-${token}`] ?? options.find((o) => o.token === token)!.tiers[0]!
+      try {
+        const password = await passwordOf(v)
+        const prepared = await track(setBusy, 'Preparing the payment…', () => preparePayment({ payer: wallet, chain, token, amount }))
+        setStatus(undefined)
+        setReview({ prepared, password })
+        setMode('review')
+      } catch (e) {
+        setStatus({ tone: 'error', text: errorText(e) })
+      } finally {
+        setBusy(undefined)
+      }
+    }
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Text bold>Buy zxstim-rpc credits on {chain}, from {walletLabel(wallet)}</Text>
+        <Text dimColor>$1 buys 10,000 credits (1 credit = 1 call). {PAY_WAIT_TEXT}</Text>
+        <Form fields={fields} onSubmit={submit} onCancel={() => setMode('view')} busy={busy} error={status?.tone === 'error' ? status.text : undefined} submitLabel="Review" />
+      </Box>
+    )
+  }
+
+  if (mode === 'review' && review) {
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column">
+          {review.prepared.lines.map((line) => (
+            <Text key={line}>{line}</Text>
+          ))}
+        </Box>
+        {busy ? <Text color="yellow">{busy}</Text> : <Text dimColor>enter signs and sends · esc cancels</Text>}
+        {status?.tone === 'error' && <Text color="red">{status.text}</Text>}
+      </Box>
+    )
+  }
+
+  // From the RPC's last answers (rpc-usage.ts): no request.
+  const paid = account && !current
+  const credits = account ? creditsSeen(keyHashOf(account.apiKey)) : undefined
+  // Out of credits, the paid route sends calls to the free tier.
+  const allowance = paid && credits?.remaining !== 0 ? undefined : freeAllowanceFor(current?.url ?? defaultRpcUrl(app.chain))
+  const owner = account && app.wallets.find((w) => w.address.toLowerCase() === account.address.toLowerCase())
   return (
     <Box flexDirection="column" gap={1}>
       <Box flexDirection="column">
         <Text>
-          {app.chain} uses <Text color="cyan">{current?.name ?? (current ? 'custom' : 'default')}</Text>
+          {app.chain} uses{' '}
+          <Text color="cyan">
+            {current?.name ?? (current ? 'custom' : !paid ? 'zxstim-rpc, free' : credits?.remaining === 0 ? 'zxstim-rpc, free until you buy credits' : 'zxstim-rpc, paid')}
+          </Text>
         </Text>
         <Text dimColor>{current?.url ?? defaultRpcUrl(app.chain)}</Text>
+        {allowance ? <Text color={allowance.refused ? 'yellow' : undefined}>{describeFreeAllowance(allowance)}</Text> : null}
+        {account ? (
+          <>
+            <Text>
+              zxstim-rpc account: {owner ? `${walletLabel(owner)} ` : ''}
+              {account.address}
+            </Text>
+            <Text>Credits: {credits ? describeCredits(credits) : <Text dimColor>not seen yet (c asks)</Text>}</Text>
+          </>
+        ) : (
+          <Text dimColor>Prepaid credits: l signs in with the selected wallet.</Text>
+        )}
+        {account && showKey ? (
+          <>
+            <Text dimColor>API key (anyone with it spends the credits; v hides it):</Text>
+            <Text color="yellow">{account.apiKey}</Text>
+            <Text dimColor>In another wallet, the RPC URL is {defaultRpcUrl(app.chain)}/ then the key.</Text>
+          </>
+        ) : null}
       </Box>
       <ScrollList
         index={cursor}
@@ -141,7 +274,7 @@ export function RpcPanel() {
           ),
         }))}
       />
-      {status && <Text color={toneColor[status.tone]}>{status.text}</Text>}
+      {busy ? <Text color="yellow">{busy}</Text> : status && <Text color={toneColor[status.tone]}>{status.text}</Text>}
     </Box>
   )
 }

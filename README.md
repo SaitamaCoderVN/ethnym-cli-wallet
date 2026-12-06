@@ -135,9 +135,34 @@ Without a hash, `speed-up` and `cancel` take the wallet's pending transaction, i
 
 **Messages.** `ethnym send --message` (`-m`) sends up to 1024 bytes of text with ETH (the native currency), from a wallet or a Safe; `ethnym message` sends the text on its own, as 0 ETH. The app and the menus have both (a Message field when sending ETH, and Message as a kind of send). It's the transaction's data, so anyone can read it on-chain, for good: explorers show it as the input data (on Etherscan, "View Input As" UTF-8). Token and NFT sends don't carry one. A contract would read the message as a call, so messages go only to addresses without code: a contract, or an account delegating to one (EIP-7702), is refused before anything is signed. In offline mode that can't be checked, and the gas limit must cover the message: 21,000 plus 40 per byte. Messages can't contain control characters, or characters that reorder text, so the review shows exactly what's sent. `ethnym transactions` lists them.
 
+**Free calls.** Without a custom RPC, ethnym uses rpc.zxstim.com's free tier: a number of JSON-RPC calls per day (10,000 now), per IP, shared by every chain and by everyone on that IP (other apps, devices, a NAT or VPN exit). It resets at 00:00 UTC. The server says how many are left on every answer (`X-Free-Remaining`), so `ethnym rpc usage`, the app's RPC panel and the menus show the count as of the last answer, without making a request. When it's used up, commands fail with the server's reason rather than waiting for midnight.
+
+**Paid calls.** For more than that, rpc.zxstim.com sells prepaid credits: 1 credit is one call, and $1 buys 10,000.
+
+- **Sign in.** `ethnym rpc login` has a wallet sign a fixed message. Nothing goes on-chain. Any wallet or app that signs the same message gets the same account, so there is nothing to register or remember. The device keeps an API key for the account (not the signature), outside backups: on a new device, sign in again. From then on, every chain without a custom RPC uses the paid route on its own. `ethnym rpc logout` goes back to the free tier; the credits stay on the account.
+- **Pay.** `ethnym rpc pay` pays the RpcPay contract one fixed amount from any wallet, not only the account's. On Ethereum, Base or Arbitrum: 0.001 to 0.05 ETH, or $2 to $100 in USDC (any of the three), USDT (Ethereum) or USD₮0 (Arbitrum). A stablecoin payment approves RpcPay first. ETH is priced at Chainlink's ETH/USD when it's mined. Testnet payments buy nothing.
+- **When the credits arrive.** The server counts a payment once it's a few blocks deep: 36 s after it's mined on Ethereum, 20 s on Base, 5 s on Arbitrum. It credits it the next time you check the balance (`ethnym rpc credits`) or make a paid call, and it looks at most once every 30 s. `ethnym rpc pay --wait` waits that long, then reads the balance. If the balance hasn't moved, it reads again 30 s later: a read within 30 s of the server's last look returns the balance without looking for new payments. `pay` says all this before you confirm, and again in its output (`note`).
+- **Running out.** The balance comes back on every paid answer (`X-Credits-Remaining`), so `ethnym rpc usage` and `ethnym rpc account` show it without a request. At zero, calls go to the free tier until you pay. ethnym says so as it happens, and paying still works.
+- **In another wallet.** `ethnym rpc key` shows the API key and each chain's paid URL, `https://rpc.zxstim.com/rpc/<chain>/<key>`. Paste that URL into the other wallet (in MetaMask, as a custom network's RPC). It only works at a terminal and never through MCP, since anyone with the key spends the credits. The server keeps no addresses, so there is nothing to add to the account; it allows up to 20 keys. `ethnym rpc new-key` moves to the account's next key and revokes the old one, for a key that leaked.
+
+The app's RPC panel (Settings → RPC) has all of it: `l` signs in, `c` checks the credits, `p` pays, `v` shows the key, and `L` signs out. So does Settings → RPCs in the menus. Errors and outputs never include the key.
+
+For other apps that open the same account:
+
+- Sign the message in `src/lib/rpc-account.ts` (`ACCOUNT_MESSAGE`) with `personal_sign`.
+- Take r‖s with low s (drop v). The account secret is `keccak256("zxstim-rpc/secret/v1" ‖ r ‖ s)`.
+- API key k is `keccak256("zxstim-rpc/key/v1" ‖ secret ‖ uint256(k))`. Register it with `POST /v1/account/keys`.
+- Memos follow zxstim-rpc's `pay/v2` rule. ‖ is `abi.encodePacked`.
+- Vectors for Anvil's first key are in `test/rpc-account.test.ts`.
+
 ```sh
 ethnym settings chain base                       # default chain
 ethnym rpc add https://… --chain base --use      # custom RPC, checked against the chain
+ethnym rpc usage                                 # free calls left today and credits, from the last answers
+ethnym rpc login                                 # sign in for prepaid credits (the selected wallet signs a message)
+ethnym rpc pay 5 --token USDC --chain base --wait   # buy 50,000 credits; counted 20 s after it's mined on Base
+ethnym rpc credits                               # ask for the balance (picks up new payments)
+ethnym rpc key                                   # the API key and paid URLs, for another wallet
 ethnym settings offline on                       # no network at all: sends are signed, not sent
 ethnym send 0.1 0x… --nonce 4 --gas 21000 --max-fee 30 --priority-fee 1 --yes
 ethnym broadcast 0x02f8…                         # later, from an online machine

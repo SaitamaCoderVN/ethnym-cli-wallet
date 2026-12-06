@@ -3,34 +3,31 @@ import { isAddress } from 'viem'
 import { WalletError } from '../lib/errors'
 import { LOG_ACTIONS, clearLogs, loadLogs } from '../lib/logs'
 import { ANSWER_TEXT, previewConfirmDialog } from '../lib/agent/preview'
-import { chainList, chainNames, chains, defaultRpcUrl } from '../lib/chains'
+import { chainNames, chains, defaultRpcUrl } from '../lib/chains'
 import { explorerUrl } from '../lib/send'
 import {
   activeRpcFor,
-  addRpc,
   CONFIRM_STYLES,
   confirmPrefs,
   setConfirmPrefs,
   defaultChain,
   loadSettings,
-  removeRpc,
-  resetRpc,
   setDefaultChain,
   setInteractiveMode,
   setLogs,
   setUpdateCheck,
   setOfflineMode,
-  useRpc,
 } from '../lib/settings-store'
 import { gasStationAddress, loadGasStation, setGasStation } from '../lib/gas-station'
+import { rpcCommands } from './rpc'
+import { rpcAccount } from '../lib/rpc-account'
 import { walletLabel } from '@/lib/wallet-meta'
 import { resolveWallet } from '../lib/wallets'
 import { chainFrom, chainOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
-const rpcEntry = z.object({ id: z.string(), name: z.string().optional(), url: z.string(), chainId: z.number() })
 
-const settingsOutput = z.object({
+export const settingsOutput = z.object({
   chain: z.enum(chainNames).describe('Default chain'),
   offline: z.boolean().describe('Offline mode: no network requests; sends are signed but not broadcast'),
   ui: z.enum(['app', 'menu']).describe('What \`ethnym\` opens'),
@@ -41,12 +38,20 @@ const settingsOutput = z.object({
     .nullable()
     .describe('The wallet that pays the gas for delegated wallets (`--gas-station`), or null'),
   rpcs: z
-    .array(z.object({ chain: z.enum(chainNames), url: z.string(), custom: z.boolean() }))
+    .array(
+      z.object({
+        chain: z.enum(chainNames),
+        url: z.string().describe("The RPC's URL (a paid one without its key)"),
+        custom: z.boolean(),
+        paid: z.boolean().describe('Spends the signed-in zxstim-rpc account\'s credits (`ethnym rpc login`)'),
+      }),
+    )
     .describe('The RPC each chain uses'),
 })
 
-async function showSettings() {
+export async function showSettings() {
   const settings = await loadSettings()
+  const signedIn = rpcAccount() !== undefined
   return {
     chain: await defaultChain(),
     offline: settings.offlineMode,
@@ -56,7 +61,7 @@ async function showSettings() {
     gasStation: await gasStationSummary(),
     rpcs: chainNames.map((chain) => {
       const active = activeRpcFor(settings, chains[chain].id)
-      return { chain, url: active?.url ?? defaultRpcUrl(chain), custom: active !== null }
+      return { chain, url: active?.url ?? defaultRpcUrl(chain), custom: active !== null, paid: active === null && signedIn }
     }),
   }
 }
@@ -209,59 +214,5 @@ export function registerSettingsCommands(cli: Cli.Cli<any, any, any>) {
     },
   })
 
-  const rpc = Cli.create('rpc', { description: 'Custom RPC endpoints, per chain. Without one, a chain uses rpc.zxstim.com' })
-
-  rpc.command('list', {
-    description: 'List saved RPCs, and which is active on each chain',
-    mcp: readOnly,
-    output: z.object({ rpcs: z.array(rpcEntry.extend({ chain: z.string(), active: z.boolean() })) }),
-    run: async () => {
-      const s = await loadSettings()
-      return {
-        rpcs: s.rpcList.map((r) => ({
-          ...r,
-          chain: chainList.find((c) => c.id === r.chainId)?.name ?? `chain ${r.chainId}`,
-          active: activeRpcFor(s, r.chainId)?.id === r.id,
-        })),
-      }
-    },
-  })
-
-  rpc.command('add', {
-    description: "Save an RPC for a chain, after checking it serves that chain. Use `ethnym rpc use` to switch to it",
-    args: z.object({ url: z.string().describe('http(s) URL') }),
-    options: z.object({ chain: chainOption, name: z.string().optional().describe('A label, e.g. "Alchemy"'), use: z.boolean().optional().describe('Make it active right away') }),
-    output: rpcEntry,
-    run: async ({ args, options }) => {
-      const entry = await addRpc({ url: args.url, name: options.name, chain: await chainFrom(options.chain) })
-      if (options.use) await useRpc(entry.id)
-      return entry
-    },
-  })
-
-  rpc.command('use', {
-    description: 'Make a saved RPC the active one for its chain',
-    args: z.object({ rpc: z.string().describe('Id, URL or name') }),
-    output: rpcEntry,
-    run: ({ args }) => useRpc(args.rpc),
-  })
-
-  rpc.command('remove', {
-    description: 'Delete a saved RPC. Its chain goes back to rpc.zxstim.com if it was active',
-    args: z.object({ rpc: z.string().describe('Id, URL or name') }),
-    output: rpcEntry,
-    run: ({ args }) => removeRpc(args.rpc),
-  })
-
-  rpc.command('reset', {
-    description: 'Use rpc.zxstim.com again for a chain',
-    options: z.object({ chain: chainOption }),
-    output: settingsOutput,
-    run: async ({ options }) => {
-      await resetRpc(await chainFrom(options.chain))
-      return showSettings()
-    },
-  })
-
-  cli.command(settings).command(rpc)
+  cli.command(settings).command(rpcCommands())
 }

@@ -16,7 +16,9 @@ import { report } from './progress'
  *   documents     the web wallet's other localStorage keys, one JSON document
  *                 each, the same JSON: state, address-book, custom-tokens,
  *                 custom-nfts, settings; and the CLI's own: safes,
- *                 safe-proposals, ssh-links, touchid-links
+ *                 safe-proposals, ssh-links, touchid-links; and, not in
+ *                 backups, update-check and rpc-usage (rpc-usage.ts), and
+ *                 rpc-account (rpc-account.ts)
  *   transactions  transactions sent from here: the web wallet's IndexedDB
  *                 activity table (transactions.ts)
  *   logs          what was done here, when logs are on (logs.ts)
@@ -47,6 +49,8 @@ export type StoreDoc =
   | 'safes'
   | 'safe-proposals'
   | 'update-check'
+  | 'rpc-usage'
+  | 'rpc-account'
 
 const DOCS: readonly StoreDoc[] = ['state', 'address-book', 'custom-tokens', 'custom-nfts', 'settings', 'ssh-links', 'touchid-links', 'safes', 'safe-proposals']
 

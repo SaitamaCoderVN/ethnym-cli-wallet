@@ -1,19 +1,100 @@
-import { type Address, BaseError, createPublicClient, getAddress, http, isAddress, type PublicClient } from 'viem'
+import { type Address, BaseError, createPublicClient, getAddress, http, type HttpTransport, isAddress, type PublicClient } from 'viem'
 import { mainnet } from 'viem/chains'
 import { normalize } from 'viem/ens'
 import { type ChainName, chains } from './chains'
 import { WalletError } from './errors'
+import { apiKeyIn, freeAllowanceFor, noteResponse } from './rpc-usage'
 import { hostOf, report } from './progress'
 import { assertOnline, rpcUrlFor } from './settings-store'
 
-/** Turns viem's transport and RPC errors into a retryable RPC_ERROR. */
+/**
+ * Turns viem's transport and RPC errors into coded ones: OUT_OF_CREDITS and
+ * KEY_REJECTED from zxstim-rpc's paid route, else a retryable RPC_ERROR.
+ */
 export async function rpc<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn()
   } catch (error) {
-    if (error instanceof BaseError) throw new WalletError('RPC_ERROR', error.shortMessage, { retryable: true })
-    throw error
+    if (!(error instanceof BaseError)) throw error
+    const http = error.walk((e) => typeof (e as { status?: unknown }).status === 'number') as (BaseError & { status: number; url?: string }) | null
+    if (http?.status === 402) {
+      throw new WalletError('OUT_OF_CREDITS', 'The zxstim-rpc account is out of credits', {
+        hint: 'Buy more with `ethnym rpc pay` (it says how long the server takes to count a payment), or use the free tier again: `ethnym rpc logout`.',
+      })
+    }
+    if (http?.status === 401 && http.url && apiKeyIn(http.url)) {
+      throw new WalletError('KEY_REJECTED', "zxstim-rpc doesn't know this device's API key: it was revoked, or never registered", {
+        hint: 'Sign in again: `ethnym rpc login`. Or use the free tier: `ethnym rpc logout`.',
+      })
+    }
+    throw new WalletError('RPC_ERROR', error.shortMessage, { retryable: true, ...refusalHint(error) })
   }
+}
+
+/** An RPC that answered 429: its own words, and what to do, rather than viem's "Request exceeds defined limit." */
+function refusalHint(error: BaseError): { hint?: string } {
+  const refused = error.walk((e) => (e as { status?: unknown }).status === 429) as (BaseError & { url?: string }) | null
+  if (!refused) return {}
+  const url = refused.url ?? ''
+  const allowance = url ? freeAllowanceFor(url) : undefined
+  if (allowance?.refused) {
+    return {
+      hint: `${allowance.host} says: ${allowance.refused}. Its free calls reset at 00:00 UTC (\`ethnym rpc usage\`); or buy credits (\`ethnym rpc login\`, then \`ethnym rpc pay\`), or use your own RPC: \`ethnym rpc add\`.`,
+    }
+  }
+  return { hint: `${hostOf(url) || 'The RPC'} is refusing requests for now${refused.details ? `: ${refused.details}` : ''}. Try again later, or use another RPC.` }
+}
+
+/**
+ * The HTTP transport for an RPC. Each answer goes past `noteResponse`, which
+ * remembers zxstim-rpc's free allowance or credits from its headers (no extra
+ * request). On zxstim-rpc's paid route, out of credits (402), the same request
+ * goes to the free tier instead: running out works like being signed out, and
+ * `ethnym rpc pay` can still buy more. A paid URL holds the API key, which
+ * viem would quote in its errors: it's taken out of them before they leave
+ * the transport.
+ */
+export function transportFor(url: string, options: { batch?: boolean } = {}): HttpTransport {
+  const apiKey = apiKeyIn(url)
+  const free = apiKey ? url.slice(0, url.lastIndexOf(`/${apiKey}`)) : undefined
+  const transport = http(url, {
+    ...options,
+    fetchFn: async (input, init) => {
+      const response = await noteResponse(url, await fetch(input, init))
+      if (response.status !== 402 || !free) return response
+      report('Out of zxstim-rpc credits: using the free tier (`ethnym rpc pay` buys more)…')
+      return noteResponse(free, await fetch(free, init))
+    },
+  })
+  if (!apiKey) return transport
+  return ((params: Parameters<HttpTransport>[0]) => {
+    const built = transport(params)
+    const request = (async (args: unknown, opts: unknown) => {
+      try {
+        return await (built.request as (a: unknown, o: unknown) => Promise<unknown>)(args, opts)
+      } catch (error) {
+        throw withoutKey(error, apiKey)
+      }
+    }) as typeof built.request
+    return { ...built, request }
+  }) as HttpTransport
+}
+
+/** Replaces an API key in an error and its causes, in place: their classes stay, so viem still decodes reverts from them. */
+export function withoutKey<E>(error: E, apiKey: string): E {
+  const pattern = new RegExp(apiKey, 'gi')
+  const hide = (text: unknown) => (typeof text === 'string' ? text.replace(pattern, '<api-key>') : text)
+  let current = error as unknown as Record<string, unknown> | undefined
+  for (let depth = 0; current && typeof current === 'object' && depth < 10; depth++) {
+    for (const field of ['message', 'shortMessage', 'details', 'url', 'stack']) {
+      try {
+        if (typeof current[field] === 'string') current[field] = hide(current[field])
+      } catch {}
+    }
+    if (Array.isArray(current.metaMessages)) current.metaMessages = current.metaMessages.map(hide)
+    current = current.cause as Record<string, unknown> | undefined
+  }
+  return error
 }
 
 export type Network = { chain: ChainName; chainId: number; rpcUrl: string; client: PublicClient }
@@ -51,7 +132,7 @@ export async function connect(chain: ChainName, rpcOverride?: string): Promise<N
   const rpcUrl = await rpcUrlFor(chain, rpcOverride)
   const client = createPublicClient({
     chain: chains[chain],
-    transport: http(rpcUrl, { batch: true }),
+    transport: transportFor(rpcUrl, { batch: true }),
     ...(pollingInterval ? { pollingInterval } : {}),
   }) as PublicClient
   report(`Connecting to ${hostOf(rpcUrl)} (${chains[chain].name})…`)
@@ -102,7 +183,7 @@ export async function resolveTarget(
   report(`Looking up ${name} on ENS…`)
   // Resolves the mainnet (coin type 60) address. Sending on L2s should resolve
   // the chain-specific address per ENSIP-19 instead.
-  const client = createPublicClient({ chain: mainnet, transport: http(mainnetRpcUrl ?? (await rpcUrlFor('ethereum'))) })
+  const client = createPublicClient({ chain: mainnet, transport: transportFor(mainnetRpcUrl ?? (await rpcUrlFor('ethereum'))) })
   const address = await rpc(() => client.getEnsAddress({ name }))
   if (!address) throw new WalletError('ENS_NOT_FOUND', `${name} has no address set`)
   return { address, ensName: name, walletLabel: null }

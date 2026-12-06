@@ -31,6 +31,7 @@ import { factoryAbi, SAFE_SLOTS, SENTINEL, safeAbi } from '../src/lib/safe/abi'
 import { SAFE_1_5_0 } from '../src/lib/safe/deployments'
 import { decodeMultiSend } from '../src/lib/safe/safe-tx'
 import { predictSafeAddress } from '../src/lib/safe/setup'
+import { RPC_PAY } from '../src/lib/rpc-pay'
 
 // A tiny in-memory chain behind a JSON-RPC server: enough for viem to read
 // balances, estimate fees and gas, call contracts (directly and through
@@ -39,6 +40,14 @@ import { predictSafeAddress } from '../src/lib/safe/setup'
 
 const MULTICALL3 = '0xca11bde05977b3631167028862be2a173976ca11'
 const enumerableAbi = parseAbi(['function tokenOfOwnerByIndex(address owner, uint256 index) view returns (uint256)'])
+// RpcPay (zxstimlabs/rpc-pay-contracts): what zxstim-rpc credits are bought with.
+const rpcPayAbi = parseAbi([
+  'function pay(bytes32 memo) payable',
+  'function payToken(bytes32 memo, address token, uint256 amount)',
+  'struct Payment { address token; uint64 amount; uint32 paidAt; }',
+  'function paymentsBatch(bytes32[] memos) view returns (Payment[])',
+])
+const RPC_PAY_TREASURY = '0x000000000000000000000000000000000000beef'
 
 // Calibur v1.1.0 and AmbireAccount7702, as their Solidity sources have them:
 // the batch a delegated account signs, checked the way each contract checks it.
@@ -98,6 +107,7 @@ export function mockChain({
   safeContracts = false,
   safes = {},
   mempool = false,
+  rpcPay = false,
 }: {
   chainId?: number
   balances?: Record<string, bigint>
@@ -114,11 +124,17 @@ export function mockChain({
    * 10% more (both fees, as geth wants), and is refused otherwise.
    */
   mempool?: boolean
+  /** RpcPay at its address: records payments by memo and forwards them to a treasury. */
+  rpcPay?: boolean
 }) {
   const lower = (a: string) => a.toLowerCase()
   const eth = new Map(Object.entries(balances).map(([a, v]) => [lower(a), v]))
   const nonces = new Map<string, number>()
-  const tokenMap = new Map(Object.entries(tokens).map(([a, t]) => [lower(a), { ...t, balances: new Map(Object.entries(t.balances).map(([o, v]) => [lower(o), v])) }]))
+  const tokenMap = new Map(
+    Object.entries(tokens).map(([a, t]) => [lower(a), { ...t, balances: new Map(Object.entries(t.balances).map(([o, v]) => [lower(o), v])), allowances: new Map<string, bigint>() }]),
+  )
+  /** RpcPay's payments, by memo. */
+  const rpcPayments = new Map<string, { token: Address; amount: bigint; paidAt: number }>()
   const nftMap = new Map(Object.entries(nfts).map(([a, n]) => [lower(a), { ...n, owners: new Map(Object.entries(n.owners).map(([id, o]) => [id, lower(o)])) }]))
   /** An EIP-7702 authorization, with the address that signed it. */
   type Authorization = { authority: Address; address: Address; chainId: number; nonce: number }
@@ -201,12 +217,15 @@ export function mockChain({
     safeMap.set(lower(address), { owners: safe.owners.map(lower), threshold: safe.threshold, nonce: safe.nonce ?? 0n, modules: (safe.modules ?? []).map(lower), approved: new Set() })
   }
   for (const [address, safe] of Object.entries(safes)) deploySafe(address, safe)
+  if (rpcPay) code.set(lower(RPC_PAY), '0x6080604052')
 
   /** Everything a call can change, to put back after eth_call and eth_estimateGas. */
   function snapshot() {
     const copy = {
       eth: new Map(eth),
       tokens: new Map([...tokenMap].map(([a, t]) => [a, new Map(t.balances)])),
+      allowances: new Map([...tokenMap].map(([a, t]) => [a, new Map(t.allowances)])),
+      rpcPayments: new Map(rpcPayments),
       nfts: new Map([...nftMap].map(([a, n]) => [a, new Map(n.owners)])),
       code: new Map(code),
       storage: new Map([...storage].map(([a, m]) => [a, new Map(m)])),
@@ -220,11 +239,13 @@ export function mockChain({
         [storage, copy.storage],
         [safeMap, copy.safes],
         [batchNonces, copy.batchNonces],
+        [rpcPayments, copy.rpcPayments],
       ] as [Map<string, unknown>, Map<string, unknown>][]) {
         m.clear()
         for (const [k, v] of c) m.set(k, v)
       }
       for (const [a, b] of copy.tokens) tokenMap.get(a)!.balances = b
+      for (const [a, b] of copy.allowances) tokenMap.get(a)!.allowances = b
       for (const [a, o] of copy.nfts) nftMap.get(a)!.owners = o
     }
   }
@@ -245,6 +266,10 @@ export function mockChain({
     const token = tokenMap.get(lower(to))
     if (token) {
       const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data })
+      if (functionName === 'approve') {
+        token.allowances.set(`${lower(from)}:${lower(args[0])}`, args[1])
+        return
+      }
       if (functionName !== 'transfer') throw new Error(`mock token: ${functionName} not supported`)
       const [recipient, amount] = args
       const held = token.balances.get(lower(from)) ?? 0n
@@ -452,9 +477,45 @@ export function mockChain({
       }
       throw new Error(`mock Safe: ${functionName} not supported`)
     }
+    if (rpcPay && lower(to) === lower(RPC_PAY)) {
+      const { functionName, args } = decodeFunctionData({ abi: rpcPayAbi, data })
+      if (functionName === 'paymentsBatch') {
+        const result = args[0].map((memo) => rpcPayments.get(lower(memo)) ?? { token: zeroAddress, amount: 0n, paidAt: 0 })
+        return encodeFunctionResult({ abi: rpcPayAbi, functionName, result })
+      }
+      const memo = lower(args[0])
+      if (rpcPayments.has(memo)) throw new Error('MemoUsed')
+      const paidAt = Number(1_700_000_000n + block)
+      if (functionName === 'pay') {
+        if (value === 0n) throw new Error('NotATier')
+        // move() brought the ETH here; RpcPay forwards it to the treasury.
+        eth.set(lower(to), (eth.get(lower(to)) ?? 0n) - value)
+        eth.set(RPC_PAY_TREASURY, (eth.get(RPC_PAY_TREASURY) ?? 0n) + value)
+        rpcPayments.set(memo, { token: zeroAddress, amount: value, paidAt })
+        return '0x'
+      }
+      const [, tokenAddress, amount] = args as unknown as [Hex, Address, bigint]
+      const paid = tokenMap.get(lower(tokenAddress))
+      if (!paid) throw new Error('TokenNotAccepted')
+      const key = `${lower(from ?? '')}:${lower(to)}`
+      const allowed = paid.allowances.get(key) ?? 0n
+      const held = paid.balances.get(lower(from ?? '')) ?? 0n
+      if (amount > allowed) throw new Error('ERC20: insufficient allowance')
+      if (amount > held) throw new Error('ERC20: transfer amount exceeds balance')
+      paid.allowances.set(key, allowed - amount)
+      paid.balances.set(lower(from!), held - amount)
+      paid.balances.set(RPC_PAY_TREASURY, (paid.balances.get(RPC_PAY_TREASURY) ?? 0n) + amount)
+      rpcPayments.set(memo, { token: getAddress(tokenAddress), amount, paidAt })
+      return '0x'
+    }
     const token = tokenMap.get(lower(to))
     if (token) {
       const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data })
+      if (functionName === 'allowance') return encodeFunctionResult({ abi: erc20Abi, functionName, result: token.allowances.get(`${lower(args[0])}:${lower(args[1])}`) ?? 0n })
+      if (functionName === 'approve') {
+        token.allowances.set(`${lower(from ?? '')}:${lower(args[0])}`, args[1])
+        return encodeFunctionResult({ abi: erc20Abi, functionName, result: true })
+      }
       if (functionName === 'balanceOf') return encodeFunctionResult({ abi: erc20Abi, functionName, result: token.balances.get(lower(args[0])) ?? 0n })
       if (functionName === 'name') return encodeFunctionResult({ abi: erc20Abi, functionName, result: token.name })
       if (functionName === 'symbol') return encodeFunctionResult({ abi: erc20Abi, functionName, result: token.symbol })
@@ -535,10 +596,14 @@ export function mockChain({
     if (tx.to) eth.set(lower(tx.to), (eth.get(lower(tx.to)) ?? 0n) + tx.value)
     const token = tx.to && tokenMap.get(lower(tx.to))
     if (token && tx.data) {
-      const { args } = decodeFunctionData({ abi: erc20Abi, data: tx.data })
+      const { functionName, args } = decodeFunctionData({ abi: erc20Abi, data: tx.data })
       const [to, amount] = args as [Address, bigint]
-      token.balances.set(from, (token.balances.get(from) ?? 0n) - amount)
-      token.balances.set(lower(to), (token.balances.get(lower(to)) ?? 0n) + amount)
+      if (functionName === 'approve') {
+        token.allowances.set(`${from}:${lower(to)}`, amount)
+      } else {
+        token.balances.set(from, (token.balances.get(from) ?? 0n) - amount)
+        token.balances.set(lower(to), (token.balances.get(lower(to)) ?? 0n) + amount)
+      }
     }
     const nft = tx.to && nftMap.get(lower(tx.to))
     if (nft && tx.data) {
@@ -744,6 +809,9 @@ export function mockChain({
     codeOf: (a: string) => code.get(lower(a)) ?? '0x',
     batchNonceOf: (a: string) => batchNonces.get(lower(a)) ?? 0n,
     nonceOf: (a: string) => nonces.get(lower(a)) ?? 0,
+    /** RpcPay's record of a memo, if paid. */
+    rpcPayment: (memo: string) => rpcPayments.get(lower(memo)),
+    allowanceOf: (token: string, owner: string, spender: string) => tokenMap.get(lower(token))?.allowances.get(`${lower(owner)}:${lower(spender)}`) ?? 0n,
     /** With `mempool`: mines what's waiting, in one block. */
     mine,
     /** What waits in the mempool, by hash. */
