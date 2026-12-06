@@ -100,6 +100,18 @@ describe('sending', () => {
     }
   })
 
+  test('"max" is estimated as a transfer with value, which can cost more than one without', async () => {
+    // Sepolia's newer gas rules, to another account: 15,000 without value, 21,000 with.
+    const { chain, base } = await setup({ plainCallGas: 15_000 })
+    try {
+      const prepared = await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: 'max' })
+      expect(prepared.transaction.gas).toBe(21_000n)
+      expect(await executeSend(prepared)).toMatchObject({ status: 'success' })
+    } finally {
+      await chain.stop()
+    }
+  })
+
   test('refuses more than the balance, and transactions that would revert', async () => {
     const { chain, base } = await setup()
     try {

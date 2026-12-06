@@ -127,6 +127,7 @@ export function mockChain({
   safes = {},
   mempool = false,
   rpcPay = false,
+  plainCallGas,
 }: {
   chainId?: number
   balances?: Record<string, bigint>
@@ -145,6 +146,13 @@ export function mockChain({
   mempool?: boolean
   /** RpcPay at its address: records payments by memo and forwards them to a treasury. */
   rpcPay?: boolean
+  /**
+   * What a transfer without value costs, as on a chain whose newer gas rules
+   * charge less for it than for moving ETH (15,000 to another account on
+   * Sepolia); one with value still costs 21,000, and the node refuses a
+   * transfer given less gas than it costs ("intrinsic gas too low").
+   */
+  plainCallGas?: number
 }) {
   const eth = new Map(Object.entries(balances).map(([a, v]) => [lower(a), v]))
   const nonces = new Map<string, number>()
@@ -704,7 +712,7 @@ export function mockChain({
           }
           return toHex(60_000)
         }
-        return toHex(21_000)
+        return toHex(plainCallGas !== undefined && !BigInt(tx.value ?? 0) ? plainCallGas : 21_000)
       }
       case 'eth_call': {
         const tx = CallRequest.parse(params[0])
@@ -754,6 +762,9 @@ export function mockChain({
                   })),
                 )
               : undefined,
+        }
+        if (plainCallGas !== undefined && (!tx.data || tx.data === '0x') && tx.gas < (tx.value ? 21_000n : BigInt(plainCallGas))) {
+          throw { code: -32000, message: 'intrinsic gas too low' }
         }
         if (mempool) {
           // As geth: the very transaction again, while it waits.

@@ -267,9 +267,10 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
   // A replacement takes the pending one's nonce, and outbids it.
   const { maxFeePerGas, maxPriorityFeePerGas } = replacing ? atLeast(scaled, minimumReplacementFees(replacing.fees)) : scaled
   const nonce = replacing?.nonce ?? pendingNonce
-  // A "max" send is estimated with nothing attached, then sends what's left after the fee.
+  // A "max" send is estimated with 1 wei, as moving ETH can cost more than
+  // moving none (Sepolia's newer gas rules), then sends what's left after the fee.
   report('Estimating gas…')
-  const gas = await estimate(() => client.estimateGas({ account: from, ...call }))
+  const gas = await estimate(() => client.estimateGas({ account: from, ...call, ...(asset.kind === 'native' && max ? { value: 1n } : {}) }))
   const fee = gas * maxFeePerGas
   const symbol = chains[input.chain].nativeCurrency.symbol
 
