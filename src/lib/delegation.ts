@@ -80,6 +80,14 @@ export type PreparedDelegation = {
 const RUN_HEADROOM = 10_000n
 
 /**
+ * More gas for storing a delegation on an account with no code, which the
+ * estimate can miss: on Sepolia, under its newer gas rules, it estimated
+ * 19,816 for a first delegation that used 58,052, and the transaction ran out
+ * of gas. Mainnet's estimate counts it. Unused gas isn't paid.
+ */
+const FIRST_DELEGATION_GAS = 50_000n
+
+/**
  * Builds and checks a change to an account's delegation, without signing it:
  * to `delegate`, or (null) back to a plain account. The account sends it and
  * pays, or, with `gasStation`, the gas station does: then the account needs no
@@ -129,7 +137,8 @@ export async function prepareDelegation({
   const authorizationNonce = station ? nonce : nonce + 1
   const authorization = { address: contract, chainId, nonce: authorizationNonce, ...PLACEHOLDER_SIGNATURE }
   report('Estimating gas…')
-  const gas = (await estimate(() => client.estimateGas({ account: payer, to: address, value: 0n, authorizationList: [authorization] }))) + RUN_HEADROOM
+  const estimated = await estimate(() => client.estimateGas({ account: payer, to: address, value: 0n, authorizationList: [authorization] }))
+  const gas = estimated + RUN_HEADROOM + (delegate && current.kind === 'none' ? FIRST_DELEGATION_GAS : 0n)
   const maxFeePerGas = (fees.maxFeePerGas * SPEED_PERCENT[speed]) / 100n
   const maxPriorityFeePerGas = (fees.maxPriorityFeePerGas * SPEED_PERCENT[speed]) / 100n
   if (gas * maxFeePerGas > balance) {

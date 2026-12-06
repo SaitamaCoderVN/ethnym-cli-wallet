@@ -95,7 +95,8 @@ describe('changing a delegation', () => {
     const { chain, wallet } = await setup()
     try {
       const prepared = await prepareDelegation({ wallet, chain: 'ethereum', rpcUrl: chain.url, delegate: findDelegate('calibur') })
-      expect(prepared.transaction).toMatchObject({ to: ANVIL[0], value: 0n, nonce: 0, gas: 56_000n })
+      // The estimate (46,000), 10,000 for the contract's code, and 50,000 for storing a first delegation, which some chains' estimates miss.
+      expect(prepared.transaction).toMatchObject({ to: ANVIL[0], value: 0n, nonce: 0, gas: 106_000n })
       expect(prepared.description).toContain('  For Ethereum (chain 1) only, authorization nonce 1')
       expect(prepared.description).toContain('Calibur by Uniswap Labs: Several calls in one transaction, which another wallet you name can send and pay for.')
       const result = await executeDelegation(prepared)
@@ -106,6 +107,8 @@ describe('changing a delegation', () => {
 
       const next = await prepareDelegation({ wallet, chain: 'ethereum', rpcUrl: chain.url, delegate: findDelegate('ambire') })
       expect(next.description).toContain(`Replaces: Calibur by Uniswap Labs, ${CALIBUR}`)
+      // A switch overwrites the delegation it stored: no more for that.
+      expect(next.transaction.gas).toBe(56_000n)
       await executeDelegation(next)
       expect(chain.codeOf(ANVIL[0])).toBe(designator(AMBIRE))
 
@@ -158,7 +161,7 @@ describe('changing a delegation', () => {
     try {
       await expect(prepareDelegation({ wallet, chain: 'ethereum', rpcUrl: poor.url, delegate: findDelegate('calibur') })).rejects.toMatchObject({
         code: 'INSUFFICIENT_FUNDS',
-        message: stringContaining('Anvil needs up to 0.001176 ETH on Ethereum for the network fee, and has 0.000000000000000001'),
+        message: stringContaining('Anvil needs up to 0.002226 ETH on Ethereum for the network fee, and has 0.000000000000000001'),
       })
     } finally {
       await poor.stop()
