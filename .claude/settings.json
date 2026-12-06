@@ -5,6 +5,11 @@
         "matcher": "Edit|Write|MultiEdit",
         "hooks": [{ "type": "command", "command": "bun \"$CLAUDE_PROJECT_DIR/.claude/hooks/lint-edited.ts\"", "timeout": 30 }]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [{ "type": "command", "command": "bun \"$CLAUDE_PROJECT_DIR/.claude/hooks/lint-on-stop.ts\"", "timeout": 60 }]
+      }
     ]
   }
 }

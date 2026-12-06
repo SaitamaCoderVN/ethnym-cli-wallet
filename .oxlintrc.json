@@ -23,7 +23,11 @@
     "import/no-cycle": "error",
     // JSX compiles with the automatic runtime ("jsx": "react-jsx" in tsconfig.json),
     // so files with JSX don't need React in scope.
-    "react/react-in-jsx-scope": "off"
+    "react/react-in-jsx-scope": "off",
+    // For window.postMessage, which takes a target origin. This CLI has no
+    // windows: its postMessage calls are Workers', whose second argument is a
+    // transfer list.
+    "unicorn/require-post-message-target-origin": "off"
   },
   "ignorePatterns": ["dist/**", "scratch/**", ".agents/**", ".claude/skills/**"],
   "overrides": [
@@ -41,12 +45,10 @@
         "src/help.ts",
         "src/lib/accounts.ts",
         "src/lib/agent/client.ts",
-        "src/lib/agent/describe.ts",
         "src/lib/agent/protocol.ts",
         "src/lib/agent/server.ts",
         "src/lib/assets.ts",
         "src/lib/backup.ts",
-        "src/lib/batch.ts",
         "src/lib/chains.ts",
         "src/lib/delegates.ts",
         "src/lib/ethnym-wallet.ts",
@@ -116,12 +118,17 @@
         "test/slip39.test.ts",
         "test/store.test.ts",
         "test/touchid.test.ts",
-        "test/tui.test.tsx",
         "test/wallet-cli.test.ts",
-        "test/wallet-meta.test.ts",
-        "test/wallets.test.ts"
+        "test/wallet-meta.test.ts"
       ],
       "rules": { "typescript/no-unsafe-type-assertion": "off" }
+    },
+    {
+      // bun-types declares its asymmetric matchers (expect.any() and friends)
+      // as `any`. test/matchers.ts returns them typed as what they match, so
+      // tests use those; returning the `any` is allowed there only.
+      "files": ["test/matchers.ts"],
+      "rules": { "typescript/no-unsafe-return": "off" }
     },
     {
       // bun:test's types say `expect(p).rejects.toThrow()` returns no promise,
@@ -170,6 +177,35 @@
     },
     {
       "files": ["src/tui/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "viem",
+                "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
+                "message": "The app doesn't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              },
+              {
+                "name": "ink",
+                "importNames": ["useInput"],
+                "message": "Use useKeys from src/tui/keys.ts. Ink doesn't wait for an async key handler, so its failure would end the app; useKeys shows it on the problem line."
+              }
+            ],
+            "patterns": [
+              {
+                "regex": "(^|/)(commands|menu)(/|$)",
+                "message": "The app can't import the CLI commands (src/commands) or the menus (src/menu). Put shared code in src/lib."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // useKeys wraps Ink's useInput, so this file may import it.
+      "files": ["src/tui/keys.ts"],
       "rules": {
         "no-restricted-imports": [
           "error",

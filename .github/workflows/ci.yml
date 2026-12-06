@@ -24,6 +24,8 @@ jobs:
           bun-version-file: package.json
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
+      # oxlint, type-aware (.oxlintrc.json); the same check Claude's hooks run.
+      - run: bun run lint
       # So the Touch ID helper's test runs against the real ETHnym.app.
       - if: runner.os == 'macOS'
         run: bun run build:native
