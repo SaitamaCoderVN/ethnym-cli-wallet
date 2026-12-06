@@ -13,6 +13,7 @@ import { report } from '../lib/progress'
 import { canPrompt, promptSecret } from '../lib/prompt'
 import { describeScheme, parseScheme, toSlip39 } from '../lib/shamir-scheme'
 import { normalizeSecret, readKeystoreFile, withWalletErrors } from '../lib/wallets'
+import { columns, explained, said } from './explain'
 import { passwordFileOption } from './shared'
 
 // ── Keystore tool ────────────────────────────────────────────────────────────
@@ -30,7 +31,8 @@ keystore.command('encrypt', {
     passwordFile: passwordFileOption,
   }),
   mcp: false,
-  run: async ({ options }) => {
+  output: z.unknown().describe('Without --out, the keystore record; with --out, { file, address }'),
+  run: explained(async ({ options }) => {
     const secret = normalizeSecret(
       await readInput({
         stdin: options.stdin,
@@ -40,10 +42,19 @@ keystore.command('encrypt', {
     )
     const password = await readNewPassword(options, 'the keystore')
     const record = withWalletErrors(() => importWallet(secret.secret, password, options.name))
-    if (!options.out) return record
+    if (!options.out) {
+      return said<unknown>(record, {
+        text: `${JSON.stringify(record, null, 2)}\n\nAbove is the keystore for ${record.address}, encrypted with the password you chose. Nothing was saved as a wallet.`,
+        title: 'To save it in a file instead:',
+        next: [{ command: 'keystore encrypt --name <name> --out <file>', description: 'write the record to a file' }],
+      })
+    }
     await writeFile(options.out, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
-    return { file: options.out, address: record.address }
-  },
+    return said<unknown>(
+      { file: options.out, address: record.address },
+      `Wrote the keystore for ${record.address} to ${options.out}, encrypted with the password you chose. Nothing was saved as a wallet: \`ethnym wallet import --keystore ${options.out}\` saves it.`,
+    )
+  }),
 })
 
 keystore.command('decrypt', {
@@ -52,13 +63,18 @@ keystore.command('decrypt', {
   options: z.object({ passwordFile: passwordFileOption }),
   mcp: false,
   output: z.object({ type: z.string(), secret: z.string() }),
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     if (!canPrompt()) throw new WalletError('TTY_REQUIRED', 'Secrets are only shown at a terminal')
     const json = await readKeystoreFile(args.file)
     const password = await readPassword(options, args.file)
     const secret = withWalletErrors(() => decryptSecret(json, password))
-    return { type: secret.type, secret: secretToString(secret) }
-  },
+    const shown = secretToString(secret)
+    const what = shown.includes(' ') ? 'secret phrase' : 'private key'
+    return said(
+      { type: secret.type, secret: shown },
+      `The ${what} in ${args.file}:\n\n  ${shown}\n\nAnyone who sees it controls the wallet's funds. Keep it offline, and clear this screen when you are done.`,
+    )
+  }),
 })
 
 // ── Shamir (SLIP-39) ─────────────────────────────────────────────────────────
@@ -79,7 +95,8 @@ shamir.command('create', {
   }),
   // Shares are secrets: never handed to an MCP client.
   mcp: false,
-  run: async ({ options }) => {
+  output: z.unknown().describe('The address and scheme, with the shares (or, with --out-dir, the files written)'),
+  run: explained(async ({ options }) => {
     const scheme = parseScheme(options.group?.length ? options.group : [options.shares], options.group?.length ? options.groupsNeeded : 1)
     if (!options.outDir && !canPrompt()) {
       throw new WalletError('TTY_REQUIRED', 'Shares are only shown at a terminal', { hint: 'Pass --out-dir to write them to files.' })
@@ -103,7 +120,14 @@ shamir.command('create', {
       }),
     )
     const summary = { address: backup.address, scheme: describeScheme(scheme) }
-    if (!options.outDir) return { ...summary, shares: shares.map(({ label, words }) => ({ title: shareTitle(label), words })) }
+    const keep = `Keep each share in a different place: ${summary.scheme}. The shares are the wallet, and nothing was saved on this device; \`ethnym shamir open\` shows its address from them.`
+    if (!options.outDir) {
+      const listed = shares.map(({ label, words }) => ({ title: shareTitle(label), words }))
+      return said<unknown>(
+        { ...summary, shares: listed },
+        `Made a new wallet, ${summary.address}, as ${listed.length} Shamir shares. Write each one down:\n\n${listed.map((x) => `${x.title}\n  ${x.words}`).join('\n\n')}\n\n${keep} Clear this screen when you are done.`,
+      )
+    }
 
     await mkdir(options.outDir, { recursive: true, mode: 0o700 })
     const files = []
@@ -112,8 +136,11 @@ shamir.command('create', {
       await writeFile(file, shareText(words, label), { mode: 0o600 })
       files.push(file)
     }
-    return { ...summary, files }
-  },
+    return said<unknown>(
+      { ...summary, files },
+      `Made a new wallet, ${summary.address}, as ${files.length} Shamir shares, one file each:\n${columns(files.map((f) => [f]))}\n${keep} Move the files apart, onto paper or separate drives, and delete them here.`,
+    )
+  }),
 })
 
 shamir.command('open', {
@@ -127,7 +154,7 @@ shamir.command('open', {
   }),
   mcp: false,
   output: z.object({ address: z.string(), account: z.number(), hidden: z.boolean() }),
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     let progress: ShareProgress
     if (args.files?.length || options.stdin || !canPrompt()) {
       const texts = args.files?.length
@@ -165,11 +192,15 @@ shamir.command('open', {
     const opened = await openShamirWallet(progress.selection, passphrase, 'Shamir wallet')
     try {
       const account = options.account > 1 ? shamirWalletAccount(opened, options.account - 1) : opened
-      return { address: account.address, account: options.account, hidden: passphrase !== '' }
+      const hidden = passphrase !== ''
+      return said(
+        { address: account.address, account: options.account, hidden },
+        `The shares open ${hidden ? 'the hidden wallet of that passphrase' : 'the wallet'}; account ${options.account} is ${account.address}. Nothing was saved: the shares stay the wallet.`,
+      )
     } finally {
       forgetSessionSecrets(opened.id)
     }
-  },
+  }),
 })
 
 async function readShareFile(file: string): Promise<string> {

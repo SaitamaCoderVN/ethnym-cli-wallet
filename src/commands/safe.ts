@@ -43,7 +43,30 @@ import { loadWallets, resolveWallet } from '../lib/wallets'
 import { readyToSign } from '../lib/signer'
 import type { Wallet } from '@/types/wallet'
 import { PUBLIC_MESSAGE } from '../lib/message'
+import { andList, columns, count, explained, explorerLine, type Next, named, type Said, said, shellWord } from './explain'
 import { chainFrom, confirmOrYes, messageOption, passwordFileOption, speedOption, waitOption } from './shared'
+
+/** Names for addresses: a wallet's label, or a Safe's name, when it is saved here. */
+async function namer(): Promise<(address: string) => string> {
+  const [wallets, safes] = await Promise.all([loadWallets(), loadSafes()])
+  const names = new Map([...wallets.map((w) => [w.address.toLowerCase(), walletLabel(w)] as const), ...safes.map((x) => [x.address.toLowerCase(), x.name] as const)])
+  return (address) => named(address, names.get(address.toLowerCase()))
+}
+
+/** A network's name, from its key as saved: "base" is Base. */
+const chainTitle = (key: string) => Object.entries(chains).find(([k]) => k === key)?.[1].name ?? key
+
+/** A mined Safe transaction's fate, for a person. */
+function ranText(status: 'success' | 'reverted' | null, hash: string | null, explorerUrl: string | null): string {
+  const state = status === 'success' ? 'It was mined, and succeeded.' : status === 'reverted' ? 'It was mined but failed (reverted): nothing moved.' : 'It is waiting to be mined.'
+  return `${state}${hash ? `\nTransaction: ${hash}` : ''}${explorerLine(explorerUrl)}`
+}
+
+/** What the other signers need, or that it can run now. */
+function stillNeeded(approved: number, threshold: number, share: ShareLink | null): string {
+  if (approved >= threshold) return 'It has every approval it needs: the next signer to open the link runs it, or anyone runs `ethnym safe execute` with the link.'
+  return share ? shareLines(share).join('\n') : ''
+}
 
 /**
  * The wallets to sign with. Without a terminal or a password file, a locked
@@ -123,7 +146,14 @@ safe.command('predict', {
   mcp: readOnly,
   output: planOutput,
   examples: [{ options: { owner: ['Main', 'alice.eth', '0x…'], threshold: 2, chain: ['ethereum', 'base', 'arbitrum'] }, description: '2 out of 3, on three networks' }],
-  run: async ({ options }) => planJson(await plan(options)),
+  run: explained(async ({ options }) => {
+    const p = await plan(options)
+    const notes = thresholdWarnings(p.threshold, p.owners.length).map((w) => `Note: ${w}`)
+    return said(planJson(p), {
+      text: [...planSummary(p), ...notes, 'Nothing was saved or sent: this is what `ethnym safe create` would make.'].join('\n'),
+      next: [{ command: 'safe create --name <name> <the same --owner, --threshold and --chain>', description: 'create it' }],
+    })
+  }),
 })
 
 const networkResult = z.object({
@@ -147,7 +177,7 @@ safe.command('create', {
   }),
   alias: { yes: 'y' },
   output: planOutput.extend({ id: z.string(), name: z.string(), deployments: z.array(networkResult) }),
-  run: async ({ options }) => {
+  run: explained(async ({ options }) => {
     const p = await plan(options)
     const deployOn = options.deploy?.length ? await chainsFrom(options.deploy) : []
     const notPlanned = deployOn.filter((c) => !p.networks.some((n) => n.chain === c))
@@ -176,7 +206,7 @@ safe.command('create', {
       results.push({ chain: d.chain, status: 'deployed' as const, txHash: result?.hash ?? null, explorerUrl: result?.explorerUrl ?? null })
     }
     const deployed = new Set(results.map((r) => r.chain))
-    return {
+    const data = {
       ...planJson(p),
       id: record.id,
       name: record.name,
@@ -185,7 +215,25 @@ safe.command('create', {
         ...p.networks.filter((n) => !deployed.has(n.chain)).map((n) => ({ chain: n.chain, status: 'counterfactual' as const, txHash: null, explorerUrl: null })),
       ],
     }
-  },
+    const where = data.deployments.map((d) =>
+      d.status === 'deployed'
+        ? `  ${chains[d.chain].name}: deployed now${d.explorerUrl ? `, ${d.explorerUrl}` : ''}`
+        : `  ${chains[d.chain].name}: reserved, and deployed with its first transaction there`,
+    )
+    const name = shellWord(record.name)
+    return said(data, {
+      text: [
+        `Created the Safe ${record.name}: ${thresholdLabel(p.threshold, p.owners.length)} must sign each transaction.`,
+        `Its address, the same on every network: ${p.address}`,
+        ...where,
+        `Funds can be sent to it on those networks now. To create it again (say, after \`ethnym safe remove\`), use the same signers in the same order, the same threshold, and salt nonce ${p.saltNonce}.`,
+      ].join('\n'),
+      next: [
+        { command: `safe info ${name}`, description: 'read it on each network' },
+        { command: `safe send ${name} <amount> <to>`, description: 'send from it' },
+      ],
+    })
+  }),
 })
 
 const safeSummary = z.object({
@@ -216,7 +264,25 @@ safe.command('list', {
   description: 'List the Safe accounts saved here, with full addresses and where each is deployed',
   mcp: readOnly,
   output: z.object({ safes: z.array(safeSummary) }),
-  run: async () => ({ safes: (await loadSafes()).map(summarizeSafe) }),
+  run: explained(async () => {
+    const safes = (await loadSafes()).map(summarizeSafe)
+    if (!safes.length) {
+      return said({ safes }, {
+        text: 'No Safe accounts are saved here.',
+        next: [
+          { command: 'safe create --name <name> --owner <signer> --threshold <n>', description: 'make one' },
+          { command: 'safe import <address> --name <name>', description: 'add one that exists' },
+        ],
+      })
+    }
+    const rows = safes.map((x) => [
+      x.name,
+      x.address,
+      x.threshold === null || !x.owners ? 'imported by address' : thresholdLabel(x.threshold, x.owners.length),
+      x.networks.map((n) => `${chainTitle(n.chain)}${n.status === 'deployed' ? '' : ' (not deployed yet)'}`).join(', '),
+    ])
+    return said({ safes }, `${count(safes.length, 'Safe account is', 'Safe accounts are')} saved here:\n${columns(rows)}`)
+  }),
 })
 
 safe.command('info', {
@@ -244,7 +310,7 @@ safe.command('info', {
       }),
     ),
   }),
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const s = await findSafe(args.safe)
     const wanted = options.chain?.length ? await chainsFrom(options.chain) : (Object.keys(s.networks) as ChainName[])
     const networks = []
@@ -269,8 +335,21 @@ safe.command('info', {
       // Keep the saved status in step with the chain.
       if (state.deployed && s.networks[chain]?.status !== 'deployed') await setSafeNetwork(s.id, chain, { ...s.networks[chain], status: 'deployed' })
     }
-    return { name: s.name, address: s.address, networks }
-  },
+    const name = await namer()
+    const parts = networks.map((n) => {
+      const head = n.deployed
+        ? `On ${chains[n.chain].name}: Safe v${n.version ?? '?'}, ${thresholdLabel(n.threshold, n.owners.length)}, ${n.nonce} transactions run so far, holding ${n.balance} ${n.symbol}.`
+        : `On ${chains[n.chain].name}: not deployed yet, holding ${n.balance} ${n.symbol}. It is deployed with its first transaction, or with \`ethnym safe deploy\`.`
+      const extra = [
+        ...n.owners.map((o) => `  signer ${name(o)}`),
+        ...n.modules.map((m) => `  module ${m}: it can move funds without the signers`),
+        ...(n.guard ? [`  guard ${n.guard}: it checks every transaction, and can block them`] : []),
+        ...n.warnings.filter((w) => n.deployed || !w.startsWith('Not deployed')).map((w) => `  Warning: ${w}`),
+      ]
+      return [head, ...extra].join('\n')
+    })
+    return said({ name: s.name, address: s.address, networks }, `The Safe ${s.name}, ${s.address}:\n${parts.join('\n\n')}`)
+  }),
 })
 
 safe.command('import', {
@@ -281,11 +360,16 @@ safe.command('import', {
     chain: chainsOption.describe('Networks to look on (default: all supported)'),
   }),
   output: safeSummary,
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const wanted = options.chain?.length ? await chainsFrom(options.chain) : [...chainNames]
     const { safe: record } = await importSafe({ address: args.address, name: options.name, chains: wanted })
-    return summarizeSafe(record)
-  },
+    const summary = summarizeSafe(record)
+    const on = andList(summary.networks.map((n) => chainTitle(n.chain)))
+    return said(summary, {
+      text: `Added the Safe ${record.name} (${record.address}), found deployed on ${on}. Added by address, ethnym can use it only where it is deployed.`,
+      next: [{ command: `safe info ${shellWord(record.name)}`, description: 'see its signers and balance' }],
+    })
+  }),
 })
 
 safe.command('deploy', {
@@ -301,7 +385,7 @@ safe.command('deploy', {
   }),
   alias: { yes: 'y' },
   output: networkResult.extend({ address: z.string(), alreadyDeployed: z.boolean() }),
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const s = await findSafe(args.safe)
     const chain = await chainFrom(options.chain)
     const { wallet } = await resolveWallet(options.wallet)
@@ -312,8 +396,14 @@ safe.command('deploy', {
       await confirmOrYes('Deploy it?', options.yes)
     }
     const { result } = await deploySavedSafe(s, prepared, { passwordFile: options.passwordFile })
-    return { chain, address: s.address, status: 'deployed' as const, alreadyDeployed: !result, txHash: result?.hash ?? null, explorerUrl: result?.explorerUrl ?? null }
-  },
+    const data = { chain, address: s.address, status: 'deployed' as const, alreadyDeployed: !result, txHash: result?.hash ?? null, explorerUrl: result?.explorerUrl ?? null }
+    return said(
+      data,
+      result
+        ? `Deployed the Safe ${s.name} on ${chains[chain].name}, at ${s.address}; ${walletLabel(wallet)} paid for it.\nTransaction: ${result.hash}${explorerLine(result.explorerUrl)}`
+        : `The Safe ${s.name} was already deployed on ${chains[chain].name}, at ${s.address}: nothing to do.`,
+    )
+  }),
 })
 
 const shareOutput = z.object({
@@ -356,6 +446,27 @@ function summarizeProposal(proposal: Proposal, share: ShareLink | null) {
   }
 }
 
+const safeSendOutput = z.object({
+  mode: z.enum(['executed', 'proposed']).describe('executed: it ran. proposed: the signers here approved it on-chain, and the others approve from `share`'),
+  hash: z.string().nullable().describe('The transaction that ran it, when executed'),
+  status: z.enum(['success', 'reverted']).nullable(),
+  explorerUrl: z.string().nullable(),
+  safe: z.string(),
+  safeTxHash: z.string(),
+  signers: z.array(z.string()).describe('Executed: the signers it ran with. Proposed: the signers here who approved'),
+  executor: z.string().nullable(),
+  deployed: z.boolean().describe('The Safe was deployed on the network by this send'),
+  approvals: z.array(approvalSentOutput).describe('Proposed: the approval transactions sent from here'),
+  approvedBy: z.array(z.string()).describe('Proposed: every signer who has approved so far'),
+  threshold: z.number(),
+  share: shareOutput.nullable().describe('Proposed: what to send the other signers'),
+  chain: z.string(),
+  to: z.string(),
+  amount: z.string(),
+  symbol: z.string(),
+  message: z.string().nullable().describe('The message sent with it, or null'),
+})
+
 safe.command('send', {
   description:
     "Send ETH or a token from a Safe. When this device holds enough of its signers, each signs and one wallet sends it, paying the fee; on a network where the Safe isn't deployed yet, that transaction deploys it too. Otherwise it's proposed: each signer here approves it on-chain now (paying for their approval), and the other signers approve from the link it prints, with `ethnym safe approve`",
@@ -375,27 +486,8 @@ safe.command('send', {
     passwordFile: passwordFileOption,
   }),
   alias: { chain: 'c', yes: 'y', message: 'm' },
-  output: z.object({
-    mode: z.enum(['executed', 'proposed']).describe('executed: it ran. proposed: the signers here approved it on-chain, and the others approve from `share`'),
-    hash: z.string().nullable().describe('The transaction that ran it, when executed'),
-    status: z.enum(['success', 'reverted']).nullable(),
-    explorerUrl: z.string().nullable(),
-    safe: z.string(),
-    safeTxHash: z.string(),
-    signers: z.array(z.string()).describe('Executed: the signers it ran with. Proposed: the signers here who approved'),
-    executor: z.string().nullable(),
-    deployed: z.boolean().describe('The Safe was deployed on the network by this send'),
-    approvals: z.array(approvalSentOutput).describe('Proposed: the approval transactions sent from here'),
-    approvedBy: z.array(z.string()).describe('Proposed: every signer who has approved so far'),
-    threshold: z.number(),
-    share: shareOutput.nullable().describe('Proposed: what to send the other signers'),
-    chain: z.string(),
-    to: z.string(),
-    amount: z.string(),
-    symbol: z.string(),
-    message: z.string().nullable().describe('The message sent with it, or null'),
-  }),
-  run: async ({ args, options }) => {
+  output: safeSendOutput,
+  run: explained(async ({ args, options }) => {
     const s = await findSafe(args.safe)
     const chain = await chainFrom(options.chain)
     const asset: Asset = options.token ? { kind: 'erc20', token: await findToken(chain, options.token) } : { kind: 'native' }
@@ -420,9 +512,10 @@ safe.command('send', {
       symbol: asset.kind === 'erc20' ? asset.token.symbol : chains[chain].nativeCurrency.symbol,
       message: prepared.message ?? null,
     }
+    const name = await namer()
+    const what = `${common.amount} ${common.symbol} from the Safe ${s.name} to ${name(common.to)} on ${chains[chain].name}${common.message ? ` with the message ${JSON.stringify(common.message)}` : ''}`
     if (result.mode === 'proposed') {
-      if (canPrompt()) process.stderr.write(`\n${[`Approved: ${result.approvedBy.length} of ${threshold}.`, ...shareLines(result.share)].join('\n')}\n\n`)
-      return {
+      const data: z.output<typeof safeSendOutput> = {
         ...common,
         mode: 'proposed' as const,
         hash: null,
@@ -434,8 +527,17 @@ safe.command('send', {
         approvedBy: result.approvedBy,
         share: result.share,
       }
+      const approvers = result.approvals.map((a) => name(a.signer))
+      return said(
+        data,
+        [
+          `Proposed sending ${what}.${approvers.length ? ` ${andList(approvers)} approved it on-chain, paying for ${approvers.length === 1 ? 'that' : 'those'} approval${approvers.length === 1 ? '' : 's'}.` : ''}`,
+          `Approved: ${result.approvedBy.length} of ${threshold}.`,
+          stillNeeded(result.approvedBy.length, threshold, result.share),
+        ].join('\n'),
+      )
     }
-    return {
+    const data: z.output<typeof safeSendOutput> = {
       ...common,
       mode: 'executed' as const,
       hash: result.hash,
@@ -447,7 +549,12 @@ safe.command('send', {
       approvedBy: result.signers,
       share: null,
     }
-  },
+    const deployedToo = result.deployed ? ` It deployed the Safe on ${chains[chain].name} too.` : ''
+    return said(
+      data,
+      `Sent ${what}, signed by ${andList(result.signers.map(name))}. ${result.executor ? name(result.executor) : 'A wallet here'} sent it and paid the fee.${deployedToo}\n${ranText(result.status, result.hash, result.explorerUrl)}`,
+    )
+  }),
 })
 
 const approvalOutput = z.object({
@@ -469,8 +576,8 @@ const approvalOutput = z.object({
 /** Shows a prepared approval or execution, asks, sends it, and shapes the output. */
 async function approveAndReport(
   prepared: PreparedApproval,
-  { yes, wait, passwordFile, heading }: { yes?: boolean | undefined; wait: boolean; passwordFile?: string | undefined; heading: string },
-) {
+  { yes, wait, passwordFile, heading, what }: { yes?: boolean | undefined; wait: boolean; passwordFile?: string | undefined; heading: string; what: string },
+): Promise<Said<z.output<typeof approvalOutput>>> {
   const { proposal } = prepared
   if (!yes) {
     if (!canPrompt()) throw new WalletError('TTY_REQUIRED', 'This needs confirmation', { hint: 'Pass --yes to go ahead without a prompt.' })
@@ -481,15 +588,20 @@ async function approveAndReport(
   }
   const result = await executeApproval(prepared, { passwordFile }, { wait })
   const common = { chain: result.chain, safe: result.safe, safeTxHash: result.safeTxHash, nonce: proposal.tx.nonce.toString(), threshold: proposal.state.threshold }
+  const name = await namer()
   if (result.mode === 'approve') {
-    if (canPrompt()) {
-      const left = result.threshold - result.approvedBy.length
-      const next = left > 0 ? shareLines(result.share) : ['It has every approval it needs: the next signer to open the link runs it, or run `ethnym safe execute` with the link.']
-      process.stderr.write(`\n${[`Approved: ${result.approvedBy.length} of ${result.threshold}.`, ...next].join('\n')}\n\n`)
-    }
-    return { ...common, mode: 'approve' as const, approvals: result.approvals, approvedBy: result.approvedBy, share: result.share, hash: null, status: null, explorerUrl: null, executor: null }
+    const data = { ...common, mode: 'approve' as const, approvals: result.approvals, approvedBy: result.approvedBy, share: result.share, hash: null, status: null, explorerUrl: null, executor: null }
+    const approvers = result.approvals.map((a) => name(a.signer))
+    return said(
+      data,
+      [
+        `${andList(approvers)} approved ${what} on-chain, paying for ${approvers.length === 1 ? 'that' : 'those'} approval${approvers.length === 1 ? '' : 's'}.`,
+        `Approved: ${result.approvedBy.length} of ${result.threshold}.`,
+        stillNeeded(result.approvedBy.length, result.threshold, result.share),
+      ].join('\n'),
+    )
   }
-  return {
+  const data = {
     ...common,
     mode: 'execute' as const,
     approvals: [],
@@ -500,6 +612,10 @@ async function approveAndReport(
     explorerUrl: result.explorerUrl,
     executor: result.executor,
   }
+  return said(
+    data,
+    `Ran ${what} with the signatures of ${andList(result.signers.map(name))}. ${result.executor ? name(result.executor) : 'A wallet here'} sent it and paid the fee.\n${ranText(result.status, result.hash, result.explorerUrl)}`,
+  )
 }
 
 const linkArg = z.string().describe('The link another signer sent: base:0x…, an explorer link to the approval, or its 0x transaction hash')
@@ -517,12 +633,37 @@ safe.command('proposal', {
   args: z.object({ link: linkArg }),
   output: proposalOutput,
   mcp: readOnly,
-  run: async ({ args }) => {
+  run: explained(async ({ args }) => {
     const proposal = await readProposal(args.link)
     await rememberProposal({ chain: proposal.chain, safe: proposal.safe, tx: proposal.tx, approvals: [proposal.source!.txHash] })
-    return summarizeProposal(proposal, shareLink(proposal.chain, proposal.source!.txHash))
-  },
+    const share = shareLink(proposal.chain, proposal.source!.txHash)
+    const name = await namer()
+    return said(summarizeProposal(proposal, share), {
+      text: proposalText(proposal, name),
+      next: proposalNext(proposal.status, share.ref),
+    })
+  }),
 })
+
+/** A proposal for a person: whose, what it does, who approved, and its state. */
+function proposalText(proposal: Proposal, name: (address: string) => string): string {
+  const { threshold } = proposal.state
+  return [
+    `Proposed for the Safe ${name(proposal.safe)} on ${chains[proposal.chain].name}, as its transaction number ${proposal.tx.nonce}: ${STATUS_TEXT[proposal.status]}.`,
+    ...proposal.description.map((l) => `  ${l}`),
+    `Approved by ${proposal.approvedBy.length} of the ${threshold} needed${proposal.approvedBy.length ? `: ${andList(proposal.approvedBy.map(name))}` : ''}.`,
+    ...(proposal.source?.from ? [`Proposed by ${name(proposal.source.from)}.`] : []),
+  ].join('\n')
+}
+
+/** What a signer can do with a proposal in this state. */
+function proposalNext(status: Proposal['status'], ref: string): Next[] {
+  if (status === 'done') return []
+  return [
+    status === 'ready' ? { command: `safe execute ${ref}`, description: 'run it' } : { command: `safe approve ${ref}`, description: 'approve it with the signers here' },
+    { command: `safe reject ${ref}`, description: 'propose an empty transaction in its place' },
+  ]
+}
 
 safe.command('pending', {
   description: "Safe transactions proposed or opened on this device, with who has approved each, read from the chain. Ones whose nonce was used are left out unless --all",
@@ -534,10 +675,10 @@ safe.command('pending', {
   alias: { chain: 'c' },
   output: z.object({ proposals: z.array(proposalOutput.extend({ error: z.string().nullable() })) }),
   mcp: readOnly,
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const only = args.safe ? getAddress((await findSafe(args.safe)).address) : undefined
     const listed = await listProposals({ safe: only, chain: options.chain, all: options.all })
-    return {
+    const data = {
       proposals: listed.map((l) =>
         l.proposal
           ? { ...summarizeProposal(l.proposal, l.share), error: null }
@@ -558,7 +699,18 @@ safe.command('pending', {
             },
       ),
     }
-  },
+    if (!listed.length) return said(data, `No Safe transactions are waiting${options.all ? '' : ' (`--all` also lists the ones that ran)'}.`)
+    const name = await namer()
+    const parts = listed.map((l) =>
+      l.proposal
+        ? `${proposalText(l.proposal, name)}${l.share ? `\n  Link: ${l.share.ref}` : ''}`
+        : `A proposal for ${name(l.record.safe)} on ${l.record.chain}, number ${l.record.tx.nonce}, couldn't be read: ${l.error}${l.share ? `\n  Link: ${l.share.ref}` : ''}`,
+    )
+    return said(data, {
+      text: parts.join('\n\n'),
+      next: [{ command: 'safe approve <link>', description: 'approve one with the signers here' }],
+    })
+  }),
 })
 
 safe.command('approve', {
@@ -571,13 +723,13 @@ safe.command('approve', {
   }),
   alias: { yes: 'y' },
   output: approvalOutput,
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const proposal = await readProposal(args.link)
     await rememberProposal({ chain: proposal.chain, safe: proposal.safe, tx: proposal.tx, approvals: [proposal.source!.txHash] })
     const executor = options.executor ? (await resolveWallet(options.executor)).wallet : undefined
     const prepared = await prepareApproval({ proposal, executor, speed: options.speed, ...(await signable(options.passwordFile)) })
-    return approveAndReport(prepared, { ...options, heading: `Proposed for the Safe ${proposal.safe}` })
-  },
+    return approveAndReport(prepared, { ...options, heading: `Proposed for the Safe ${proposal.safe}`, what: `the Safe's transaction number ${proposal.tx.nonce}` })
+  }),
 })
 
 safe.command('execute', {
@@ -589,13 +741,13 @@ safe.command('execute', {
   }),
   alias: { yes: 'y' },
   output: approvalOutput,
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const proposal = await readProposal(args.link)
     await rememberProposal({ chain: proposal.chain, safe: proposal.safe, tx: proposal.tx, approvals: [proposal.source!.txHash] })
     const executor = options.wallet ? (await resolveWallet(options.wallet)).wallet : undefined
     const prepared = await prepareApproval({ proposal, executor, speed: options.speed, executeOnly: true, ...(await signable(options.passwordFile)) })
-    return approveAndReport(prepared, { ...options, heading: `Run a transaction of the Safe ${proposal.safe}` })
-  },
+    return approveAndReport(prepared, { ...options, heading: `Run a transaction of the Safe ${proposal.safe}`, what: `the Safe's transaction number ${proposal.tx.nonce}` })
+  }),
 })
 
 safe.command('reject', {
@@ -608,14 +760,18 @@ safe.command('reject', {
   }),
   alias: { yes: 'y' },
   output: approvalOutput,
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const proposal = await readProposal(args.link)
     if (proposal.status === 'done') throw new WalletError('SAFE_NONCE_USED', `Nonce ${proposal.tx.nonce} of the Safe was already used: there's nothing to reject`)
     const rejection = await rejectionFor(proposal)
     const executor = options.executor ? (await resolveWallet(options.executor)).wallet : undefined
     const prepared = await prepareApproval({ proposal: rejection, executor, speed: options.speed, ...(await signable(options.passwordFile)) })
-    return approveAndReport(prepared, { ...options, heading: `Reject ${proposal.safeTxHash} (nonce ${proposal.tx.nonce}) of the Safe ${proposal.safe}` })
-  },
+    return approveAndReport(prepared, {
+      ...options,
+      heading: `Reject ${proposal.safeTxHash} (nonce ${proposal.tx.nonce}) of the Safe ${proposal.safe}`,
+      what: `the rejection of transaction number ${proposal.tx.nonce} (an empty transaction in its place; once it runs, the proposal never can)`,
+    })
+  }),
 })
 
 safe.command('remove', {
@@ -624,7 +780,7 @@ safe.command('remove', {
   options: z.object({ yes: z.boolean().optional().describe("Don't ask first. Required without a terminal") }),
   alias: { yes: 'y' },
   output: safeSummary,
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const s = await findSafe(args.safe)
     const reserved = Object.entries(s.networks).filter(([, n]) => n.status === 'counterfactual').map(([c]) => c)
     if (reserved.length && s.setup && canPrompt() && !options.yes) {
@@ -634,6 +790,10 @@ safe.command('remove', {
       )
     }
     await confirmOrYes(`Forget ${s.name} (${getAddress(s.address)})?`, options.yes)
-    return summarizeSafe(await removeSafe(s.id))
-  },
+    const removed = summarizeSafe(await removeSafe(s.id))
+    const again = s.setup
+      ? ` To add it back, create it again with the same signers in the same order, ${thresholdLabel(s.setup.threshold, s.setup.owners.length)}, and salt nonce ${s.setup.saltNonce}.`
+      : ' `ethnym safe import` adds it back by address.'
+    return said(removed, `Forgot the Safe ${s.name} (${getAddress(s.address)}) on this device. Nothing changed on-chain, and its funds stay where they are.${again}`)
+  }),
 })

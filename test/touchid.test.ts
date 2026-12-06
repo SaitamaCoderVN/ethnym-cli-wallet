@@ -179,9 +179,9 @@ describe('Touch ID links', () => {
       return out
     }
     const person = await link({ terminal: true })
-    expect(person).toContain('label: Anvil')
-    expect(person).toContain('Linked Anvil to Touch ID: a finger now unlocks it.')
+    expect(person).toContain('Linked Anvil to Touch ID: from now on a finger unlocks it on this Mac')
     expect(person).toContain('ethnym touchid unlink Anvil')
+    expect(person).not.toContain('label: Anvil')
     const agent = await link({ terminal: false })
     expect(agent).toContain('allowMacPassword')
     expect(agent).not.toContain('Linked Anvil')

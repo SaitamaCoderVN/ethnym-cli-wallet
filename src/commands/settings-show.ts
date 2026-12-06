@@ -6,6 +6,7 @@ import { gasStationAddress, loadGasStation } from '../lib/gas-station'
 import { rpcAccount } from '../lib/rpc-account'
 import { activeRpcFor, defaultChain, loadSettings } from '../lib/settings-store'
 import { walletLabel } from '@/lib/wallet-meta'
+import { columns } from './explain'
 
 export const settingsOutput = z.object({
   chain: z.enum(chainNames).describe('Default chain'),
@@ -51,4 +52,27 @@ export async function gasStationSummary() {
   if (!address) return null
   const wallet = await loadGasStation()
   return { address, label: wallet ? walletLabel(wallet) : null }
+}
+
+type Settings = Awaited<ReturnType<typeof showSettings>>
+
+/** The gas station in a sentence. */
+export function gasStationText(gasStation: Settings['gasStation']): string {
+  if (!gasStation) return 'There is no gas station: every wallet pays its own network fees.'
+  const who = gasStation.label ? `${gasStation.label} (${gasStation.address})` : `${gasStation.address}, a wallet no longer saved here,`
+  return `The gas station is ${who}: with --gas-station, it sends what wallets delegated to Calibur or Ambire sign, and pays the fee. It needs ETH on each chain you use it on.`
+}
+
+/** Every setting, as a person reads them. */
+export function settingsText(s: Settings): string {
+  const rpcs = s.rpcs.map((r) => [chains[r.chain].name, r.url, r.custom ? '(your own)' : r.paid ? '(zxstim-rpc, paid with your credits)' : '(zxstim-rpc, free tier)'])
+  return [
+    `Default chain: ${chains[s.chain].name}, used when a command gets no --chain.`,
+    `Offline mode: ${s.offline ? 'on. ethnym makes no network requests, and sends are signed for `ethnym broadcast` elsewhere.' : 'off.'}`,
+    `\`ethnym\` with no arguments opens ${s.ui === 'app' ? 'the full-screen app' : 'the menus'}.`,
+    `Logs: ${s.logs ? 'on (`ethnym logs`).' : 'off.'} Update check: ${s.updateCheck ? 'once a day.' : 'off.'}`,
+    gasStationText(s.gasStation),
+    'The RPC each chain uses:',
+    columns(rpcs),
+  ].join('\n')
 }

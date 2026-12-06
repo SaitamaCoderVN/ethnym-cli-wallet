@@ -4,7 +4,22 @@ import { Cli, z } from 'incur'
 import { backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../lib/backup'
 import { WalletError } from '../lib/errors'
 import { readNewPassword, readPassword } from '../lib/password'
+import { andList, count, explained, said } from './explain'
 import { confirmOrYes, passwordFileOption } from './shared'
+
+/** What a backup holds, in words: "2 wallets, 3 contacts and 46 sent transactions". */
+const NOUNS: Record<string, [string, string]> = {
+  wallets: ['wallet', 'wallets'],
+  contacts: ['contact', 'contacts'],
+  transactions: ['sent transaction', 'sent transactions'],
+  rpcs: ['RPC', 'RPCs'],
+  tokens: ['custom token', 'custom tokens'],
+  nfts: ['NFT collection', 'NFT collections'],
+  safes: ['Safe', 'Safes'],
+  proposals: ['Safe proposal', 'Safe proposals'],
+  logs: ['log entry', 'log entries'],
+}
+const noun = (key: string, n: number) => count(n, NOUNS[key]?.[0] ?? key, NOUNS[key]?.[1])
 
 export const backup = Cli.create('backup', {
   description:
@@ -35,7 +50,7 @@ backup.command('export', {
   }),
   alias: { yes: 'y' },
   output: z.object({ file: z.string(), encrypted: z.boolean(), counts }),
-  run: async ({ options }) => {
+  run: explained(async ({ options }) => {
     let made: { backup: unknown; counts: z.infer<typeof counts> }
     if (options.plain) {
       await confirmOrYes(
@@ -51,8 +66,15 @@ backup.command('export', {
     const isDir = await stat(options.out).then((s) => s.isDirectory(), () => false)
     const path = isDir ? join(options.out, backupFileName(new Date(), { plain: !!options.plain })) : options.out
     await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 })
-    return { file: path, encrypted: !options.plain, counts: written }
-  },
+    const held = Object.entries(written).filter(([, n]) => n > 0).map(([key, n]) => noun(key, n))
+    const how = options.plain
+      ? 'It is plain JSON: wallet keys stay encrypted with their own passwords, but anyone with the file sees your addresses, contacts, transactions and Safes.'
+      : 'It is encrypted with the backup password: without the password the file is useless, so keep them apart, and away from this device.'
+    return said(
+      { file: path, encrypted: !options.plain, counts: written },
+      `Wrote a backup of this device to ${path}: ${held.length ? andList(held) : 'nothing yet'}. ${how} \`ethnym backup restore\`${options.plain ? '' : ' or the web wallet'} restores it.`,
+    )
+  }),
 })
 
 backup.command('restore', {
@@ -70,15 +92,21 @@ backup.command('restore', {
     proposals: restored,
     logs: restored,
   }),
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     let json: unknown
     try {
       json = JSON.parse(await readFile(args.file, 'utf8'))
     } catch {
       throw new WalletError('INVALID_INPUT', `${args.file} isn't a readable JSON file`)
     }
-    if (isPlainBackup(json)) return restoreBackup(openPlainBackup(json))
-    const password = await readPassword({ passwordFile: options.passwordFile, envVar: 'ETHNYM_BACKUP_PASSWORD' }, 'the backup')
-    return restoreBackup(await openBackup(json, password))
-  },
+    const result = isPlainBackup(json)
+      ? await restoreBackup(openPlainBackup(json))
+      : await restoreBackup(await openBackup(json, await readPassword({ passwordFile: options.passwordFile, envVar: 'ETHNYM_BACKUP_PASSWORD' }, 'the backup')))
+    const added = Object.entries(result).filter(([, r]) => r.added > 0).map(([key, r]) => noun(key, r.added))
+    const skipped = Object.values(result).reduce((n, r) => n + r.skipped, 0)
+    return said(
+      result,
+      `Restored ${args.file}, keeping everything already on this device. Added ${added.length ? andList(added) : 'nothing new'}.${skipped ? ` ${count(skipped, 'item was', 'items were')} already here, and stayed as ${skipped === 1 ? 'it was' : 'they were'}.` : ''}`,
+    )
+  }),
 })

@@ -9,6 +9,19 @@ import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, selectRpc } fr
 import { resolveWallet } from '../lib/wallets'
 import { settingsOutput, showSettings } from './settings-show'
 import { chainFrom, chainOption, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
+import { agentSigned, clockTime, columns, count, explained, fromNow, named, outcome, said } from './explain'
+import { walletLabel } from '@/lib/wallet-meta'
+import { chains } from '../lib/chains'
+
+type Account = Awaited<ReturnType<typeof summarize>>
+const credits = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'credit' : 'credits'}`
+const chainNameOf = (id: number) => chainList.find((c) => c.id === id)?.name ?? `chain ${id}`
+
+/** The signed-in account in a sentence. */
+function accountText(a: Account): string {
+  const seen = a.credits ? `It had ${credits(a.credits.remaining)} ${fromNow(a.credits.asOf)}.` : '`ethnym rpc credits` asks how many credits it has.'
+  return `Signed in to zxstim-rpc with the account of ${named(a.address, a.wallet)}, using API key number ${a.keyIndex} on this device. ${seen}`
+}
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
 const rpcEntry = z.object({ id: z.string(), name: z.string().optional(), url: z.string(), chainId: z.number() })
@@ -54,16 +67,17 @@ export function rpcCommands() {
     description: 'List saved RPCs, and which is active on each chain',
     mcp: readOnly,
     output: z.object({ rpcs: z.array(rpcEntry.extend({ chain: z.string(), active: z.boolean() })) }),
-    run: async () => {
+    run: explained(async () => {
       const s = await loadSettings()
-      return {
-        rpcs: s.rpcList.map((r) => ({
-          ...r,
-          chain: chainList.find((c) => c.id === r.chainId)?.name ?? `chain ${r.chainId}`,
-          active: activeRpcFor(s, r.chainId)?.id === r.id,
-        })),
-      }
-    },
+      const rpcs = s.rpcList.map((r) => ({
+        ...r,
+        chain: chainNameOf(r.chainId),
+        active: activeRpcFor(s, r.chainId)?.id === r.id,
+      }))
+      if (!rpcs.length) return said({ rpcs }, 'No RPCs of your own are saved: every chain uses zxstim-rpc (rpc.zxstim.com). `ethnym rpc add <url>` saves one.')
+      const rows = rpcs.map((r) => [r.chain, r.name ?? '', r.url, r.active ? 'in use' : 'saved, not in use'])
+      return said({ rpcs }, `Your RPCs. A chain without one in use uses zxstim-rpc:\n${columns(rows)}`)
+    }),
   })
 
   rpc.command('usage', {
@@ -85,10 +99,20 @@ export function rpcCommands() {
         .describe('The free tier of each RPC that has said, most recent first. Empty until a command has used it'),
       credits: creditsOutput.nullable().describe('The signed-in account\'s credits, from the last paid answer or balance read; null when signed out or not seen yet'),
     }),
-    run: () => {
+    run: explained(() => {
       const account = rpcAccount()
-      return { allowances: freeAllowances(), credits: (account && creditsSeen(keyHashOf(account.apiKey))) ?? null }
-    },
+      const data = { allowances: freeAllowances(), credits: (account && creditsSeen(keyHashOf(account.apiKey))) ?? null }
+      const free = data.allowances.map(
+        (a) =>
+          `${a.host}: ${a.remaining.toLocaleString('en-US')} of ${a.limit.toLocaleString('en-US')} free calls left today, shared by everyone on your IP. They reset at ${clockTime(a.resetsAt)} (${fromNow(a.resetsAt)}).${a.refused ? ` It is refusing requests for now: ${a.refused}` : ''}`,
+      )
+      const paid = data.credits
+        ? `Your zxstim-rpc account had ${credits(data.credits.remaining)} ${fromNow(data.credits.asOf)}.`
+        : account
+          ? "Your account's credits haven't been seen yet: `ethnym rpc credits` asks."
+          : 'No zxstim-rpc account is signed in: `ethnym rpc login` uses prepaid credits.'
+      return said(data, [...(free.length ? free : ["No free-tier answer seen yet: it shows after a command uses zxstim-rpc."]), paid].join('\n'))
+    }),
   })
 
   rpc.command('login', {
@@ -96,26 +120,46 @@ export function rpcCommands() {
       "Sign in to zxstim-rpc with a wallet, to use its prepaid credits: the wallet signs a fixed message (nothing on-chain), which gives the same account in any wallet or app. Registers an API key for this device; from then on every chain without a custom RPC uses the paid route. Needs the wallet's password (the agent signs only transactions)",
     options: signInOptions,
     output: accountOutput,
-    run: async ({ options }) => {
+    run: explained(async ({ options }) => {
       const { wallet } = await resolveWallet(options.wallet)
-      return signIn(wallet, { passwordFile: options.passwordFile })
-    },
+      const account = await signIn(wallet, { passwordFile: options.passwordFile })
+      return said(account, {
+        text: `${accountText(account)}\nEvery chain without an RPC of your own now uses zxstim-rpc's paid route, spending the account's credits (1 credit is one call).`,
+        next: [
+          { command: 'rpc credits', description: 'see how many it has' },
+          { command: 'rpc pay <amount>', description: 'buy more' },
+        ],
+      })
+    }),
   })
 
   rpc.command('logout', {
     description: "Forget the zxstim-rpc account on this device: chains go back to the free tier. The account and its credits stay on the server; `ethnym rpc login` gets them back",
     output: accountOutput,
-    run: () => signOut(),
+    run: explained(async () => {
+      const account = await signOut()
+      return said(
+        account,
+        `Signed out of zxstim-rpc on this device: chains use its free tier again. The account and its credits stay on the server; \`ethnym rpc login\` with ${account.wallet ?? account.address} gets them back.`,
+      )
+    }),
   })
 
   rpc.command('account', {
     description: 'The zxstim-rpc account signed in here, and its credits as last seen (no request)',
     mcp: readOnly,
     output: z.object({ account: accountOutput.nullable().describe('null when none is signed in (`ethnym rpc login`)') }),
-    run: async () => {
+    run: explained(async () => {
       const account = rpcAccount()
-      return { account: account ? await summarize(account) : null }
-    },
+      const summary: Account | null = account ? await summarize(account) : null
+      if (!summary) {
+        return said<{ account: Account | null }>({ account: summary }, {
+          text: 'No zxstim-rpc account is signed in here: chains without an RPC of your own use its free tier.',
+          next: [{ command: 'rpc login', description: 'sign in with a wallet, to use prepaid credits' }],
+        })
+      }
+      return said({ account: summary }, accountText(summary))
+    }),
   })
 
   rpc.command('credits', {
@@ -123,7 +167,10 @@ export function rpcCommands() {
       "Ask zxstim-rpc for the signed-in account's credits. It looks for new payments first (at most once every 30 s per account), so this is how a payment shows up",
     mcp: readOnly,
     output: creditsOutput.extend({ address: z.string().describe("The account's wallet (full address)"), accountId: z.string() }),
-    run: () => checkCredits(),
+    run: explained(async () => {
+      const balance = await checkCredits()
+      return said(balance, `The zxstim-rpc account of ${balance.address} has ${credits(balance.remaining)}: 1 credit is one RPC call.`)
+    }),
   })
 
   rpc.command('key', {
@@ -136,17 +183,21 @@ export function rpcCommands() {
       keyHash: z.string(),
       urls: z.record(z.string(), z.string()).describe('The paid URL of each chain'),
     }),
-    run: () => {
+    run: explained(() => {
       if (!canPrompt()) {
         throw new WalletError('TTY_REQUIRED', 'The API key is only shown at a terminal', { hint: 'Run `ethnym rpc key` yourself, in a terminal.' })
       }
       const account = requireRpcAccount()
-      return {
+      const data = {
         apiKey: account.apiKey,
         keyHash: keyHashOf(account.apiKey),
         urls: Object.fromEntries(chainNames.map((chain) => [chain, paidRpcUrl(chain, account.apiKey)])),
       }
-    },
+      return said(
+        data,
+        `This device's zxstim-rpc API key:\n\n  ${data.apiKey}\n\nAnyone with it spends your credits: keep it private. To use the credits in another wallet, give it the paid RPC URL of each chain:\n${columns(chainNames.map((chain) => [chains[chain].name, paidRpcUrl(chain, account.apiKey)]))}\nIf the key leaks, \`ethnym rpc new-key\` replaces it.`,
+      )
+    }),
   })
 
   rpc.command('new-key', {
@@ -154,7 +205,13 @@ export function rpcCommands() {
       "Replace this device's API key: registers the next one and revokes the old, for a key that leaked or was given to a wallet you no longer use. Signs the account message again (the wallet's password). Other wallets using the old key stop working",
     options: z.object({ passwordFile: passwordFileOption }),
     output: accountOutput.extend({ revoked: z.string().describe('The hash of the key revoked') }),
-    run: ({ options }) => newKey({ passwordFile: options.passwordFile }),
+    run: explained(async ({ options }) => {
+      const account = await newKey({ passwordFile: options.passwordFile })
+      return said(
+        account,
+        `Replaced this device's API key: it now uses key number ${account.keyIndex}, and the old one (hash ${account.revoked}) is revoked. Wallets still using the old key stop working until you give them the new one (\`ethnym rpc key\`).`,
+      )
+    }),
   })
 
   rpc.command('pay', {
@@ -185,14 +242,26 @@ export function rpcCommands() {
       credited: z.boolean().nullable().describe('Whether that balance includes this payment; null when not checked or nothing to compare with'),
       note: z.string().describe('How long the server takes to count a payment, and what to do next'),
     }),
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const { wallet } = await resolveWallet(options.wallet)
       const chain = options.chain ?? (await chainFrom(undefined))
       const prepared = await preparePayment({ payer: wallet, chain, token: options.token, amount: args.amount, speed: options.speed, rpcUrl: options.rpc })
       await confirmPayment(prepared, options.yes)
       const result = await executePayment(prepared, { passwordFile: options.passwordFile }, { wait: options.wait, speed: options.speed })
-      return { ...result, from: wallet.address, chain: prepared.chain, token: prepared.symbol, amount: prepared.amount, memoIndex: prepared.memoIndex }
-    },
+      const data = { ...result, from: wallet.address, chain: prepared.chain, token: prepared.symbol, amount: prepared.amount, memoIndex: prepared.memoIndex }
+      const label = walletLabel(wallet)
+      const approvals = data.approvals.length ? `, after ${count(data.approvals.length, 'approval')} so RpcPay can take the ${data.token}` : ''
+      const balance =
+        data.credits && data.credited
+          ? `The account now has ${credits(data.credits.remaining)}, this payment included.`
+          : data.credits
+            ? `The account has ${credits(data.credits.remaining)}, without this payment yet. ${data.note}`
+            : data.note
+      return said(
+        data,
+        `Paid ${data.amount} ${data.token} from ${label} on ${chains[data.chain].name} for zxstim-rpc credits${approvals}.${agentSigned(data.signedWith, label)}\n${outcome({ ...data, replacedBy: null })}\n${balance}`,
+      )
+    }),
   })
 
   rpc.command('add', {
@@ -200,35 +269,48 @@ export function rpcCommands() {
     args: z.object({ url: z.string().describe('http(s) URL') }),
     options: z.object({ chain: chainOption, name: z.string().optional().describe('A label, e.g. "Alchemy"'), use: z.boolean().optional().describe('Make it active right away') }),
     output: rpcEntry,
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const entry = await addRpc({ url: args.url, name: options.name, chain: await chainFrom(options.chain) })
       if (options.use) await selectRpc(entry.id)
-      return entry
-    },
+      const where = chainNameOf(entry.chainId)
+      return said(entry, {
+        text: `Saved ${entry.name ? `${entry.name} (${entry.url})` : entry.url} for ${where}, after checking it serves ${where}.${options.use ? ` ${where} uses it now.` : ''}`,
+        next: options.use ? [] : [{ command: `rpc use ${entry.id}`, description: `make ${where} use it` }],
+      })
+    }),
   })
 
   rpc.command('use', {
     description: 'Make a saved RPC the active one for its chain',
     args: z.object({ rpc: z.string().describe('Id, URL or name') }),
     output: rpcEntry,
-    run: ({ args }) => selectRpc(args.rpc),
+    run: explained(async ({ args }) => {
+      const entry = await selectRpc(args.rpc)
+      return said(entry, `${chainNameOf(entry.chainId)} now uses ${entry.name ? `${entry.name} (${entry.url})` : entry.url}.`)
+    }),
   })
 
   rpc.command('remove', {
     description: 'Delete a saved RPC. Its chain goes back to zxstim-rpc if it was active',
     args: z.object({ rpc: z.string().describe('Id, URL or name') }),
     output: rpcEntry,
-    run: ({ args }) => removeRpc(args.rpc),
+    run: explained(async ({ args }) => {
+      const entry = await removeRpc(args.rpc)
+      return said(entry, `Deleted the RPC ${entry.url}. If ${chainNameOf(entry.chainId)} was using it, it uses zxstim-rpc again.`)
+    }),
   })
 
   rpc.command('reset', {
     description: 'Use zxstim-rpc again for a chain (its paid route when signed in)',
     options: z.object({ chain: chainOption }),
     output: settingsOutput,
-    run: async ({ options }) => {
-      await resetRpc(await chainFrom(options.chain))
-      return showSettings()
-    },
+    run: explained(async ({ options }) => {
+      const chain = await chainFrom(options.chain)
+      await resetRpc(chain)
+      const shown = await showSettings()
+      const paid = shown.rpcs.find((r) => r.chain === chain)?.paid ? ', its paid route, as an account is signed in' : ''
+      return said(shown, `${chains[chain].name} uses zxstim-rpc again${paid}.`)
+    }),
   })
 
   return rpc

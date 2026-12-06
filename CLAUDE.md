@@ -27,6 +27,7 @@ Use Bun only. Never run Node, npm or npx. The one exception is the release workf
 - **Secrets never come in as arguments,** where shell history and `ps` would see them. They're typed at a masked prompt or piped with `--stdin`. Commands that output a secret are `mcp: false` and refuse without a terminal.
 - **Help comes from the commands.** `ethnym help` and `--help` (`src/help.ts`) render incur's command tree: every argument and option needs a `.describe()` that says what it's for, and a new top-level command also goes in `SECTIONS` there. `test/help.test.ts` checks both.
 - **Expected failures throw `WalletError`** (`src/lib/errors.ts`) with a code from `WalletErrorCode`. It extends incur's `IncurError`, so commands just throw it. Add new codes to the union; agents rely on them staying stable.
+- **Commands answer people in sentences.** At a terminal, a command says what happened, what it means and what to do next, in place of its fields; agents, MCP and `--json` get the fields. Every run is `explained(async (c) => said(fields, sentences))` (`src/commands/explain.ts`), with next commands where there is a next step. Error hints never tell a person to run the command that just failed.
 - **Amounts are strings** (decimal and wei) in every output. Never JSON numbers.
 - **Always show full addresses** in the UI. Truncated addresses invite address poisoning.
 - **MCP read/write split.** Mark read-only commands with `mcp: { annotations: { readOnlyHint: true } }`. Anything that signs or sends must stay a write tool (the default), so MCP clients ask for approval.
@@ -50,6 +51,7 @@ Use Bun only. Never run Node, npm or npx. The one exception is the release workf
 | Works on Linux, macOS and Windows | CI runs on all three (`.github/workflows/ci.yml`) |
 | Never prompt without a terminal | Every test runs without one (`useTempHome` in `test/helpers.ts`), so a tested path that prompts fails |
 | Every argument and option is described; top-level commands in `SECTIONS` | `test/help.test.ts` |
+| Commands answer people in sentences | `test/explain.test.ts` (every run goes through `explained()`, whose type needs `said()`); the wording is judgment |
 | Expected failures are `WalletError`s with a stable code | The `WalletErrorCode` union |
 | Updates check releases like `install/cli.sh` | `test/update.test.ts`, through `setReleaseSource` and `setProvenanceCheck` |
 | Tests never show a Touch ID prompt | `setTouchIdBackend` in `test/touchid.test.ts` |

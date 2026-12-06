@@ -7,7 +7,7 @@ import { normalizeVanityPart, type VanityPattern, vanityError } from '@/lib/vani
 import { findVanityKey } from '@/lib/vanity-search'
 import { isPasskeyWallet, walletLabel } from '@/lib/wallet-meta'
 import { accountActivity, openAccounts, parseTemplate, templateName, templatePaths } from '../lib/accounts'
-import { chainNames } from '../lib/chains'
+import { chainNames, chains } from '../lib/chains'
 import { WalletError } from '../lib/errors'
 import { readInput } from '../lib/input'
 import { readNewPassword, readPassword } from '../lib/password'
@@ -32,6 +32,7 @@ import {
   summarize,
   walletAccounts,
 } from '../lib/wallets'
+import { columns, count, explained, said, shellWord } from './explain'
 import { chainFrom, chainOption, confirmOrYes, passwordFileOption, rpcOption, walletArg, walletSummarySchema } from './shared'
 
 export const wallet = Cli.create('wallet', {
@@ -40,27 +41,71 @@ export const wallet = Cli.create('wallet', {
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
 
+type Summary = z.infer<typeof walletSummarySchema>
+
+const KINDS: Record<string, string> = { 'secret-phrase': 'secret phrase', 'private-key': 'private key', passkey: 'passkey' }
+
+/** A wallet's line in a list: the selected one marked, with its kind and anything to know about its record. */
+function walletRow(w: Summary): string[] {
+  const note =
+    w.status === 'outdated'
+      ? 'saved by an older app: `ethnym wallet migrate` upgrades it'
+      : w.status === 'newer'
+        ? 'from a newer ETHnym app'
+        : w.unlock === 'passkey'
+          ? 'unlocks in the web wallet only'
+          : ''
+  return [w.selected ? '*' : ' ', w.label, w.address, [KINDS[w.type] ?? w.type, note].filter(Boolean).join(', ')]
+}
+
+/** Wallets as lines, with a word on the * when one is selected. */
+function walletRows(wallets: Summary[]): string {
+  const marked = wallets.some((w) => w.selected) ? '\n* is the selected wallet, which commands use without --wallet.' : ''
+  return `${columns(wallets.map(walletRow))}${marked}`
+}
+
 wallet.command('list', {
   description: 'List saved wallets, with full addresses',
   mcp: readOnly,
   output: z.object({ wallets: z.array(walletSummarySchema) }),
-  run: async () => ({ wallets: await listWallets() }),
+  run: explained(async () => {
+    const wallets = await listWallets()
+    if (!wallets.length) {
+      return said(
+        { wallets },
+        {
+          text: 'No wallets are saved on this device yet.',
+          next: [
+            { command: 'wallet create --name <name>', description: 'make a new one' },
+            { command: 'wallet import --name <name>', description: 'bring in a secret phrase or private key' },
+          ],
+        },
+      )
+    }
+    return said({ wallets }, `${count(wallets.length, 'wallet is', 'wallets are')} saved on this device:\n${walletRows(wallets)}`)
+  }),
 })
 
 wallet.command('use', {
   description: 'Select the wallet that commands use by default',
   args: z.object({ wallet: z.string().describe('Wallet name ("Main · Account 2"), address or id') }),
   output: walletSummarySchema,
-  run: ({ args }) => selectWallet(args.wallet),
+  run: explained(async ({ args }) => {
+    const w = await selectWallet(args.wallet)
+    return said(w, `Selected ${w.label} (${w.address}): commands use it when you give no --wallet.`)
+  }),
 })
 
 wallet.command('deselect', {
   description: "Clear the selected wallet, like the web wallet's log out. Wallets stay saved.",
   output: z.object({ selected: z.null() }),
-  run: async () => {
+  run: explained(async () => {
     await deselectWallet()
-    return { selected: null }
-  },
+    return said(
+      { selected: null },
+      'No wallet is selected now. The wallets stay saved: commands need --wallet until you pick one with `ethnym wallet use`.',
+    )
+  }),
 })
 
 wallet.command('create', {
@@ -85,7 +130,7 @@ wallet.command('create', {
     { options: { name: 'Cold', kind: '24-words', dice: 'd6' }, description: '24 words from 99+ six-sided rolls' },
     { options: { name: 'Vanity', vanityPrefix: 'cafe' }, description: 'A private key whose address starts with 0xcafe' },
   ],
-  run: async ({ options }) => {
+  run: explained(async ({ options }) => {
     const vanity: VanityPattern = {
       prefix: normalizeVanityPart(options.vanityPrefix ?? '', 'prefix'),
       suffix: normalizeVanityPart(options.vanitySuffix ?? '', 'suffix'),
@@ -123,8 +168,20 @@ wallet.command('create', {
     const password = await readNewPassword({ passwordFile: options.passwordFile }, options.name)
     const vanityKey = wantsVanity ? await searchVanity(vanity) : undefined
     const created = await createPasswordWallet({ kind, name: options.name, password, dice, vanityKey })
-    return { ...created, warnings }
-  },
+    const what = kind === 'private-key' ? 'a new private key' : `a new ${kind === '24-words' ? '24' : '12'}-word secret phrase`
+    return said(
+      { ...created, warnings },
+      {
+        text: [
+          `Created ${created.label} from ${what}, encrypted on this device with your password${created.selected ? ', and selected it' : ''}.`,
+          `Its address: ${created.address}`,
+          ...warnings.map((w) => `Warning: ${w}`),
+          `Write its ${kind === 'private-key' ? 'private key' : 'secret phrase'} down now and keep it offline: without it, losing this device or forgetting the password loses what the wallet holds.`,
+        ].join('\n'),
+        next: [{ command: `wallet reveal ${shellWord(created.label)}`, description: `show the ${kind === 'private-key' ? 'key' : 'phrase'}, to write it down` }],
+      },
+    )
+  }),
 })
 
 /** Runs a vanity search, reporting how it's going. */
@@ -156,7 +213,25 @@ wallet.command('import', {
     { options: { name: 'Main' }, description: 'Type or paste a secret phrase at the prompt' },
     { options: { keystore: 'Main-DO_NOT_DELETE.json' }, description: 'A file from the web wallet' },
   ],
-  run: async ({ options }) => {
+  run: explained(async ({ options }) => {
+    const result = await importWallets(options)
+    const { imported, skipped } = result
+    const skippedText = skipped.length
+      ? `\nAlready saved here, so left as they were:\n${columns(skipped.map((k) => [k.address, k.reason]))}`
+      : ''
+    if (!imported.length) return said(result, `Nothing new was imported.${skippedText}`)
+    const chosen = imported.find((w) => w.selected)
+    return said(
+      result,
+      `Imported ${count(imported.length, 'wallet')}, encrypted on this device:\n${columns(imported.map((w) => [w.label, w.address]))}${
+        chosen ? `\n${chosen.label} is selected: commands use it when you give no --wallet.` : ''
+      }${skippedText}`,
+    )
+  }),
+})
+
+/** Imports what `wallet import`'s options name: keystore files, or a typed or piped secret. */
+async function importWallets(options: { name?: string | undefined; keystore?: string | undefined; stdin?: boolean | undefined; passwordFile?: string | undefined }) {
     const source = { passwordFile: options.passwordFile }
     if (options.keystore) {
       let json: unknown
@@ -175,20 +250,30 @@ wallet.command('import', {
     })
     const password = await readNewPassword(source, options.name)
     return { imported: [await importSecretWallet({ secret, name: options.name, password })], skipped: [] }
-  },
-})
+}
 
 wallet.command('accounts', {
   description: "List a phrase wallet's saved accounts",
   args: z.object({ wallet: walletArg }),
   mcp: readOnly,
   output: z.object({ accounts: z.array(walletSummarySchema) }),
-  run: async ({ args }) => {
+  run: explained(async ({ args }) => {
     const { wallet: target } = await resolveWallet(args.wallet)
     const wallets = await loadWallets()
     const selected = selectedWallet(wallets, await loadState())
-    return { accounts: walletAccounts(target, wallets).map((w) => summarize(w, selected)) }
-  },
+    const accounts = walletAccounts(target, wallets).map((w) => summarize(w, selected))
+    const name = target.name ?? walletLabel(target)
+    return said(
+      { accounts },
+      {
+        text: `${count(accounts.length, 'account')} of ${name} ${accounts.length === 1 ? 'is' : 'are'} saved here:\n${walletRows(accounts)}`,
+        next: [
+          { command: `wallet add-account ${shellWord(walletLabel(target))}`, description: 'save the next one' },
+          { command: `wallet derive ${shellWord(walletLabel(target))}`, description: 'browse the others, with balances' },
+        ],
+      },
+    )
+  }),
 })
 
 const pathOption = z
@@ -233,7 +318,7 @@ wallet.command('derive', {
     { options: { path: 'ledger-live' }, description: "Accounts as Ledger Live numbers them" },
     { options: { path: "m/44'/60'/1'/0/{n}", balances: false }, description: 'A path of your own, without network requests' },
   ],
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const { wallet: target } = await resolveWallet(args.wallet)
     const template = parseTemplate(options.path)
     const password = await readPassword(options, walletLabel(target), target)
@@ -242,7 +327,7 @@ wallet.command('derive', {
       const rows = await browser.page(template, options.from, options.count)
       const chain = options.balances ? await chainFrom(options.chain) : null
       const activity = chain ? await accountActivity(rows.map((r) => r.address), chain, options.rpc) : []
-      return {
+      const data = {
         path: template,
         scheme: templateName(template),
         chain,
@@ -252,10 +337,23 @@ wallet.command('derive', {
           transactions: activity[i]?.transactions ?? null,
         })),
       }
+      const symbol = chain ? chains[chain].nativeCurrency.symbol : ''
+      const lines = data.accounts.map((a) => [
+        String(a.index),
+        a.address,
+        a.balance === null ? '' : `${a.balance} ${symbol}`,
+        a.transactions === null ? '' : a.transactions ? `used (${count(a.transactions, 'transaction')})` : 'unused',
+        a.saved ? `saved as ${a.saved}` : '',
+      ])
+      const where = chain ? `, with balances on ${chains[chain].name}` : ''
+      return said(data, {
+        text: `Accounts ${options.from} to ${options.from + rows.length - 1} of ${walletLabel(target)} on the ${data.scheme} path (${template}, {n} is the number on the left)${where}:\n${columns(lines)}`,
+        next: [{ command: `wallet add-account ${shellWord(walletLabel(target))} --path ${shellWord(template)} --index <n>`, description: 'save one of them' }],
+      })
     } finally {
       browser.close()
     }
-  },
+  }),
 })
 
 wallet.command('add-account', {
@@ -274,7 +372,7 @@ wallet.command('add-account', {
     { options: { path: 'ledger-live', count: 3 }, description: 'The next three Ledger Live accounts' },
     { options: { index: 9 }, description: 'Account 10 on the standard path' },
   ],
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const { wallet: target } = await resolveWallet(args.wallet)
     const template = parseTemplate(options.path)
     const password = isPasskeyWallet(target) ? '' : await readPassword(options, walletLabel(target), target)
@@ -288,11 +386,14 @@ wallet.command('add-account', {
       const added = await browser.save(paths)
       const last = added[added.length - 1]
       if (!last) throw new WalletError('DUPLICATE', paths.length === 1 ? 'That account is already saved' : 'Those accounts are already saved')
-      return { ...last, added }
+      return said(
+        { ...last, added },
+        `Saved ${count(added.length, 'account')} of ${walletLabel(target)}:\n${columns(added.map((w) => [w.label, w.address, w.path ?? '']))}\n${last.label} is selected: commands use it when you give no --wallet.`,
+      )
     } finally {
       browser.close()
     }
-  },
+  }),
 })
 
 wallet.command('export', {
@@ -303,15 +404,26 @@ wallet.command('export', {
     all: z.boolean().optional().describe('Every saved wallet, in one file'),
     out: z.string().optional().describe('File or folder to write. Without it, the record is the output (use --json)'),
   }),
-  run: async ({ args, options }) => {
+  output: z.unknown().describe('Without --out, the record (an array of them with --all); with --out, { file, wallets }'),
+  run: explained(async ({ args, options }) => {
     const wallets = options.all ? await loadWallets() : [(await resolveWallet(args.wallet)).wallet]
     const content = options.all ? wallets : wallets[0]
-    if (!options.out) return content
+    const what = options.all ? count(wallets.length, 'wallet record') : `${walletLabel(wallets[0]!)}'s wallet record`
+    if (!options.out) {
+      return said<unknown>(content, {
+        text: `${JSON.stringify(content, null, 2)}\n\nAbove is ${what}: ${options.all ? 'each keystore' : 'its keystore'}, encrypted with the wallet's password. With the password it restores the wallet in any ETHnym app.`,
+        title: 'To save it in a file instead:',
+        next: [{ command: `wallet export${options.all ? ' --all' : args.wallet ? ` ${shellWord(args.wallet)}` : ''} --out <file or folder>`, description: 'the web wallet\'s file name, in a folder' }],
+      })
+    }
     const isDir = await stat(options.out).then((s) => s.isDirectory(), () => false)
     const file = isDir ? join(options.out, options.all ? EXPORT_ALL_FILE_NAME : exportFileName(wallets[0]!)) : options.out
     await writeFile(file, `${JSON.stringify(content, null, 2)}\n`, { mode: 0o600 })
-    return { file, wallets: wallets.length }
-  },
+    return said<unknown>(
+      { file, wallets: wallets.length },
+      `Wrote ${what} to ${file}. ${options.all ? 'Each keystore is' : 'The keystore is'} encrypted with the wallet's password: with the password, \`ethnym wallet import --keystore ${shellWord(file)}\` or the web wallet restores ${options.all ? 'them' : 'it'}.`,
+    )
+  }),
 })
 
 wallet.command('reveal', {
@@ -321,7 +433,7 @@ wallet.command('reveal', {
   // A secret must never reach an MCP client, approved or not.
   mcp: false,
   output: z.object({ label: z.string(), address: z.string(), secret: z.string() }),
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     if (!canPrompt()) {
       throw new WalletError('TTY_REQUIRED', 'Secrets are only shown at a terminal', {
         hint: 'Run `ethnym wallet reveal` yourself, in a terminal.',
@@ -329,8 +441,13 @@ wallet.command('reveal', {
     }
     const { wallet: target } = await resolveWallet(args.wallet)
     const password = isPasskeyWallet(target) ? '' : await readPassword(options, walletLabel(target))
-    return { label: walletLabel(target), address: target.address, secret: await revealSecret(target, password) }
-  },
+    const revealed = { label: walletLabel(target), address: target.address, secret: await revealSecret(target, password) }
+    const what = revealed.secret.includes(' ') ? 'secret phrase' : 'private key'
+    return said(
+      revealed,
+      `${revealed.label}'s ${what}, for ${revealed.address}:\n\n  ${revealed.secret}\n\nAnyone who sees it controls everything the wallet holds. Write it down, keep it offline, and clear this screen when you are done.`,
+    )
+  }),
 })
 
 wallet.command('delete', {
@@ -342,7 +459,7 @@ wallet.command('delete', {
   }),
   destructive: true,
   output: z.object({ deleted: walletSummarySchema }),
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const { wallet: target } = await resolveWallet(args.wallet)
     const label = walletLabel(target)
     await confirmOrYes(`Delete ${label} (${target.address})? Without a backup, it can't be restored.`, options.yes)
@@ -350,8 +467,12 @@ wallet.command('delete', {
     const password = isPasskeyWallet(target) ? '' : await readPassword(options, label)
     const summary = summarize(target)
     await deleteWallet(target, password)
-    return { deleted: { ...summary, selected: false } }
-  },
+    const others = summary.type === 'secret-phrase' ? ' Other saved accounts of its secret phrase stay.' : ''
+    return said(
+      { deleted: { ...summary, selected: false } },
+      `Deleted ${label} (${target.address}) from this device.${others} Getting it back takes its secret, or an exported record and its password.`,
+    )
+  }),
 })
 
 wallet.command('migrate', {
@@ -360,5 +481,14 @@ wallet.command('migrate', {
     upgraded: z.number(),
     newer: z.number().describe('Records from a newer app, left as they are'),
   }),
-  run: () => migrateWallets(),
+  run: explained(async () => {
+    const result = await migrateWallets()
+    const newer = result.newer ? ` ${count(result.newer, 'record comes', 'records come')} from a newer ETHnym app, and stayed as ${result.newer === 1 ? 'it was' : 'they were'}.` : ''
+    return said(
+      result,
+      result.upgraded
+        ? `Upgraded ${count(result.upgraded, 'wallet record')} to the current format. No keys or addresses changed.${newer}`
+        : `Every wallet record was already in the current format, so nothing changed.${newer}`,
+    )
+  }),
 })

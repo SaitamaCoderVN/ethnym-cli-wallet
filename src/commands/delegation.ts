@@ -5,7 +5,9 @@ import { type DelegationResult, delegationState, executeDelegation, findDelegate
 import { WalletError } from '../lib/errors'
 import { canPrompt, confirm } from '../lib/prompt'
 import { resolveWallet } from '../lib/wallets'
+import { agentSigned, explained, named, outcome, said } from './explain'
 import { chainFrom, chainOption, ownerAddress, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
+import { chains } from '../lib/chains'
 
 export const delegation = Cli.create('delegation', {
   description: `${DELEGATION_ABOUT} ethnym delegates to three contracts only: see \`ethnym delegation contracts\`.`,
@@ -58,7 +60,7 @@ async function change(contract: string | null, options: ChangeOptions) {
   const prepared = await prepareDelegation({ wallet, chain, rpcUrl: options.rpc, delegate, speed: options.speed, gasStation: options.gasStation })
   await confirmChange(prepared, options.yes)
   const result: DelegationResult = await executeDelegation(prepared, { passwordFile: options.passwordFile }, { wait: options.wait })
-  return {
+  const data = {
     ...result,
     address: wallet.address,
     chain,
@@ -67,6 +69,14 @@ async function change(contract: string | null, options: ChangeOptions) {
     previous: prepared.current.kind === 'delegated' ? prepared.current.contract : null,
     gasStation: prepared.gasStation?.address ?? null,
   }
+  const label = walletLabel(wallet)
+  const where = chains[chain].name
+  const before = data.previous ? ` It delegated to ${data.previous} before.` : ''
+  const did = delegate
+    ? `Delegated ${label} (${wallet.address}) to ${delegate.name} on ${where} (EIP-7702): the account keeps its key and address, and runs ${delegate.name}'s code when called. ${delegate.summary}${before}`
+    : `Removed ${label}'s delegation on ${where}: it is a plain account again, with its key and address unchanged.${before}`
+  const station = data.gasStation ? ` The gas station ${data.gasStation} sent it and paid the fee.` : ''
+  return said(data, `${did}${station}${agentSigned(result.signedWith, label)}\n${outcome(data)}`)
 }
 
 delegation.command('contracts', {
@@ -86,7 +96,13 @@ delegation.command('contracts', {
       }),
     ),
   }),
-  run: () => ({ contracts: DELEGATES.map((d) => ({ ...d, details: [...d.details] })) }),
+  run: explained(() => {
+    const contracts = DELEGATES.map((d) => ({ ...d, details: [...d.details] }))
+    const parts = contracts.map((d) =>
+      [`${d.name} (\`ethnym delegation set ${d.id}\`), by ${d.by}`, `  ${d.summary}`, ...d.details.map((l) => `  - ${l}`), `  Address on every chain: ${d.address}`, `  Source: ${d.source}`].join('\n'),
+    )
+    return said({ contracts }, `${DELEGATION_ABOUT} ethnym delegates to these contracts only:\n\n${parts.join('\n\n')}`)
+  }),
 })
 
 delegation.command('show', {
@@ -104,11 +120,12 @@ delegation.command('show', {
     name: z.string().nullable(),
     text: z.string(),
   }),
-  run: async ({ args, options }) => {
+  run: explained(async ({ args, options }) => {
     const chain = await chainFrom(options.chain)
-    const { address } = await ownerAddress(args.account, chain, options.rpc)
+    const owner = await ownerAddress(args.account, chain, options.rpc)
+    const { address } = owner
     const state = await delegationState(address, chain, options.rpc)
-    return {
+    const data = {
       address,
       chain,
       state: state.kind,
@@ -117,7 +134,19 @@ delegation.command('show', {
       name: state.kind === 'delegated' ? (state.delegate?.name ?? null) : null,
       text: stateText(state),
     }
-  },
+    const who = named(address, owner.ensName ?? owner.walletLabel)
+    const where = chains[chain].name
+    const text =
+      state.kind === 'none'
+        ? `${who} has no delegation on ${where}: it is a plain account.`
+        : state.kind === 'contract'
+          ? `${who} is a contract on ${where}, not an account with a key, so it can't delegate.`
+          : `On ${where}, ${who} ${stateText(state).replace(/^Delegates/, 'delegates')}.`
+    return said(data, {
+      text,
+      next: state.kind === 'contract' ? [] : [{ command: 'delegation contracts', description: 'what each contract ethnym delegates to does' }],
+    })
+  }),
 })
 
 delegation.command('set', {
@@ -131,7 +160,7 @@ delegation.command('set', {
     { args: { contract: 'simple7702' }, description: 'Delegate to Simple7702Account on your default chain' },
     { args: { contract: 'calibur' }, options: { gasStation: true }, description: 'Have the gas station send it and pay: the wallet needs no ETH' },
   ],
-  run: ({ args, options }) => change(args.contract, options),
+  run: explained(async ({ args, options }) => change(args.contract, options)),
 })
 
 delegation.command('remove', {
@@ -139,5 +168,5 @@ delegation.command('remove', {
   options: z.object(changeOptions),
   alias: { chain: 'c', yes: 'y' },
   output: changeOutput,
-  run: ({ options }) => change(null, options),
+  run: explained(async ({ options }) => change(null, options)),
 })

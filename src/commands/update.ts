@@ -1,7 +1,20 @@
 import type { Cli } from 'incur'
 import { z } from 'incur'
 import { applyUpdate, checkForUpdate, NPM_UPDATE, REPO } from '../lib/update'
+import { explained, said } from './explain'
 import { confirmOrYes } from './shared'
+
+const updateOutput = z.object({
+  current: z.string().describe('The version running now'),
+  latest: z.string().nullable().describe('The latest release, or null when none is published'),
+  updateAvailable: z.boolean(),
+  install: z.enum(['binary', 'npm', 'source']).describe('How this ethnym was installed, which says how it updates'),
+  updated: z.boolean(),
+  path: z.string().nullable().describe('The binary that was replaced'),
+  provenance: z.enum(['verified', 'not-checked']).nullable().describe('Whether gh verified the build provenance'),
+  note: z.string().nullable(),
+})
+type UpdateOutput = z.output<typeof updateOutput>
 
 export function registerUpdateCommands(cli: Cli.Cli) {
   cli.command('update', {
@@ -11,17 +24,8 @@ export function registerUpdateCommands(cli: Cli.Cli) {
       yes: z.boolean().optional().describe("Don't ask before installing. Required without a terminal"),
     }),
     alias: { yes: 'y' },
-    output: z.object({
-      current: z.string().describe('The version running now'),
-      latest: z.string().nullable().describe('The latest release, or null when none is published'),
-      updateAvailable: z.boolean(),
-      install: z.enum(['binary', 'npm', 'source']).describe('How this ethnym was installed, which says how it updates'),
-      updated: z.boolean(),
-      path: z.string().nullable().describe('The binary that was replaced'),
-      provenance: z.enum(['verified', 'not-checked']).nullable().describe('Whether gh verified the build provenance'),
-      note: z.string().nullable(),
-    }),
-    run: async ({ options }) => {
+    output: updateOutput,
+    run: explained(async ({ options }) => {
       const check = await checkForUpdate()
       const base = {
         current: check.current,
@@ -32,13 +36,17 @@ export function registerUpdateCommands(cli: Cli.Cli) {
         path: null,
         provenance: null,
       }
-      if (!check.newer) return { ...base, note: check.latest ? `ethnym ${check.current} is the latest release` : 'No release is published yet' }
+      if (!check.newer) {
+        const note = check.latest ? `ethnym ${check.current} is the latest release` : 'No release is published yet'
+        return said<UpdateOutput>({ ...base, note }, check.latest ? `${note}: nothing to update.` : `${note}: this is ethnym ${check.current}.`)
+      }
       if (options.check) {
-        return { ...base, note: `ethnym ${check.latest!.version} is out. Update with \`${check.install.kind === 'npm' ? NPM_UPDATE : 'ethnym update'}\`.` }
+        const note = `ethnym ${check.latest!.version} is out. Update with \`${check.install.kind === 'npm' ? NPM_UPDATE : 'ethnym update'}\`.`
+        return said<UpdateOutput>({ ...base, note }, `${note} This is ${check.current}.`)
       }
       await confirmOrYes(`Update ethnym ${check.current} to ${check.latest!.version}?`, options.yes)
       const done = await applyUpdate(check)
-      return {
+      const data = {
         ...base,
         updated: true,
         path: done.path,
@@ -49,6 +57,11 @@ export function registerUpdateCommands(cli: Cli.Cli) {
             ? null
             : 'Provenance not checked: install the GitHub CLI (gh) and log in to check it.',
       }
-    },
+      const checks = done.provenance === 'verified' ? "matched the release's SHA256SUMS, gh verified its build provenance," : "matched the release's SHA256SUMS"
+      return said<UpdateOutput>(
+        data,
+        `Updated ethnym ${check.current} to ${check.latest!.version} at ${done.path}. The download ${checks} and ran once before replacing the old binary.${data.note ? `\n${data.note}` : ''}`,
+      )
+    }),
   })
 }

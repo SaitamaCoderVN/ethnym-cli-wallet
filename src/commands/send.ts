@@ -26,9 +26,11 @@ import {
 } from '../lib/send'
 import { MESSAGE_MAX_BYTES, PUBLIC_MESSAGE } from '../lib/message'
 import { resolveWallet } from '../lib/wallets'
+import { agentSigned, clockTime, columns, count, explained, fromNow, type Next, named, outcome, said, shellWord } from './explain'
 import { chainFrom, chainOption, messageOption, ownerAddress, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
+
 
 const sendOptions = {
   wallet: z.string().optional().describe('Wallet to send from: label, address or id (default: the selected wallet)'),
@@ -122,7 +124,7 @@ async function send(asset: Asset | 'message', to: string, amount: string | undef
       : sent.kind === 'erc20'
         ? { amount: formatUnits(prepared.value, sent.token.decimals), symbol: sent.token.symbol }
         : { amount: sent.tokenId.toString(), symbol: 'NFT' }
-  return {
+  const data = {
     ...result,
     from: wallet.address,
     to: prepared.recipient.address,
@@ -133,6 +135,19 @@ async function send(asset: Asset | 'message', to: string, amount: string | undef
     gasStation: prepared.sponsorship?.gasStation.address ?? null,
     replaces: prepared.replaces?.hash ?? null,
   }
+  const label = walletLabel(wallet)
+  const what =
+    asset === 'message'
+      ? `the message ${JSON.stringify(data.message)}`
+      : `${sent.kind === 'erc721' ? `the NFT with token id ${shown.amount}` : `${shown.amount} ${shown.symbol}`}${data.message ? ` with the message ${JSON.stringify(data.message)}` : ''}`
+  const recipient = named(data.to, prepared.recipient.ensName ?? prepared.recipient.walletLabel)
+  const verb = result.broadcast ? 'Sent' : 'Signed'
+  const station = data.gasStation ? ` The gas station ${data.gasStation} sent it and paid the network fee.` : ''
+  const instead = data.replaces ? ` It takes the place of ${data.replaces}, which can no longer be mined if this one is.` : ''
+  return said(
+    data,
+    `${verb} ${what} from ${label} to ${recipient} on ${chains[chain].name}.${station}${instead}${agentSigned(result.signedWith, label)}\n${outcome(data)}`,
+  )
 }
 
 const replaceOptions = z.object({
@@ -200,7 +215,7 @@ async function replace(kind: 'speed-up' | 'cancel', hash: string | undefined, op
   const prepared = kind === 'speed-up' ? await prepareSpeedUp(input) : await prepareCancel(input)
   await confirmSend(prepared, options.yes)
   const result: SendResult = await executeSend(prepared, { passwordFile: options.passwordFile }, { wait: options.wait })
-  return {
+  const data = {
     ...result,
     replaces: prepared.replaces!.hash,
     nonce: prepared.transaction.nonce,
@@ -208,6 +223,56 @@ async function replace(kind: 'speed-up' | 'cancel', hash: string | undefined, op
     chain: prepared.chain,
     maxFee: formatGwei(prepared.transaction.maxFeePerGas ?? 0n),
     priorityFee: formatGwei(prepared.transaction.maxPriorityFeePerGas ?? 0n),
+  }
+  const label = walletLabel(prepared.wallet)
+  const fee = `up to ${data.maxFee} gwei per gas, with a ${data.priorityFee} gwei tip`
+  const did =
+    kind === 'speed-up'
+      ? `Sent ${data.replaces} from ${label} again, with its nonce (${data.nonce}) and a higher fee: ${fee}.`
+      : `Sent 0 ${chains[prepared.chain].nativeCurrency.symbol} from ${label} to itself in place of ${data.replaces}, with its nonce (${data.nonce}) and a higher fee (${fee}), so the original can't be mined.`
+  const late = data.replacedBy === data.replaces ? `\nToo late: the original was mined first, so it went through as it was.` : ''
+  return said(data, `${did}${agentSigned(result.signedWith, label)}${late}\n${outcome(data, { replacing: true })}`)
+}
+
+const chainNameOf = (id: number) => chainList.find((c) => c.id === id)?.name ?? `chain ${id}`
+
+/** How many of the history a person sees; --json lists every one. */
+const SHOWN = 20
+
+type TransactionsData = {
+  pending: { hash: string; chain: string; nonce: number; what: string; sent: string; checked: boolean; explorerUrl: string | null }[]
+  transactions: { chain: string; to: string; ensName: string | null; amount: string; message: string | null; time: string; hash: string; explorerUrl: string | null }[]
+}
+
+/** Lines of columns, each with its link on the line below. */
+const withLinks = (rows: string[][], links: string[]) =>
+  columns(rows)
+    .split('\n')
+    .flatMap((line, i) => [line, `      ${links[i]}`])
+    .join('\n')
+
+/** The pending transactions, then the history, as a person reads them: each on a line, with its link below. */
+function transactionsText({ pending, transactions }: TransactionsData, who: string, where: string): { text: string; next: Next[] } {
+  const parts: string[] = []
+  if (pending.length) {
+    const rows = pending.map((p) => [`${p.chain}, nonce ${p.nonce}`, p.what, `sent ${fromNow(p.sent)}`, p.checked ? '' : "(couldn't ask the network: it may be mined already)"])
+    parts.push(`Waiting to be mined${where}, from ${who}:\n${withLinks(rows, pending.map((p) => p.explorerUrl ?? p.hash))}`)
+  }
+  if (transactions.length) {
+    const shown = transactions.slice(0, SHOWN)
+    const rows = shown.map((t) => [clockTime(t.time), t.chain, t.amount, `to ${named(t.to, t.ensName)}`, t.message ? JSON.stringify(t.message) : ''])
+    const more = transactions.length > shown.length ? `\n…and ${count(transactions.length - shown.length, 'older one')}: \`ethnym transactions --json\` lists them all.` : ''
+    parts.push(`Sent from ${who} with ethnym${where}, newest first:\n${withLinks(rows, shown.map((t) => t.explorerUrl ?? t.hash))}${more}`)
+  }
+  if (!parts.length) parts.push(`Nothing has been sent from ${who} with ethnym${where} yet.`)
+  return {
+    text: parts.join('\n\n'),
+    next: pending.length
+      ? [
+          { command: 'speed-up <hash>', description: 'pay more, to have a pending one mined sooner' },
+          { command: 'cancel <hash>', description: "send nothing in its place, so it can't be mined" },
+        ]
+      : [],
   }
 }
 
@@ -228,11 +293,11 @@ export function registerSendCommands(cli: Cli.Cli) {
       { args: { amount: '0.01', to: 'alice' }, options: { message: 'gm' }, description: 'Send ETH with a message' },
       { args: { amount: '0.02', to: 'alice' }, options: { replace: '0x5c50…' }, description: 'Send 0.02 instead of a pending send' },
     ],
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const chain = await chainFrom(options.chain)
       const asset: Asset = options.token ? { kind: 'erc20', token: await findToken(chain, options.token) } : { kind: 'native' }
       return send(asset, args.to, args.amount, options)
-    },
+    }),
   })
 
   cli.command('message', {
@@ -246,7 +311,7 @@ export function registerSendCommands(cli: Cli.Cli) {
     alias: { chain: 'c', yes: 'y' },
     output: sendOutput,
     examples: [{ args: { to: 'alice', text: 'gm' }, description: 'Send alice a message on your default chain' }],
-    run: async ({ args, options }) => send('message', args.to, undefined, { ...options, message: args.text }),
+    run: explained(async ({ args, options }) => send('message', args.to, undefined, { ...options, message: args.text })),
   })
 
   cli.command('speed-up', {
@@ -260,7 +325,7 @@ export function registerSendCommands(cli: Cli.Cli) {
       { description: "Speed up the selected wallet's pending transaction" },
       { args: { hash: '0x5c50…' }, options: { maxFee: '40', priorityFee: '2' }, description: 'Pay up to 40 gwei per gas, with a 2 gwei tip' },
     ],
-    run: async ({ args, options }) => replace('speed-up', args.hash, options),
+    run: explained(async ({ args, options }) => replace('speed-up', args.hash, options)),
   })
 
   cli.command('cancel', {
@@ -271,7 +336,7 @@ export function registerSendCommands(cli: Cli.Cli) {
     alias: { chain: 'c', yes: 'y' },
     output: replaceOutput,
     examples: [{ description: "Cancel the selected wallet's pending transaction" }],
-    run: async ({ args, options }) => replace('cancel', args.hash, options),
+    run: explained(async ({ args, options }) => replace('cancel', args.hash, options)),
   })
 
   cli.command('send-nft', {
@@ -284,12 +349,12 @@ export function registerSendCommands(cli: Cli.Cli) {
     options: sendOptionsSchema,
     alias: { chain: 'c', yes: 'y' },
     output: sendOutput,
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       if (!/^0x[0-9a-fA-F]{40}$/.test(args.collection.trim())) throw new WalletError('INVALID_INPUT', 'The collection must be a 0x address')
       if (!/^\d+$/.test(args.tokenId.trim())) throw new WalletError('INVALID_INPUT', 'The token id must be a whole number')
       const asset: Asset = { kind: 'erc721', contract: args.collection.trim() as `0x${string}`, tokenId: BigInt(args.tokenId.trim()) }
       return send(asset, args.to, undefined, options)
-    },
+    }),
   })
 
   cli.command('sign-tx', {
@@ -306,7 +371,7 @@ export function registerSendCommands(cli: Cli.Cli) {
     }),
     alias: { yes: 'y' },
     output: sendOutput.omit({ amount: true, symbol: true, message: true, gasStation: true, replaces: true }),
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const json = args.file
         ? await readFile(args.file, 'utf8').catch(() => {
             throw new WalletError('INVALID_INPUT', `Can't read ${args.file}`)
@@ -317,8 +382,13 @@ export function registerSendCommands(cli: Cli.Cli) {
       await confirmSend(prepared, options.yes)
       // Like the web wallet, raw transactions aren't kept in the transaction history.
       const result = await executeSend(prepared, { passwordFile: options.passwordFile }, { wait: options.wait, record: false })
-      return { ...result, from: wallet.address, to: prepared.recipient.address, ensName: prepared.recipient.ensName, chain: prepared.chain }
-    },
+      const data = { ...result, from: wallet.address, to: prepared.recipient.address, ensName: prepared.recipient.ensName, chain: prepared.chain }
+      const label = walletLabel(wallet)
+      return said(
+        data,
+        `${result.broadcast ? 'Signed and sent' : 'Signed'} the transaction from ${label} to ${named(data.to, data.ensName)} on ${chains[prepared.chain].name}.${agentSigned(result.signedWith, label)} Like the web wallet, ethnym keeps raw transactions out of \`ethnym transactions\`: keep the hash.\n${outcome(data)}`,
+      )
+    }),
   })
 
   cli.command('broadcast', {
@@ -332,7 +402,11 @@ export function registerSendCommands(cli: Cli.Cli) {
       status: z.enum(['success', 'reverted']).nullable(),
       explorerUrl: z.string().nullable(),
     }),
-    run: async ({ args, options }) => broadcast(args.signedTransaction.trim() as Hex, { rpcUrl: options.rpc, wait: options.wait }),
+    run: explained(async ({ args, options }) => {
+      const sent = await broadcast(args.signedTransaction.trim() as Hex, { rpcUrl: options.rpc, wait: options.wait })
+      const chain = chainList.find((c) => c.id === sent.chainId)?.name ?? `chain ${sent.chainId}`
+      return said(sent, `Broadcast the transaction from ${sent.from} on ${chain}.\n${outcome({ ...sent, broadcast: true, replacedBy: null })}`)
+    }),
   })
 
   cli.command('transactions', {
@@ -371,12 +445,12 @@ export function registerSendCommands(cli: Cli.Cli) {
         }),
       ),
     }),
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const owner = await ownerAddress(args.target, 'ethereum')
       // Checking the pending ones first moves those mined since into the history.
       const pending = await pendingTransactions({ wallet: owner.address, chain: options.chain })
       const records = await sentTransactions(owner.address, options.chain ? chains[options.chain].id : undefined)
-      return {
+      const data = {
         address: owner.address,
         pending: pending.map((p) => ({
           hash: p.latest.hash,
@@ -408,7 +482,8 @@ export function registerSendCommands(cli: Cli.Cli) {
           }
         }),
       }
-    },
+      return said(data, transactionsText(data, named(owner.address, owner.walletLabel), options.chain ? ` on ${chains[options.chain].name}` : ''))
+    }),
   })
 
   const contacts = Cli.create('contacts', { description: 'The address book. Contact names work wherever a recipient goes' })
@@ -425,7 +500,18 @@ export function registerSendCommands(cli: Cli.Cli) {
     args: z.object({ search: z.string().optional().describe('Only contacts whose name, address, tags or note contain this') }),
     mcp: readOnly,
     output: z.object({ contacts: z.array(contactSchema) }),
-    run: async ({ args }) => ({ contacts: await searchContacts(args.search) }),
+    run: explained(async ({ args }) => {
+      const found = await searchContacts(args.search)
+      const matching = args.search ? ` matching ${JSON.stringify(args.search)}` : ''
+      if (!found.length) {
+        return said({ contacts: found }, {
+          text: `No contacts${matching}.`,
+          next: [{ command: 'contacts add <name> <address>', description: 'add one, then send to it by name' }],
+        })
+      }
+      const rows = found.map((c) => [c.name, c.address, c.chain === null ? 'any chain' : chainNameOf(c.chain), [c.metadata.tags.join(', '), c.metadata.note].filter(Boolean).join(' · ')])
+      return said({ contacts: found }, `${count(found.length, 'contact')}${matching}. Send to one by its name:\n${columns(rows)}`)
+    }),
   })
 
   contacts.command('add', {
@@ -437,15 +523,25 @@ export function registerSendCommands(cli: Cli.Cli) {
       note: z.string().optional().describe('A note to keep with it'),
     }),
     output: contactSchema,
-    run: ({ args, options }) =>
-      addContact({ name: args.name, address: args.address, chain: options.chain ?? null, tags: options.tags?.split(','), note: options.note }),
+    run: explained(async ({ args, options }) => {
+      const c = await addContact({ name: args.name, address: args.address, chain: options.chain ?? null, tags: options.tags?.split(','), note: options.note })
+      const resolved = c.address.toLowerCase() === args.address.trim().toLowerCase() ? '' : `, where ${args.address} points now (the contact keeps this address, even if the name moves)`
+      const where = c.chain === null ? 'on any chain' : `on ${chainNameOf(c.chain)}`
+      return said(c, {
+        text: `Added the contact ${c.name}: ${c.address}${resolved}, ${where}. Its name works wherever a recipient goes.`,
+        next: [{ command: `send <amount> ${shellWord(c.name)}`, description: 'send to it by name' }],
+      })
+    }),
   })
 
   contacts.command('remove', {
     description: 'Remove a contact',
     args: z.object({ contact: z.string().describe('Name, address or id') }),
     output: contactSchema,
-    run: ({ args }) => removeContact(args.contact),
+    run: explained(async ({ args }) => {
+      const c = await removeContact(args.contact)
+      return said(c, `Removed the contact ${c.name} (${c.address}). Its name no longer works as a recipient.`)
+    }),
   })
 
   cli.command(contacts)

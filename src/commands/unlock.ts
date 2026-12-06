@@ -12,6 +12,7 @@ import { listSshIdentities } from '../lib/ssh-agent'
 import { touchIdStatus } from '../lib/touchid'
 import { linkTouchId, listTouchIdLinks, unlinkTouchId } from '../lib/touchid-link'
 import { resolveWallet } from '../lib/wallets'
+import { andList, clockTime, columns, count, explained, fromNow, said, shellWord } from './explain'
 import { passwordFileOption, walletArg } from './shared'
 
 const agentKeySchema = z.object({
@@ -43,7 +44,7 @@ export function registerUnlockCommands(cli: Cli.Cli) {
       { options: { for: '8h' }, description: 'Unlock the selected wallet for a working day' },
       { args: { wallet: 'Main' }, options: { confirm: true }, description: 'Every signature needs a click' },
     ],
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const lifetimeSeconds = parseDuration(options.for)
       const { wallet } = await resolveWallet(args.wallet)
       if (isPasskeyWallet(wallet)) {
@@ -75,8 +76,22 @@ export function registerUnlockCommands(cli: Cli.Cli) {
       const status = unwrap(await agentRequest({ type: 'status' }), stopped)
       const key = status.keys?.find((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
       if (!key) throw new WalletError('AGENT_UNAVAILABLE', 'The agent dropped the key')
-      return keyOut(key)
-    },
+      const until = key.expiresAt === null ? 'until you lock it, or this computer restarts' : `until ${clockTime(key.expiresAt)} (${fromNow(key.expiresAt)})`
+      return said(keyOut(key), {
+        text: [
+          `${label} is unlocked ${until}.`,
+          'Meanwhile ethnym signs with it without asking for its password: here, in scripts, and for agents and MCP clients on this computer.',
+          key.confirm
+            ? 'Each signature first waits for your click in a desktop dialog.'
+            : 'Signatures happen without asking you first. Unlock with --confirm to approve each one in a desktop dialog.',
+          `Its address: ${key.address}`,
+        ].join('\n'),
+        next: [
+          { command: `lock ${shellWord(label)}`, description: 'lock it now' },
+          { command: 'agent status', description: 'see what is unlocked, and until when' },
+        ],
+      })
+    }),
   })
 
   cli.command('lock', {
@@ -84,19 +99,35 @@ export function registerUnlockCommands(cli: Cli.Cli) {
     args: z.object({ wallet: walletArg }),
     options: z.object({ all: z.boolean().optional().describe('Forget every unlocked wallet') }),
     output: z.object({ locked: z.number() }),
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const status = await agentRequest({ type: 'status' })
-      if (!status?.ok) return { locked: 0 }
-      const held = status.keys ?? []
-      if (options.all) {
-        unwrap(await agentRequest({ type: 'remove-all' }))
-        return { locked: held.length }
+      const held = status?.ok ? (status.keys ?? []) : []
+      if (options.all || !held.length) {
+        if (held.length) unwrap(await agentRequest({ type: 'remove-all' }))
+        const labels = held.map((k) => k.label)
+        return said(
+          { locked: held.length },
+          held.length
+            ? `Locked ${andList(labels)}: the agent forgot ${held.length === 1 ? 'its key' : 'their keys'} and stopped. Signing asks for a password again.`
+            : 'No wallet was unlocked, so there was nothing to lock.',
+        )
       }
       const { wallet } = await resolveWallet(args.wallet)
+      const label = walletLabel(wallet)
       const isHeld = held.some((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
       if (isHeld) unwrap(await agentRequest({ type: 'remove', address: wallet.address as `0x${string}` }))
-      return { locked: isHeld ? 1 : 0 }
-    },
+      const others = held.length - (isHeld ? 1 : 0)
+      const still = others ? ` ${count(others, 'other wallet')} ${others === 1 ? 'stays' : 'stay'} unlocked.` : ''
+      return said(
+        { locked: isHeld ? 1 : 0 },
+        {
+          text: isHeld
+            ? `Locked ${label}: the agent forgot its key, so signing with it asks for its password again.${still}`
+            : `${label} wasn't unlocked, so nothing changed.${still}`,
+          next: others ? [{ command: 'agent status', description: 'see what is still unlocked' }] : [],
+        },
+      )
+    }),
   })
 
   const agent = Cli.create('agent', { description: 'The ethnym agent, which holds unlocked wallets for signing (see `ethnym unlock`)' })
@@ -105,21 +136,42 @@ export function registerUnlockCommands(cli: Cli.Cli) {
     description: 'Whether the agent is running, and which wallets it holds and until when',
     mcp: readOnly,
     output: z.object({ running: z.boolean(), keys: z.array(agentKeySchema) }),
-    run: async () => {
+    run: explained(async () => {
       const status = await agentRequest({ type: 'status' }).catch(() => undefined)
-      return { running: Boolean(status?.ok), keys: status?.ok ? (status.keys ?? []).map(keyOut) : [] }
-    },
+      const keys = status?.ok ? (status.keys ?? []) : []
+      const data = { running: Boolean(status?.ok), keys: keys.map(keyOut) }
+      if (!data.running) {
+        return said(data, {
+          text: "The ethnym agent isn't running, so no wallet is unlocked: signing asks for a password, or Touch ID or the ssh-agent where a wallet is linked to one.",
+          next: [{ command: 'unlock <wallet>', description: 'unlock one, so agents and scripts can sign with it' }],
+        })
+      }
+      if (!keys.length) return said(data, 'The ethnym agent is running but holds no wallet, so it is about to stop.')
+      const rows = keys.map((k) => [
+        k.label,
+        k.address,
+        k.expiresAt === null ? 'until locked' : `until ${clockTime(k.expiresAt)} (${fromNow(k.expiresAt)})`,
+        k.confirm ? 'asks at the desktop' : '',
+      ])
+      return said(data, {
+        text: `${keys.length === 1 ? 'This wallet is' : 'These wallets are'} unlocked: ethnym, scripts and agents on this computer sign with ${keys.length === 1 ? 'it' : 'them'} without a password.\n${columns(rows)}`,
+        next: [
+          { command: 'lock <wallet>', description: 'lock one' },
+          { command: 'lock --all', description: 'lock them all, and stop the agent' },
+        ],
+      })
+    }),
   })
 
   agent.command('serve', {
     description: 'Run the agent in the foreground. `ethnym unlock` starts it in the background, so this is rarely needed',
     mcp: false,
-    run: async () => {
+    run: explained(async () => {
       await new Promise<void>((resolve, reject) => {
         serveAgent({ onIdle: resolve }).catch(reject)
       })
-      return { stopped: true }
-    },
+      return said({ stopped: true }, 'The agent stopped: it held no more wallets.')
+    }),
   })
 
   const ssh = Cli.create('ssh', {
@@ -133,8 +185,17 @@ export function registerUnlockCommands(cli: Cli.Cli) {
     output: z.object({
       keys: z.array(z.object({ fingerprint: z.string(), type: z.string(), comment: z.string(), usable: z.boolean() })),
     }),
-    run: async () => ({
-      keys: (await listSshIdentities()).map((k) => ({ fingerprint: k.fingerprint, type: k.type, comment: k.comment, usable: k.deterministic })),
+    run: explained(async () => {
+      const keys = (await listSshIdentities()).map((k) => ({ fingerprint: k.fingerprint, type: k.type, comment: k.comment, usable: k.deterministic }))
+      if (!keys.length) return said({ keys }, 'Your ssh-agent has no keys loaded. Load one with `ssh-add`, then link a wallet to it with `ethnym ssh link`.')
+      const rows = keys.map((k) => [k.fingerprint, k.type, k.comment, k.usable ? 'can unlock a wallet' : "can't: its signatures change each time"])
+      return said(
+        { keys },
+        {
+          text: `Your ssh-agent has ${count(keys.length, 'key')}. Ed25519 and RSA keys can unlock a wallet:\n${columns(rows)}`,
+          next: keys.some((k) => k.usable) ? [{ command: 'ssh link <wallet> --key <fingerprint>', description: 'link a wallet to one' }] : [],
+        },
+      )
     }),
   })
 
@@ -153,27 +214,44 @@ export function registerUnlockCommands(cli: Cli.Cli) {
       passwordFile: passwordFileOption,
     }),
     output: linkSchema,
-    run: async ({ args, options }) => {
+    run: explained(async ({ args, options }) => {
       const { wallet } = await resolveWallet(args.wallet)
       const key = await pickSshKey(options.key)
       // Ask for the password itself, not through an existing link.
       const password = await readPassword(options, walletLabel(wallet))
-      return linkSshKey(wallet, password, key)
-    },
+      const link = await linkSshKey(wallet, password, key)
+      return said(link, {
+        text: `Linked ${link.label} to your ssh-agent key ${link.key.fingerprint}${link.key.comment ? ` (${link.key.comment})` : ''}. Whenever that key is loaded, signing with ${link.label} needs no password. The password still works, and the link stays on this device.`,
+        next: [{ command: `ssh unlink ${shellWord(link.label)}`, description: 'go back to typing the password' }],
+      })
+    }),
   })
 
   ssh.command('unlink', {
     description: "Remove a wallet's ssh-agent link. Its password still works",
     args: z.object({ wallet: walletArg }),
     output: z.object({ unlinked: z.boolean() }),
-    run: async ({ args }) => ({ unlinked: await unlinkSshKey((await resolveWallet(args.wallet)).wallet) }),
+    run: explained(async ({ args }) => {
+      const { wallet } = await resolveWallet(args.wallet)
+      const unlinked = await unlinkSshKey(wallet)
+      const label = walletLabel(wallet)
+      return said(
+        { unlinked },
+        unlinked ? `Removed ${label}'s ssh-agent link: signing with it asks for its password again.` : `${label} had no ssh-agent link, so nothing changed.`,
+      )
+    }),
   })
 
   ssh.command('links', {
     description: 'List wallets linked to ssh-agent keys',
     mcp: readOnly,
     output: z.object({ links: z.array(linkSchema) }),
-    run: async () => ({ links: await listSshLinks() }),
+    run: explained(async () => {
+      const links = await listSshLinks()
+      if (!links.length) return said({ links }, 'No wallet is linked to an ssh-agent key. `ethnym ssh link <wallet>` links one.')
+      const rows = links.map((l) => [l.label, l.address, `${l.key.fingerprint}${l.key.comment ? ` (${l.key.comment})` : ''}`])
+      return said({ links }, `These wallets unlock with an ssh-agent key, whenever it is loaded:\n${columns(rows)}`)
+    }),
   })
 
   const touchid = Cli.create('touchid', {
@@ -191,16 +269,17 @@ export function registerUnlockCommands(cli: Cli.Cli) {
       reason: z.string().nullable().describe("Why Touch ID can't be used, when it can't"),
       links: z.number(),
     }),
-    run: async () => {
+    run: explained(async () => {
       const status = await touchIdStatus()
-      return {
-        available: status.available,
-        secureEnclave: status.secureEnclave,
-        touchId: status.touchId,
-        reason: status.reason ?? null,
-        links: (await listTouchIdLinks()).length,
-      }
-    },
+      const links = (await listTouchIdLinks()).length
+      const data = { available: status.available, secureEnclave: status.secureEnclave, touchId: status.touchId, reason: status.reason ?? null, links }
+      const linked = links ? `${count(links, 'wallet')} ${links === 1 ? 'is' : 'are'} linked to it.` : 'No wallet is linked to it yet.'
+      if (!status.available) return said(data, `Touch ID can't unlock wallets here: ${status.reason ?? 'this computer has no Secure Enclave'}.`)
+      return said(data, {
+        text: `Touch ID can unlock wallets on this Mac. ${linked}`,
+        next: [{ command: links ? 'touchid links' : 'touchid link <wallet>', description: links ? 'see which' : 'link one: a finger then unlocks it' }],
+      })
+    }),
   })
 
   const touchIdLinkSchema = z.object({
@@ -223,36 +302,44 @@ export function registerUnlockCommands(cli: Cli.Cli) {
     }),
     output: touchIdLinkSchema,
     examples: [{ args: { wallet: 'Main' }, description: 'Link Main: unlocking it then takes a finger' }],
-    run: async ({ args, options, agent: forAgent, ok }) => {
+    run: explained(async ({ args, options }) => {
       const { wallet } = await resolveWallet(args.wallet)
       // Ask for the password itself, not through an existing link.
       const password = await readPassword(options, walletLabel(wallet))
       const link = await linkTouchId(wallet, password, { allowMacPassword: options.allowMacPassword ?? false })
-      // People at a terminal also get it in a sentence; agents and --json get the fields alone.
-      if (forAgent) return link
       const also = link.allowMacPassword ? " (or an Apple Watch, or the Mac's password)" : ''
-      const name = /\s/.test(link.label) ? JSON.stringify(link.label) : link.label
-      return ok(link, {
-        cta: {
-          description: `Linked ${link.label} to Touch ID: a finger${also} now unlocks it.`,
-          commands: [{ command: `touchid unlink ${name}`, description: 'to go back to typing the password' }],
-        },
+      return said(link, {
+        text: `Linked ${link.label} to Touch ID: from now on a finger${also} unlocks it on this Mac, where its password was asked for. The password still works, and the link stays on this Mac.`,
+        next: [{ command: `touchid unlink ${shellWord(link.label)}`, description: 'go back to typing the password' }],
       })
-    },
+    }),
   })
 
   touchid.command('unlink', {
     description: "Remove a wallet's Touch ID link. Its password still works",
     args: z.object({ wallet: walletArg }),
     output: z.object({ unlinked: z.boolean() }),
-    run: async ({ args }) => ({ unlinked: await unlinkTouchId((await resolveWallet(args.wallet)).wallet) }),
+    run: explained(async ({ args }) => {
+      const { wallet } = await resolveWallet(args.wallet)
+      const unlinked = await unlinkTouchId(wallet)
+      const label = walletLabel(wallet)
+      return said(
+        { unlinked },
+        unlinked ? `Removed ${label}'s Touch ID link: unlocking it asks for its password again.` : `${label} had no Touch ID link, so nothing changed.`,
+      )
+    }),
   })
 
   touchid.command('links', {
     description: 'List wallets linked to Touch ID',
     mcp: readOnly,
     output: z.object({ links: z.array(touchIdLinkSchema) }),
-    run: async () => ({ links: await listTouchIdLinks() }),
+    run: explained(async () => {
+      const links = await listTouchIdLinks()
+      if (!links.length) return said({ links }, 'No wallet is linked to Touch ID. `ethnym touchid link <wallet>` links one.')
+      const rows = links.map((l) => [l.label, l.address, l.allowMacPassword ? "also an Apple Watch or the Mac's password" : ''])
+      return said({ links }, `A finger unlocks these wallets on this Mac:\n${columns(rows)}`)
+    }),
   })
 
   cli.command(agent).command(ssh).command(touchid)
