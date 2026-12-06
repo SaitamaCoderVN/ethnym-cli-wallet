@@ -279,6 +279,35 @@ describe('signing from several devices, on-chain', () => {
     expect((await runCli(['safe', 'proposal', `ethereum:${keccak256('0x01')}`])).data).toMatchObject({ code: 'NOT_FOUND' })
   })
 
+  test.skipIf(process.platform === 'win32')('without a terminal, a locked signer here approves from the link later, rather than stopping the send', async () => {
+    const eth = chainWithSafe()
+    await device(ANVIL_PHRASE, 'Alice', eth)
+    await importSecretWallet({ secret: ANVIL_KEY_1, name: 'Bob', password: 'pw' })
+    await runCli(['safe', 'import', SAFE, '--name', 'Team', '--chain', 'ethereum'])
+    const { accountPrivateKey } = await import('../src/lib/account-key')
+    await serveAgent()
+    try {
+      delete process.env.ETHNYM_PASSWORD
+      // Neither can sign: both are named, with how to unlock them.
+      const stuck = await runCli(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--yes'])
+      expect(stuck.data).toMatchObject({ code: 'PASSWORD_REQUIRED', message: 'Alice and Bob need their password, and no other signer here can sign' })
+
+      // Alice is unlocked in the agent, Bob isn't: she approves, and it waits for Bob.
+      const alice = (await loadWallets()).find((w) => w.name === 'Alice')!
+      unwrap(await agentRequest({ type: 'add', address: getAddress(alice.address), label: 'Alice', privateKey: await accountPrivateKey(alice, 'pw'), lifetimeSeconds: null, confirm: false }))
+      const proposed = await runCli(['safe', 'send', 'Team', '0.1', VITALIK, '--chain', 'ethereum', '--yes'], Shared)
+      expect(proposed.data).toMatchObject({ mode: 'proposed', approvedBy: [ANVIL[0]] })
+
+      // With his password, Bob approves from the link, and that runs it.
+      process.env.ETHNYM_PASSWORD = 'pw'
+      const ran = await runCli(['safe', 'approve', proposed.data.share.ref, '--yes'])
+      expect(ran.data).toMatchObject({ mode: 'execute', status: 'success', approvedBy: [ANVIL[0], ANVIL[1]] })
+      expect(eth.safe(SAFE)!.nonce).toBe(1n)
+    } finally {
+      await agentRequest({ type: 'remove-all' })
+    }
+  })
+
   test.skipIf(process.platform === 'win32')('the agent signs approvals it can read, and the next signer finds them with a bare hash', async () => {
     const eth = chainWithSafe()
     await device(ANVIL_PHRASE, 'Alice', eth)

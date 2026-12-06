@@ -10,7 +10,7 @@ import { WalletError } from '../errors'
 import { connect, type Network, resolveTarget, rpc, type Target } from '../network'
 import { report } from '../progress'
 import { type Asset, amountText, estimate, executeSend, findNamed, parseAmount, prepareCall, refuseMessageToContract, type SendResult, type Speed, sendCall, sendMessage, targetText } from '../send'
-import { type SignerOptions, walletSigner } from '../signer'
+import { lockedSignersError, type SignerOptions, walletSigner } from '../signer'
 import { loadState, loadWallets } from '../wallets'
 import { deployableSetup, deploySavedSafe, type PreparedDeployment, prepareSafeDeployment, safeOnNetwork, thresholdLabel } from './create'
 import { type ApprovalSent, approvalReviewLines, executeApproval, loadProposals, maxFeeText, type PreparedApproval, prepareApproval, proposalFor, type ShareLink } from './proposals'
@@ -44,6 +44,8 @@ export type SafeSendInput = {
   speed?: Speed | undefined
   /** Wallets that may sign. Default: the saved ones. The UI adds its session wallet. */
   wallets?: Wallet[] | undefined
+  /** Signers' wallets left out of `wallets` because they're locked (readyToSign): named when nobody else here can sign. */
+  locked?: Wallet[] | undefined
 }
 
 export type PreparedSafeSend = {
@@ -85,7 +87,7 @@ export async function prepareSafeSend(input: SafeSendInput): Promise<PreparedSaf
   const { client } = network
   const state = await safeOnNetwork(safe, network)
   // First: without any of its signers here, nothing else matters.
-  const { mode, signers, executor } = await pickSigners(state, input.wallets, input.executor)
+  const { mode, signers, executor } = await pickSigners(state, input.wallets, input.executor, input.locked)
   const safeAddress = getAddress(safe.address)
   const text = input.message?.trim() || undefined
   const message = sendMessage(asset, input.chain, text)
@@ -125,7 +127,7 @@ export async function prepareSafeSend(input: SafeSendInput): Promise<PreparedSaf
     if (state.counterfactual) {
       deployment = await prepareSafeDeployment({ safe, chain: input.chain, payer: executor, speed, rpcUrl: input.rpcUrl })
       await checkApprovalFunds(network, signers, executor, deployment)
-    } else approval = await prepareApproval({ proposal: await proposalFor(network, safeAddress, safeTx), wallets: input.wallets, executor: input.executor, speed })
+    } else approval = await prepareApproval({ proposal: await proposalFor(network, safeAddress, safeTx), wallets: input.wallets, locked: input.locked, executor: input.executor, speed })
   }
   return {
     safe,
@@ -191,13 +193,15 @@ async function nonceNotes(chain: ChainName, safe: Address, nonce: bigint, safeTx
 /**
  * The signers on this device: the executor and the selected wallet first, then
  * the others in the Safe's order. With enough of them it executes (up to the
- * threshold sign); with fewer, they all approve it on-chain. Passkey wallets
- * can't sign here.
+ * threshold sign); with fewer, they all approve it on-chain, and the others,
+ * locked ones here included, approve from the link. Passkey wallets can't
+ * sign here.
  */
 async function pickSigners(
   state: SafeState,
   given: Wallet[] | undefined,
   executor: Wallet | undefined,
+  locked: Wallet[] = [],
 ): Promise<{ mode: 'execute' | 'propose'; signers: Wallet[]; executor: Wallet }> {
   const wallets = given ?? (await loadWallets())
   const selectedId = (await loadState()).activeWallet?.id
@@ -212,6 +216,8 @@ async function pickSigners(
     return { mode: 'execute', signers, executor: executor ?? signers[0]! }
   }
   if (!ordered.length) {
+    const waiting = locked.filter((w) => state.owners.some((owner) => isAddressEqual(getAddress(w.address), owner)))
+    if (waiting.length) throw lockedSignersError(waiting)
     throw new WalletError('SAFE_THRESHOLD_NOT_MET', `This needs ${state.threshold} of the Safe's ${state.owners.length} signers, and none of them are on this device`, {
       hint: "Import one of its signers' wallets here to propose it, or ask a signer to.",
     })

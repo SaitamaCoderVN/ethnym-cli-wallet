@@ -24,7 +24,7 @@ async function passwordFromFile(path: string): Promise<string> {
   return text.replace(/\r?\n$/, '')
 }
 
-const NOT_INTERACTIVE_HINT =
+export const NOT_INTERACTIVE_HINT =
   'Run `ethnym unlock` in a terminal first, link an SSH key with `ethnym ssh link` or Touch ID with `ethnym touchid link`, or set ETHNYM_PASSWORD or --password-file.'
 
 /**

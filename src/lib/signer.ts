@@ -8,7 +8,7 @@ import { type SafeTx, safeTxToJson } from './safe/safe-tx'
 import { type Batch, batchToJson, signBatchWith } from './batch'
 import { signAuthorizationWith, signDelegationWith } from './delegates'
 import { WalletError } from './errors'
-import { type PasswordSource, readPassword } from './password'
+import { NOT_INTERACTIVE_HINT, type PasswordSource, readPassword } from './password'
 import { report, reportBeforeBlocking } from './progress'
 import { confirmPrefs } from './settings-store'
 import { passwordFromSshAgent } from './ssh-link'
@@ -177,6 +177,25 @@ function agentAccount(address: Address, hint: SignerOptions['hint'], confirm: bo
  */
 export async function signsWithoutPassword(wallet: Wallet): Promise<boolean> {
   return (await signsWithout(wallet)) !== null
+}
+
+/**
+ * For a caller that can't ask for passwords (the CLI without a terminal or a
+ * password file): the wallets that sign without one, and the locked ones,
+ * which need it. The app and the menus ask in their own fields instead.
+ */
+export async function readyToSign(wallets: Wallet[]): Promise<{ ready: Wallet[]; locked: Wallet[] }> {
+  const checked = await Promise.all(wallets.map(async (wallet) => ({ wallet, ready: await signsWithoutPassword(wallet) })))
+  return { ready: checked.filter((c) => c.ready).map((c) => c.wallet), locked: checked.filter((c) => !c.ready).map((c) => c.wallet) }
+}
+
+/**
+ * The error for signers here that all need a password no one can type: they
+ * stay locked, and nobody else here can sign.
+ */
+export function lockedSignersError(locked: Wallet[]): WalletError {
+  const names = locked.map((w) => walletLabel(w)).join(' and ')
+  return new WalletError('PASSWORD_REQUIRED', `${names} ${locked.length === 1 ? 'needs its' : 'need their'} password, and no other signer here can sign`, { hint: NOT_INTERACTIVE_HINT })
 }
 
 /**

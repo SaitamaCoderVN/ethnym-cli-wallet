@@ -40,8 +40,21 @@ import { executeSafeSend, prepareSafeSend, safeSendReviewLines } from '../lib/sa
 import { findSafe, loadSafes, removeSafe, setSafeNetwork } from '../lib/safe/safes'
 import type { Asset } from '../lib/send'
 import { loadWallets, resolveWallet } from '../lib/wallets'
+import { readyToSign } from '../lib/signer'
+import type { Wallet } from '@/types/wallet'
 import { PUBLIC_MESSAGE } from '../lib/message'
 import { chainFrom, confirmOrYes, messageOption, passwordFileOption, speedOption, waitOption } from './shared'
+
+/**
+ * The wallets to sign with. Without a terminal or a password file, a locked
+ * wallet can't sign: it's left out, so the others propose and it approves from
+ * the link later (readyToSign).
+ */
+async function signable(passwordFile: string | undefined): Promise<{ wallets?: Wallet[]; locked?: Wallet[] }> {
+  if (canPrompt() || passwordFile) return {}
+  const { ready, locked } = await readyToSign(await loadWallets())
+  return { wallets: ready, locked }
+}
 
 export const safe = Cli.create('safe', {
   description:
@@ -387,7 +400,7 @@ safe.command('send', {
     const chain = await chainFrom(options.chain)
     const asset: Asset = options.token ? { kind: 'erc20', token: await findToken(chain, options.token) } : { kind: 'native' }
     const executor = options.executor ? (await resolveWallet(options.executor)).wallet : undefined
-    const prepared = await prepareSafeSend({ safe: s, chain, to: args.to, asset, amount: args.amount, message: options.message, executor, speed: options.speed })
+    const prepared = await prepareSafeSend({ safe: s, chain, to: args.to, asset, amount: args.amount, message: options.message, executor, speed: options.speed, ...(await signable(options.passwordFile)) })
     const threshold = prepared.state.threshold
     if (!options.yes) {
       if (!canPrompt()) throw new WalletError('TTY_REQUIRED', 'Sending needs confirmation', { hint: 'Pass --yes to send without a prompt.' })
@@ -562,7 +575,7 @@ safe.command('approve', {
     const proposal = await readProposal(args.link)
     await rememberProposal({ chain: proposal.chain, safe: proposal.safe, tx: proposal.tx, approvals: [proposal.source!.txHash] })
     const executor = options.executor ? (await resolveWallet(options.executor)).wallet : undefined
-    const prepared = await prepareApproval({ proposal, executor, speed: options.speed })
+    const prepared = await prepareApproval({ proposal, executor, speed: options.speed, ...(await signable(options.passwordFile)) })
     return approveAndReport(prepared, { ...options, heading: `Proposed for the Safe ${proposal.safe}` })
   },
 })
@@ -580,7 +593,7 @@ safe.command('execute', {
     const proposal = await readProposal(args.link)
     await rememberProposal({ chain: proposal.chain, safe: proposal.safe, tx: proposal.tx, approvals: [proposal.source!.txHash] })
     const executor = options.wallet ? (await resolveWallet(options.wallet)).wallet : undefined
-    const prepared = await prepareApproval({ proposal, executor, speed: options.speed, executeOnly: true })
+    const prepared = await prepareApproval({ proposal, executor, speed: options.speed, executeOnly: true, ...(await signable(options.passwordFile)) })
     return approveAndReport(prepared, { ...options, heading: `Run a transaction of the Safe ${proposal.safe}` })
   },
 })
@@ -600,7 +613,7 @@ safe.command('reject', {
     if (proposal.status === 'done') throw new WalletError('SAFE_NONCE_USED', `Nonce ${proposal.tx.nonce} of the Safe was already used: there's nothing to reject`)
     const rejection = await rejectionFor(proposal)
     const executor = options.executor ? (await resolveWallet(options.executor)).wallet : undefined
-    const prepared = await prepareApproval({ proposal: rejection, executor, speed: options.speed })
+    const prepared = await prepareApproval({ proposal: rejection, executor, speed: options.speed, ...(await signable(options.passwordFile)) })
     return approveAndReport(prepared, { ...options, heading: `Reject ${proposal.safeTxHash} (nonce ${proposal.tx.nonce}) of the Safe ${proposal.safe}` })
   },
 })

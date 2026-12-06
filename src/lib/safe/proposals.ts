@@ -12,7 +12,7 @@ import { connect, type Network, rpc } from '../network'
 import { report } from '../progress'
 import { executeSend, explorerUrl, type PreparedSend, prepareCall, type SendResult, type Speed } from '../send'
 import { defaultChain } from '../settings-store'
-import { type SignerOptions, walletSigner } from '../signer'
+import { lockedSignersError, type SignerOptions, walletSigner } from '../signer'
 import { readStore, updateStore } from '../store'
 import { loadState, loadWallets } from '../wallets'
 import { safeAbi } from './abi'
@@ -369,12 +369,15 @@ const same = (a: string, b: string) => isAddressEqual(a as Address, b as Address
 export async function prepareApproval({
   proposal,
   wallets,
+  locked = [],
   executor: chosen,
   speed = 'normal',
   executeOnly = false,
 }: {
   proposal: Proposal
   wallets?: Wallet[] | undefined
+  /** Signers' wallets left out of `wallets` because they're locked (readyToSign): named when nobody else here can sign. */
+  locked?: Wallet[] | undefined
   executor?: Wallet | undefined
   speed?: Speed | undefined
   executeOnly?: boolean
@@ -426,6 +429,8 @@ export async function prepareApproval({
         hint: proposal.status === 'queued' ? `It can run once nonce ${state.nonce} is used.` : 'Send the link to the signers who still need to approve.',
       })
     }
+    const waiting = locked.filter((w) => isOwner(w) && !hasApproved(w))
+    if (waiting.length) throw lockedSignersError(waiting)
     throw new WalletError('NOT_OWNER', "None of this Safe's signers are on this device", {
       hint: proposal.status === 'ready' ? 'It has every approval it needs: `ethnym safe execute` runs it from any wallet.' : 'Send the link to its signers.',
     })
