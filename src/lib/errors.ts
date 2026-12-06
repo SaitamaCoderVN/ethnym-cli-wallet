@@ -14,6 +14,7 @@ export type WalletErrorCode =
   | 'TX_TIMEOUT'
   | 'NOT_PENDING'
   | 'REPLACEMENT_UNDERPRICED'
+  | 'NONCE_USED'
   // Safe accounts
   | 'SAFE_UNSUPPORTED'
   | 'SAFE_THRESHOLD_NOT_MET'

@@ -756,6 +756,8 @@ export function mockChain({
               : undefined,
         }
         if (mempool) {
+          // As geth: the very transaction again, while it waits.
+          if (waiting(tx.from).some((t) => t.hash === tx.hash)) throw { code: -32000, message: 'already known' }
           if (tx.nonce < (nonces.get(lower(tx.from)) ?? 0)) throw { code: -32000, message: 'nonce too low' }
           const pending = waiting(tx.from).find((t) => t.nonce === tx.nonce)
           if (pending) {

@@ -118,6 +118,8 @@ export type PreparedSend = {
   sponsorship?: Sponsorship | undefined
   /** Sent in place of a pending transaction, with its nonce. */
   replaces?: Replaces | undefined
+  /** Its nonce is the sender's next, as the network counted it, not one given or replaced: another send may take it first. */
+  nextNonce?: boolean | undefined
   /** Whose send it is, when not `wallet`'s: a gas station's speed-up is the wallet's it sent for. */
   owner?: Address | undefined
   /** Its transaction history record, when the asset doesn't say: a speed-up keeps the send's. Null for none. */
@@ -178,6 +180,7 @@ export async function prepareSend(input: SendInput): Promise<PreparedSend> {
     ...(text && message ? { message: text } : {}),
     ...(sponsorship ? { sponsorship } : {}),
     ...(replacing ? { replaces: { hash: replacing.currentHash, kind: 'replace' as const, text: replacing.pending?.latest.text ?? null } } : {}),
+    ...(network && !replacing ? { nextNonce: true } : {}),
   })
 
   if (offline && input.gasStation) {
@@ -469,7 +472,7 @@ export async function executeSend(
   // The gas station sends a sponsored one: its nonce, its fee.
   const sender = getAddress(sponsorship ? sponsorship.gasStation.address : prepared.wallet.address)
   const { nonce } = transaction
-  await broadcastRaw(prepared.network, signedTransaction, { replacing: Boolean(replaces) })
+  await broadcastRaw(prepared.network, signedTransaction, { replacing: Boolean(replaces), nextNonce: prepared.nextNonce === true })
   if (!isSessionWallet(prepared.wallet)) {
     trackPending({
       chainId: transaction.chainId,
@@ -585,17 +588,32 @@ export function explorerUrl(chainId: number, hash: string): string | null {
 }
 
 /**
- * Sends a signed transaction to the network. A node that turns down a
- * replacement says why: it doesn't outbid the pending one enough, or the
- * nonce was used meanwhile.
+ * Sends a signed transaction to the network. A node that turns it down says
+ * why, in coded errors: a replacement doesn't outbid the pending one enough,
+ * or its nonce was used meanwhile; a transaction that took the sender's next
+ * nonce finds another took it first (a higher fee would replace that one, so
+ * the hint doesn't say so); the account can't pay. A node that already has this very transaction
+ * waiting has it: that's sent.
  */
-export async function broadcastRaw(network: Network, serializedTransaction: Hex, { replacing = false }: { replacing?: boolean } = {}): Promise<void> {
+export async function broadcastRaw(
+  network: Network,
+  serializedTransaction: Hex,
+  { replacing = false, nextNonce = false }: { replacing?: boolean; /** Its nonce was the sender's next, as read from the network (PreparedSend.nextNonce). */ nextNonce?: boolean } = {},
+): Promise<void> {
   report(`Broadcasting to ${hostOf(network.rpcUrl)}…`)
   try {
     await network.client.sendRawTransaction({ serializedTransaction })
   } catch (error) {
     // viem keeps the node's own words in the details.
     const said = error instanceof BaseError ? `${error.shortMessage} ${error.details ?? ''}` : String(error)
+    const words = error instanceof BaseError ? error.details || error.shortMessage : String(error)
+    if (/already known|known transaction/i.test(said)) return
+    if (nextNonce && /replacement transaction underpriced|replacement.*underpriced|nonce too low/i.test(said)) {
+      throw new WalletError('NONCE_USED', `Another transaction from this account took its nonce first (the node says: ${words})`, {
+        retryable: true,
+        hint: 'Send it again: it takes the next nonce. `ethnym transactions` lists what this device sent.',
+      })
+    }
     if (/replacement transaction underpriced|replacement.*underpriced/i.test(said)) {
       throw new WalletError('REPLACEMENT_UNDERPRICED', "The network wants a higher fee to replace the pending transaction than this one's", {
         hint: 'Try again with a higher fee: --speed fast, or --max-fee and --priority-fee.',
@@ -604,6 +622,11 @@ export async function broadcastRaw(network: Network, serializedTransaction: Hex,
     if (replacing && /nonce too low|already been used|nonce.*used/i.test(said)) {
       throw new WalletError('NOT_PENDING', 'The pending transaction was mined, or replaced, before this one reached the network', {
         hint: 'Nothing is waiting with that nonce now.',
+      })
+    }
+    if (/insufficient funds/i.test(said)) {
+      throw new WalletError('INSUFFICIENT_FUNDS', `The account can't pay for this now (the node says: ${words})`, {
+        hint: 'A transaction sent meanwhile may have spent it: check the balance, then send it again.',
       })
     }
     return rpc(() => Promise.reject(error))
@@ -717,7 +740,7 @@ export async function prepareRawSend(wallet: Wallet, raw: RawTransactionInput, r
     maxFeePerGas: given.maxFeePerGas ?? fees!.maxFeePerGas,
     maxPriorityFeePerGas: given.maxPriorityFeePerGas ?? fees!.maxPriorityFeePerGas,
   }
-  return { wallet, chain, recipient, asset, value: call.value, transaction, description: describeTransaction(transaction), network }
+  return { wallet, chain, recipient, asset, value: call.value, transaction, description: describeTransaction(transaction), network, nextNonce: given.nonce === undefined }
 }
 
 // ── Broadcasting ─────────────────────────────────────────────────────────────

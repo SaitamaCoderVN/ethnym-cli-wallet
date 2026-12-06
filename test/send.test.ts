@@ -9,11 +9,12 @@ import { addContact } from '../src/lib/contacts'
 import { describeTransaction } from '../src/lib/agent/describe'
 import { decodeMessage, encodeMessage, messageSendGas } from '../src/lib/message'
 import { loadLogs } from '../src/lib/logs'
-import { type Asset, broadcast, executeSend, parseRawTransaction, prepareMessage, prepareRawSend, prepareSend, transferData } from '../src/lib/send'
+import { connect } from '../src/lib/network'
+import { type Asset, broadcast, broadcastRaw, executeSend, parseRawTransaction, prepareMessage, prepareRawSend, prepareSend, transferData } from '../src/lib/send'
 import { withProgress } from '../src/lib/progress'
 import { setLogs, setOfflineMode } from '../src/lib/settings-store'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
-import { ANVIL, ANVIL_PHRASE, errorCode, runCli, useTempHome, VITALIK } from './helpers'
+import { ANVIL, ANVIL_PHRASE, errorCode, runCli, useTempHome, VITALIK, walletError } from './helpers'
 import { mockChain } from './mock-chain'
 import { arrayContaining, stringContaining } from './matchers'
 
@@ -168,6 +169,48 @@ describe('sending', () => {
       const sent = await broadcast(signed.signedTransaction, { rpcUrl: chain.url })
       expect(sent).toMatchObject({ hash: signed.hash, from: ANVIL[0], status: 'success' })
       expect((await loadTransactions())[0]).toMatchObject({ txHash: signed.hash, type: 'native' })
+    } finally {
+      await chain.stop()
+    }
+  })
+
+  test("a node's refusal comes in its own words, and asking again unchanged won't help", async () => {
+    const { chain, base } = await setup({ mempool: true })
+    try {
+      await setOfflineMode(true)
+      const fees = { nonce: 0, gas: 21000n, maxFeePerGas: parseGwei('20'), maxPriorityFeePerGas: parseGwei('1') }
+      const signed = await executeSend(await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', offline: fees }))
+      await setOfflineMode(false)
+      await broadcast(signed.signedTransaction, { rpcUrl: chain.url, wait: false })
+      // The very transaction again while it waits: the node has it, so it's sent.
+      await broadcast(signed.signedTransaction, { rpcUrl: chain.url, wait: false })
+      expect(chain.mempoolHashes()).toEqual([signed.hash])
+      chain.mine()
+      // Again once it's mined: viem says "Missing or invalid parameters"; the node says why.
+      const error = await walletError(broadcast(signed.signedTransaction, { rpcUrl: chain.url, wait: false }))
+      expect(error).toMatchObject({ code: 'RPC_ERROR', message: `${new URL(chain.url).host} says: nonce too low`, retryable: false })
+    } finally {
+      await chain.stop()
+    }
+  })
+
+  test("a transaction on the sender's next nonce that another took first says so, without the higher fee that would replace it", async () => {
+    const { chain, base } = await setup({ mempool: true })
+    try {
+      await setOfflineMode(true)
+      const fees = { nonce: 0, gas: 21000n, maxFeePerGas: parseGwei('20'), maxPriorityFeePerGas: parseGwei('1') }
+      const theirs = await executeSend(await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.1', offline: fees }))
+      const ours = await executeSend(await prepareSend({ ...base, to: VITALIK, asset: { kind: 'native' }, amount: '0.2', offline: fees }))
+      await setOfflineMode(false)
+      const network = await connect('ethereum', chain.url)
+      await broadcastRaw(network, theirs.signedTransaction)
+      const error = await walletError(broadcastRaw(network, ours.signedTransaction, { nextNonce: true }))
+      expect(error).toMatchObject({ code: 'NONCE_USED', retryable: true })
+      expect(error.hint).toContain('Send it again')
+      expect(error.hint).not.toContain('fee')
+      // With a nonce given on purpose, it's a replacement that doesn't outbid.
+      expect(await errorCode(broadcastRaw(network, ours.signedTransaction))).toBe('REPLACEMENT_UNDERPRICED')
+      expect(chain.mempoolHashes()).toEqual([theirs.hash])
     } finally {
       await chain.stop()
     }

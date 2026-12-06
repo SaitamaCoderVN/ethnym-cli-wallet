@@ -1,4 +1,4 @@
-import { type Address, BaseError, createPublicClient, getAddress, http, type HttpTransport, isAddress, type PublicClient } from 'viem'
+import { type Address, BaseError, createPublicClient, getAddress, http, type HttpTransport, isAddress, type PublicClient, RpcRequestError } from 'viem'
 import { mainnet } from 'viem/chains'
 import { normalize } from 'viem/ens'
 import { type ChainName, chains } from './chains'
@@ -7,9 +7,14 @@ import { apiKeyIn, freeAllowanceFor, noteResponse } from './rpc-usage'
 import { hostOf, report } from './progress'
 import { assertOnline, rpcUrlFor } from './settings-store'
 
+/** JSON-RPC error codes for a node that's busy or failing, not refusing the request: asking again may work. */
+const TRANSIENT_CODES = new Set([-32603, -32005, -32002])
+
 /**
  * Turns viem's transport and RPC errors into coded ones: OUT_OF_CREDITS and
- * KEY_REJECTED from zxstim-rpc's paid route, else a retryable RPC_ERROR.
+ * KEY_REJECTED from zxstim-rpc's paid route; else an RPC_ERROR, in the node's
+ * own words when it refused the request ("nonce too low"), which asking again
+ * won't change, and retryable when the RPC couldn't be reached or was busy.
  */
 export async function rpc<T>(fn: () => Promise<T>): Promise<T> {
   try {
@@ -27,8 +32,21 @@ export async function rpc<T>(fn: () => Promise<T>): Promise<T> {
         hint: 'Sign in again: `ethnym rpc login`. Or use the free tier: `ethnym rpc logout`.',
       })
     }
+    const refused = nodeRefusal(error)
+    if (refused) throw new WalletError('RPC_ERROR', `${refused.host} says: ${refused.reason}`, { retryable: false })
     throw new WalletError('RPC_ERROR', error.shortMessage, { retryable: true, ...refusalHint(error) })
   }
+}
+
+/**
+ * The node's own reason for refusing a request, which viem keeps in the
+ * details under a generic message ("Missing or invalid parameters"). Not for
+ * a node that's busy or failing (TRANSIENT_CODES).
+ */
+export function nodeRefusal(error: BaseError): { host: string; reason: string } | null {
+  const answer = error.walk((e) => e instanceof RpcRequestError)
+  if (!(answer instanceof RpcRequestError) || !answer.details || TRANSIENT_CODES.has(answer.code)) return null
+  return { host: hostOf(answer.url) || 'The RPC', reason: answer.details }
 }
 
 /** An RPC that answered 429: its own words, and what to do, rather than viem's "Request exceeds defined limit." */
