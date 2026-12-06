@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { Text } from 'ink'
 import { render } from 'ink-testing-library'
 import { useState } from 'react'
-import { useKeys } from '../src/tui/keys'
+import { splitKeys, useKeys } from '../src/tui/keys'
 import { AppStateProvider } from '../src/tui/state'
 import { useTempHome } from './helpers'
 
@@ -70,4 +70,94 @@ test('a handler takes a key pressed the moment its screen shows, and none once i
   } finally {
     app.unmount()
   }
+})
+
+/** A text field: it takes typed text while focused. */
+function Field({ focus, onType }: { focus: boolean; onType: (text: string) => void }) {
+  useKeys(
+    (input) => {
+      if (input) onType(input)
+    },
+    { isActive: focus },
+  )
+  return null
+}
+
+/** Two text fields; Enter moves from the first to the second, then sends. */
+function TwoFields() {
+  const [values, setValues] = useState(['', ''])
+  const [at, setAt] = useState(0)
+  const [sent, setSent] = useState(false)
+  useKeys((_input, key) => {
+    if (!key.return) return
+    if (at === 0) setAt(1)
+    else setSent(true)
+  })
+  const typeInto = (i: number) => (text: string) => setValues((v) => v.map((x, j) => (j === i ? x + text : x)))
+  return (
+    <>
+      <Field focus={at === 0} onType={typeInto(0)} />
+      <Field focus={at === 1} onType={typeInto(1)} />
+      <Text>
+        {values.join('|')}
+        {sent ? '|sent' : ''}
+      </Text>
+    </>
+  )
+}
+
+test('keys typed in one read reach their handlers one at a time, each after the screen the last one made', async () => {
+  const app = render(
+    <AppStateProvider>
+      <TwoFields />
+    </AppStateProvider>,
+  )
+  try {
+    await settle()
+    // Typed while the app was busy: the terminal hands it over in one read.
+    app.stdin.write('ab\rcd\r')
+    await settle()
+    expect(app.lastFrame()).toBe('ab|cd|sent')
+  } finally {
+    app.unmount()
+  }
+})
+
+/** A review screen: Enter signs. */
+function Review() {
+  const [signed, setSigned] = useState(false)
+  useKeys((_input, key) => {
+    if (key.return) setSigned(true)
+  })
+  return <Text>{signed ? 'signed' : 'review'}</Text>
+}
+
+test('a paste is never keys: an Enter pasted on a screen with no text field presses nothing', async () => {
+  const app = render(
+    <AppStateProvider>
+      <Review />
+    </AppStateProvider>,
+  )
+  try {
+    await settle()
+    // Bracketed paste, as terminals send it while it is on.
+    app.stdin.write('\u001B[200~0x1111111111111111111111111111111111111111\r\u001B[201~')
+    await settle()
+    expect(app.lastFrame()).toBe('review')
+    app.stdin.write('\r')
+    await settle()
+    expect(app.lastFrame()).toBe('signed')
+  } finally {
+    app.unmount()
+  }
+})
+
+test('splitKeys: control keys one by one, printable text together, escape sequences whole', () => {
+  expect(splitKeys('pässwörd\r')).toEqual(['pässwörd', '\r'])
+  expect(splitKeys('\t\t')).toEqual(['\t', '\t'])
+  expect(splitKeys('ab\rcd\r')).toEqual(['ab', '\r', 'cd', '\r'])
+  expect(splitKeys('2q')).toEqual(['2q'])
+  expect(splitKeys('👍🏽\r')).toEqual(['👍🏽', '\r'])
+  expect(splitKeys('\u001B[A')).toEqual(['\u001B[A'])
+  expect(splitKeys('\r')).toEqual(['\r'])
 })
