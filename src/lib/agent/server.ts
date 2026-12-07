@@ -9,6 +9,7 @@ import { type ConfirmAnswer, CONFIRM_TIMEOUT_SECONDS, confirmOnDesktop } from '.
 import { safeTxFromJson, safeTxTypedData } from '../safe/safe-tx'
 import { batchFromJson, batchProblems, signBatchWith } from '../batch'
 import { authorizationProblems, delegationProblems, signAuthorizationWith, signDelegationWith, unsignedDelegation } from '../delegates'
+import { withClearSigning } from '../clear-signing'
 import { approvalProblems, describeAuthorization, describeBatchToSign, describeSafeTx, describeTransaction } from './describe'
 import { type AgentKey, type AgentRequest, type AgentResponse, agentSocketPath, secureSocketDir } from './protocol'
 
@@ -116,7 +117,7 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
         const problems = approvalProblems(transaction)
         if (problems.length) return { ok: false, code: 'UNSAFE_TRANSACTION', message: `The agent won't sign this Safe approval: ${problems.join('; ')}` }
         if (held.confirm) {
-          const lines = [`From: ${held.label}`, `       ${held.address}`, ...describeTransaction(transaction, request.hint)]
+          const lines = [`From: ${held.label}`, `       ${held.address}`, ...(await withClearSigning((clear) => describeTransaction(transaction, request.hint, clear)))]
           const refused = await askAtDesktop(held, 'ethnym: sign this transaction?', lines)
           if (refused) return refused
         }
@@ -128,7 +129,10 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
         if (!held) return { ok: false, code: 'PASSWORD_REQUIRED', message: `${request.address} isn't unlocked in the agent` }
         const tx = safeTxFromJson(request.tx)
         const safe = getAddress(request.safe)
-        const { lines, problems } = describeSafeTx(request.chainId, safe, tx, request.hint)
+        // Described with clear signing only for the dialog: the problems don't depend on it.
+        const { lines, problems } = held.confirm
+          ? await withClearSigning((clear) => describeSafeTx(request.chainId, safe, tx, request.hint, clear))
+          : describeSafeTx(request.chainId, safe, tx, request.hint)
         if (problems.length) return { ok: false, code: 'UNSAFE_TRANSACTION', message: `The agent won't sign this Safe transaction: ${problems.join('; ')}` }
         if (held.confirm) {
           const refused = await askAtDesktop(held, 'ethnym: sign this Safe transaction?', [`Signer: ${held.label}`, `       ${held.address}`, ...lines])
@@ -184,7 +188,7 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
         ]
         if (problems.length) return { ok: false, code: 'UNSAFE_TRANSACTION', message: `The agent won't sign this batch: ${problems.join('; ')}` }
         if (held.confirm) {
-          const refused = await askAtDesktop(held, 'ethnym: sign this batch?', [`Account: ${held.label}`, `       ${held.address}`, ...describeBatchToSign(batch, request.hint)])
+          const refused = await askAtDesktop(held, 'ethnym: sign this batch?', [`Account: ${held.label}`, `       ${held.address}`, ...(await withClearSigning((clear) => describeBatchToSign(batch, request.hint, clear)))])
           if (refused) return refused
         }
         const signed = await signBatchWith(privateKeyToAccount(bytesToHex(held.key)), batch)

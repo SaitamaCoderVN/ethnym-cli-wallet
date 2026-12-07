@@ -50,6 +50,12 @@
         "no-restricted-imports": [
           "error",
           {
+            "paths": [
+              {
+                "name": "@ethereum-sourcify/clear-signing",
+                "message": "Only src/lib/clear-signing.ts uses the clear-signing library: it reads descriptions from ethnym's snapshot (the library's default fetches them from GitHub, telling it what is about to be signed), decodes each call strictly, and checks reviews. Call clearSign, withClearSigning or decodeCall from there."
+              }
+            ],
             "patterns": [
               {
                 "regex": "(^|/)(commands|tui|menu)(/|$)|^\\.\\./(cli|help|index)$",
@@ -71,6 +77,10 @@
                 "name": "viem",
                 "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
                 "message": "Commands don't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              },
+              {
+                "name": "@ethereum-sourcify/clear-signing",
+                "message": "Only src/lib/clear-signing.ts uses the clear-signing library: it reads descriptions from ethnym's snapshot (the library's default fetches them from GitHub, telling it what is about to be signed), decodes each call strictly, and checks reviews. Call clearSign, withClearSigning or decodeCall from there."
               }
             ],
             "patterns": [
@@ -94,6 +104,10 @@
                 "name": "viem",
                 "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
                 "message": "The app doesn't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              },
+              {
+                "name": "@ethereum-sourcify/clear-signing",
+                "message": "Only src/lib/clear-signing.ts uses the clear-signing library: it reads descriptions from ethnym's snapshot (the library's default fetches them from GitHub, telling it what is about to be signed), decodes each call strictly, and checks reviews. Call clearSign, withClearSigning or decodeCall from there."
               },
               {
                 "name": "ink",
@@ -123,6 +137,10 @@
                 "name": "viem",
                 "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
                 "message": "The app doesn't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              },
+              {
+                "name": "@ethereum-sourcify/clear-signing",
+                "message": "Only src/lib/clear-signing.ts uses the clear-signing library: it reads descriptions from ethnym's snapshot (the library's default fetches them from GitHub, telling it what is about to be signed), decodes each call strictly, and checks reviews. Call clearSign, withClearSigning or decodeCall from there."
               }
             ],
             "patterns": [
@@ -146,12 +164,33 @@
                 "name": "viem",
                 "importNames": ["createPublicClient", "createWalletClient", "createClient", "http", "webSocket", "fallback", "custom"],
                 "message": "The menus don't talk to the RPC. Add a function in src/lib (connect() in src/lib/network.ts gives a client) and call it."
+              },
+              {
+                "name": "@ethereum-sourcify/clear-signing",
+                "message": "Only src/lib/clear-signing.ts uses the clear-signing library: it reads descriptions from ethnym's snapshot (the library's default fetches them from GitHub, telling it what is about to be signed), decodes each call strictly, and checks reviews. Call clearSign, withClearSigning or decodeCall from there."
               }
             ],
             "patterns": [
               {
                 "regex": "(^|/)commands(/|$)",
                 "message": "The menus can't import the CLI commands (src/commands). Put shared code in src/lib."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      // The one file that may import the clear-signing library.
+      "files": ["src/lib/clear-signing.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "(^|/)(commands|tui|menu)(/|$)|^\\.\\./(cli|help|index)$",
+                "message": "src/lib is the wallet logic the CLI, the app and the menus share, so it can't import from them. Move what you need into src/lib, and have the layer call it."
               }
             ]
           }

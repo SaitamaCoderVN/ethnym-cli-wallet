@@ -24,13 +24,29 @@ import { decodeSafeDeployment, isStandardSetup, predictSafeAddress } from '../sa
 
 type Hint = { symbol?: string | undefined; decimals?: number | undefined }
 
+/** A call ethnym can't read itself, which clear signing (clear-signing.ts) may describe. */
+export type UnreadCall = { chainId: number; to: Address; data: Hex; value: bigint }
+
+/**
+ * Descriptions looked up ahead of time for calls ethnym can't read itself, by
+ * clearKey, and the calls that wanted one. Describing stays synchronous:
+ * withClearSigning (clear-signing.ts) describes once to collect the calls,
+ * looks them up, and describes again with what it found.
+ */
+export type ClearLookups = { found: Map<string, string[]>; wanted: Map<string, UnreadCall> }
+
+/** How ClearLookups finds a call's description. */
+export function clearKey(chainId: number, to: Address, data: Hex): string {
+  return `${chainId}:${to.toLowerCase()}:${data.toLowerCase()}`
+}
+
 /**
  * What a transaction does, in words, worked out from the transaction itself.
  * The ethnym agent shows this before it signs, so a caller can't describe one
  * transaction and have another signed. Token amounts are raw units unless the
  * caller's hint for decimals and symbol is given, and the hint is labeled.
  */
-export function describeTransaction(tx: TransactionSerializable, hint?: Hint): string[] {
+export function describeTransaction(tx: TransactionSerializable, hint?: Hint, clear?: ClearLookups): string[] {
   const chain = chainList.find((c) => c.id === tx.chainId)
   const network = chain ? `${chain.name} (chain ${tx.chainId})` : `chain ${tx.chainId ?? 'unknown'}`
   const native = chain?.nativeCurrency.symbol ?? 'ETH'
@@ -41,7 +57,7 @@ export function describeTransaction(tx: TransactionSerializable, hint?: Hint): s
   const onlyDelegation = authorizations.length > 0 && (tx.value ?? 0n) === 0n && (!tx.data || tx.data === '0x')
   const lines = [
     `Network: ${network}`,
-    ...(onlyDelegation ? [`To: ${to ?? '(contract creation)'} (no ${native}, no call)`] : describeCall(tx.chainId, { to, value: tx.value ?? 0n, data: tx.data }, hint)),
+    ...(onlyDelegation ? [`To: ${to ?? '(contract creation)'} (no ${native}, no call)`] : describeCall(tx.chainId, { to, value: tx.value ?? 0n, data: tx.data }, hint, clear)),
     ...authorizations.flatMap((a) => describeAuthorization(tx.chainId, a, authorityOf(a))),
   ]
   const maxFee = tx.maxFeePerGas ?? tx.gasPrice
@@ -92,9 +108,11 @@ export function describeAuthorization(chainId: number | undefined, authorization
 
 /**
  * One call in words: a send, a token or NFT transfer, a Safe deployment, a
- * Safe transaction being executed, a batch, or a contract call.
+ * Safe transaction being executed, a batch, or a contract call: described by
+ * clear signing when `clear` found a description, otherwise its address and
+ * first bytes.
  */
-export function describeCall(chainId: number | undefined, call: { to: Address | undefined; value: bigint; data?: Hex | undefined }, hint?: Hint): string[] {
+export function describeCall(chainId: number | undefined, call: { to: Address | undefined; value: bigint; data?: Hex | undefined }, hint?: Hint, clear?: ClearLookups): string[] {
   const native = chainList.find((c) => c.id === chainId)?.nativeCurrency.symbol ?? 'ETH'
   const to = call.to ? getAddress(call.to) : undefined
   const data = call.data && call.data !== '0x' ? call.data : undefined
@@ -122,16 +140,23 @@ export function describeCall(chainId: number | undefined, call: { to: Address | 
     return lines
   } else if (to && describeSafeDeployment(to, data, lines)) {
     // Described.
-  } else if (to && describeExec(chainId, to, data, lines)) {
+  } else if (to && describeExec(chainId, to, data, lines, clear)) {
     // Described.
-  } else if (to && describeApproval(chainId, to, data, lines, hint)) {
+  } else if (to && describeApproval(chainId, to, data, lines, hint, clear)) {
     // Described.
-  } else if (to && isMultiSendCallOnly(to) && describeBatch(chainId, data, lines)) {
+  } else if (to && isMultiSendCallOnly(to) && describeBatch(chainId, data, lines, clear)) {
     // Described.
-  } else if (to && describeSignedBatch(chainId, to, data, lines, hint)) {
+  } else if (to && describeSignedBatch(chainId, to, data, lines, hint, clear)) {
     // Described.
   } else {
-    lines.push(`Contract call to: ${to ?? '(contract creation)'}`, `Data: ${data.slice(0, 10)}… (${(data.length - 2) / 2} bytes)`)
+    const key = to && chainId !== undefined ? clearKey(chainId, to, data) : undefined
+    const found = key ? clear?.found.get(key) : undefined
+    if (found) {
+      lines.push(...found)
+    } else {
+      if (key && to && chainId !== undefined) clear?.wanted.set(key, { chainId, to, data, value: call.value })
+      lines.push(`Contract call to: ${to ?? '(contract creation)'}`, `Data: ${data.slice(0, 10)}… (${(data.length - 2) / 2} bytes)`)
+    }
   }
   if (call.value > 0n) lines.push(`Also sends ${formatUnits(call.value, 18)} ${native}`)
   return lines
@@ -141,12 +166,12 @@ export function describeCall(chainId: number | undefined, call: { to: Address | 
  * A batch a delegated account signed (Calibur or Ambire), sent to the
  * account by another wallet: its calls, and who can send it until when.
  */
-function describeSignedBatch(chainId: number | undefined, account: Address, data: Hex, lines: string[], hint?: Hint): boolean {
+function describeSignedBatch(chainId: number | undefined, account: Address, data: Hex, lines: string[], hint?: Hint, clear?: ClearLookups): boolean {
   const batch = decodeExecute(data)
   if (!batch) return false
   const through = batch.kind === 'calibur' ? 'Calibur' : 'AmbireAccount7702'
   lines.push(`Runs a batch signed by ${account}, through its delegation to ${through}${batch.nonce !== null ? ` (batch nonce ${batch.nonce})` : ''}:`)
-  for (const call of batch.calls) lines.push(...describeCall(chainId, call, hint).map((l) => `  ${l}`))
+  for (const call of batch.calls) lines.push(...describeCall(chainId, call, hint, clear).map((l) => `  ${l}`))
   if (batch.kind === 'calibur') {
     const until = batch.deadline === null ? "and it doesn't expire" : `until ${new Date(Number(batch.deadline) * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`
     lines.push(batch.executor ? `  Only ${batch.executor} can send it, ${until}` : `  WARNING: anyone can send it, ${until}`)
@@ -158,11 +183,11 @@ function describeSignedBatch(chainId: number | undefined, account: Address, data
 }
 
 /** A batch before it's signed: what the account's signature allows, as the gas station's transaction will show it. */
-export function describeBatchToSign(batch: Batch, hint?: Hint): string[] {
+export function describeBatchToSign(batch: Batch, hint?: Hint, clear?: ClearLookups): string[] {
   const chain = chainList.find((c) => c.id === batch.chainId)
   return [
     `Network: ${chain ? `${chain.name} (chain ${batch.chainId})` : `chain ${batch.chainId}`}`,
-    ...describeCall(batch.chainId, { to: batch.account, value: 0n, data: executeData(batch, PLACEHOLDER_BATCH_SIGNATURE) }, hint),
+    ...describeCall(batch.chainId, { to: batch.account, value: 0n, data: executeData(batch, PLACEHOLDER_BATCH_SIGNATURE) }, hint, clear),
   ]
 }
 
@@ -181,18 +206,18 @@ function describeSafeDeployment(to: Address, data: Hex, lines: string[]): boolea
 }
 
 /** execTransaction on a Safe: the Safe transaction it runs. */
-function describeExec(chainId: number | undefined, safe: Address, data: Hex, lines: string[]): boolean {
+function describeExec(chainId: number | undefined, safe: Address, data: Hex, lines: string[], clear?: ClearLookups): boolean {
   const exec = decodeExecTransaction(data)
   if (!exec) return false
   const signatures = Math.floor((exec.signatures.length - 2) / 130)
   lines.push(`Executes a transaction of the Safe ${safe} (${signatures} signature${signatures === 1 ? '' : 's'}):`)
-  const inner = describeSafeTxCall(chainId, safe, exec.tx)
+  const inner = describeSafeTxCall(chainId, safe, exec.tx, undefined, clear)
   lines.push(...inner.lines.map((l) => `  ${l}`), ...inner.problems.map((p) => `  WARNING: ${p}`))
   return true
 }
 
 /** approveHash on a Safe: the Safe transaction it approves, read from the call itself. */
-function describeApproval(chainId: number | undefined, safe: Address, data: Hex, lines: string[], hint?: Hint): boolean {
+function describeApproval(chainId: number | undefined, safe: Address, data: Hex, lines: string[], hint?: Hint, clear?: ClearLookups): boolean {
   if (chainId === undefined) return false
   const approval = decodeApproval(chainId, safe, data)
   if (!approval) return false
@@ -200,7 +225,7 @@ function describeApproval(chainId: number | undefined, safe: Address, data: Hex,
     lines.push(`Approves a transaction of the Safe ${safe}, on-chain (approvals can't be withdrawn)`, `Safe tx hash: ${approval.safeTxHash}`, "WARNING: this transaction doesn't say what that hash stands for")
     return true
   }
-  const inner = describeSafeTxCall(chainId, safe, approval.tx, hint)
+  const inner = describeSafeTxCall(chainId, safe, approval.tx, hint, clear)
   lines.push(
     `Approves a transaction of the Safe ${safe}, on-chain (approvals can't be withdrawn):`,
     `  Safe nonce: ${approval.tx.nonce}`,
@@ -225,12 +250,12 @@ export function approvalProblems(tx: TransactionSerializable): string[] {
 }
 
 /** A batch through MultiSendCallOnly: each call in turn. */
-function describeBatch(chainId: number | undefined, data: Hex, lines: string[]): boolean {
+function describeBatch(chainId: number | undefined, data: Hex, lines: string[], clear?: ClearLookups): boolean {
   const calls = decodeMultiSend(data)
   if (!calls) return false
   lines.push(`A batch of ${calls.length} calls, in order:`)
   calls.forEach((call, i) => {
-    const described = call.operation === 0 ? describeCall(chainId, call) : [`Delegatecall to ${call.to} (MultiSendCallOnly refuses these)`]
+    const described = call.operation === 0 ? describeCall(chainId, call, undefined, clear) : [`Delegatecall to ${call.to} (MultiSendCallOnly refuses these)`]
     lines.push(...described.map((l, j) => `${j === 0 ? `${i + 1}.` : '  '} ${l}`))
   })
   return true
@@ -246,13 +271,13 @@ function isMultiSendCallOnly(address: Address): boolean {
  * the Safe, which is how Safes get drained), or a gas refund (which pays the
  * executor from the Safe).
  */
-export function describeSafeTxCall(chainId: number | undefined, safe: Address, tx: Omit<SafeTx, 'nonce'>, hint?: Hint): { lines: string[]; problems: string[] } {
+export function describeSafeTxCall(chainId: number | undefined, safe: Address, tx: Omit<SafeTx, 'nonce'>, hint?: Hint, clear?: ClearLookups): { lines: string[]; problems: string[] } {
   const problems: string[] = []
   let lines: string[]
   if (tx.operation === 1) {
     if (isMultiSendCallOnly(tx.to)) {
       lines = []
-      if (!describeBatch(chainId, tx.data, lines)) problems.push(`It delegatecalls MultiSendCallOnly with data that isn't a batch`)
+      if (!describeBatch(chainId, tx.data, lines, clear)) problems.push(`It delegatecalls MultiSendCallOnly with data that isn't a batch`)
     } else {
       lines = [`Delegatecall to: ${tx.to}`, `Data: ${tx.data.slice(0, 10)}…`]
       problems.push(`It delegatecalls ${tx.to}: that contract's code would run as the Safe, with full control of it`)
@@ -260,7 +285,7 @@ export function describeSafeTxCall(chainId: number | undefined, safe: Address, t
   } else if (isRejection(safe, tx)) {
     lines = ['Rejection: does nothing, and uses up this Safe nonce, so no other transaction at that nonce can run']
   } else {
-    lines = describeCall(chainId, tx, hint)
+    lines = describeCall(chainId, tx, hint, clear)
     if (isAddressEqual(tx.to, safe) && tx.data !== '0x') lines.push('It changes the Safe itself (its signers, threshold, modules or settings)')
   }
   if (tx.gasPrice > 0n || tx.baseGas > 0n || !isAddressEqual(tx.gasToken, zeroAddress) || !isAddressEqual(tx.refundReceiver, zeroAddress)) {
@@ -276,9 +301,9 @@ export function isRejection(safe: Address, tx: Omit<SafeTx, 'nonce'>): boolean {
 }
 
 /** A Safe transaction an owner is asked to sign, in words, with its hashes to compare on another device. */
-export function describeSafeTx(chainId: number, safe: Address, tx: SafeTx, hint?: Hint): { lines: string[]; problems: string[] } {
+export function describeSafeTx(chainId: number, safe: Address, tx: SafeTx, hint?: Hint, clear?: ClearLookups): { lines: string[]; problems: string[] } {
   const chain = chainList.find((c) => c.id === chainId)
-  const { lines, problems } = describeSafeTxCall(chainId, safe, tx, hint)
+  const { lines, problems } = describeSafeTxCall(chainId, safe, tx, hint, clear)
   const hashes = safeTxHashes(safe, chainId, tx)
   return {
     lines: [

@@ -5,6 +5,7 @@ import type { Wallet } from '@/types/wallet'
 import { recordTransaction } from '../transactions'
 import { addLog } from '../logs'
 import { describeSafeTx, isRejection } from '../agent/describe'
+import { withClearSigning } from '../clear-signing'
 import { decodeMessage } from '../message'
 import { type ChainName, chainNames, chains } from '../chains'
 import { WalletError } from '../errors'
@@ -192,7 +193,7 @@ export async function proposalFor(network: Network, safe: Address, tx: SafeTx, s
   if (!state.version) throw new WalletError('SAFE_UNSUPPORTED', `${safe} on ${chains[network.chain].name} isn't a Safe version ethnym supports (1.3.0 and later)`)
   const { safeTxHash } = safeTxHashes(safe, network.chainId, tx)
   const [approvals, hint] = await Promise.all([approvalsOf(network, safe, state.owners, safeTxHash), tokenHint(network, tx)])
-  const { lines, problems } = describeSafeTx(network.chainId, safe, tx, hint)
+  const { lines, problems } = await withClearSigning((clear) => describeSafeTx(network.chainId, safe, tx, hint, clear))
   return {
     chain: network.chain,
     network,

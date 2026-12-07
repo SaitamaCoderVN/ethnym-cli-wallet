@@ -2,6 +2,7 @@ import { type Address, formatUnits, getAddress, isAddressEqual, type Transaction
 import { walletLabel } from '@/lib/wallet-meta'
 import type { Wallet } from '@/types/wallet'
 import { describeTransaction } from './agent/describe'
+import { withClearSigning } from './clear-signing'
 import { type ChainName, chains } from './chains'
 import { WalletError } from './errors'
 import { estimate, type Network, rpc, type Speed } from './network'
@@ -55,6 +56,7 @@ export async function prepareSpeedUp(input: ReplaceInput): Promise<PreparedSend>
   const entry = target.pending?.latest
   const record = entry?.record ?? null
   const hint = record?.type === 'erc20' ? { symbol: record.tokenSymbol, decimals: record.tokenDecimals } : undefined
+  const described = await withClearSigning((clear) => describeTransaction(transaction, hint, clear))
   return {
     wallet,
     chain: target.network.chain,
@@ -65,7 +67,7 @@ export async function prepareSpeedUp(input: ReplaceInput): Promise<PreparedSend>
     description: [
       `Speeds up ${target.currentHash}: the same transaction again, with its nonce (${target.nonce}) and a higher fee`,
       ...replacementLines(target, fees).slice(1),
-      ...describeTransaction(transaction, hint),
+      ...described,
     ],
     network: target.network,
     replaces: { hash: target.currentHash, kind: 'speed-up', text: entry?.text ?? null },

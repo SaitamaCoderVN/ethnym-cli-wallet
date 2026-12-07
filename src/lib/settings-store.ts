@@ -1,9 +1,10 @@
-import { createPublicClient, http } from 'viem'
+import { createPublicClient, getAddress, http, isAddress } from 'viem'
 import type { RpcEntry, WalletSettings } from '@/types/setting'
 import { type ChainName, chainList, chainNames, chains, defaultRpcUrl, paidRpcUrl } from './chains'
 import { WalletError } from './errors'
 import { hostOf, report } from './progress'
 import { addLog } from './logs'
+import { isPrintable } from './message'
 import { readDoc, transact, writeDoc } from './store'
 
 /**
@@ -27,7 +28,15 @@ export type Settings = WalletSettings & {
   updateCheck?: boolean
   /** The address of the saved wallet that pays the gas for delegated wallets' batches (gas-station.ts), if one is set. */
   gasStation?: string
+  /** Whose reviews of clear-signing descriptions count (clear-signing.ts). DEFAULT_ATTESTERS unless changed. */
+  attesters?: Attester[]
 }
+
+/** A reviewer of clear-signing descriptions: the address that signs its ERC-8176 attestations, and its name. */
+export type Attester = { address: string; name: string }
+
+/** Cyfrin, the registry's only auditor so far (its auditors/ folder). */
+export const DEFAULT_ATTESTERS: readonly Attester[] = [{ address: '0x3846c3A30E62075Fa916216b35EF04B8F53931f6', name: 'Cyfrin' }]
 
 export type InteractiveMode = 'app' | 'menu'
 
@@ -140,6 +149,37 @@ export async function setGasStationAddress(address: string | null, text: string)
   await addLog({ action: 'settings.change', text, ...(address ? { wallets: [address] } : {}) })
   return saved
 }
+
+/** The reviewers whose attestations make a clear-signing description "reviewed": Cyfrin unless changed. */
+export async function trustedAttesters(): Promise<Attester[]> {
+  return [...(readSettings().attesters ?? DEFAULT_ATTESTERS)]
+}
+
+/** Trusts a reviewer's attestations, by the address that signs them. Renames one already trusted. */
+export async function addAttester(address: string, name: string): Promise<Attester> {
+  if (!isAddress(address, { strict: false })) throw new WalletError('INVALID_INPUT', `${address} isn't an address`)
+  const label = name.trim()
+  if (!label || !isPrintable(label)) throw new WalletError('INVALID_INPUT', 'Give the reviewer a name: text, without control characters or ones that reorder text')
+  const attester = { address: getAddress(address), name: label }
+  updateSettings((s) => ({ ...s, attesters: [...(s.attesters ?? DEFAULT_ATTESTERS).filter((a) => !sameAddress(a.address, attester.address)), attester] }))
+  await addLog({ action: 'settings.change', text: `Trusted ${label} (${attester.address}) to review clear-signing descriptions` })
+  return attester
+}
+
+/** Stops trusting a reviewer, found by name or address. With none left, every description shows as unreviewed. */
+export async function removeAttester(query: string): Promise<Attester> {
+  const list = await trustedAttesters()
+  const q = query.trim()
+  const found = list.find((a) => (isAddress(q, { strict: false }) ? sameAddress(a.address, q) : a.name.toLowerCase() === q.toLowerCase()))
+  if (!found) {
+    throw new WalletError('NOT_FOUND', `"${q}" isn't a trusted reviewer`, { hint: `Trusted: ${list.map((a) => `${a.name} (${a.address})`).join(', ') || 'none'}.` })
+  }
+  updateSettings((s) => ({ ...s, attesters: (s.attesters ?? DEFAULT_ATTESTERS).filter((a) => !sameAddress(a.address, found.address)) }))
+  await addLog({ action: 'settings.change', text: `Stopped trusting ${found.name} (${found.address}) to review clear-signing descriptions` })
+  return found
+}
+
+const sameAddress = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 /**
  * Stops network access in offline mode: balances, ENS and broadcasting. Signing

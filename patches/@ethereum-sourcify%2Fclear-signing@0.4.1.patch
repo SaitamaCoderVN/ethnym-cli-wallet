@@ -1,0 +1,114 @@
+diff --git a/dist/chunk-KLEJ24XY.js b/dist/chunk-KLEJ24XY.js
+index cb1276f4d0ffa8a2949a262124f8a487bdb689f1..5e6daf1b1177ed0a2e61e4da72df08687788b492 100644
+--- a/dist/chunk-KLEJ24XY.js
++++ b/dist/chunk-KLEJ24XY.js
+@@ -2801,13 +2801,29 @@ function decodeArguments(inputs, calldata) {
+   decodeComponents(inputs, data, 0, void 0, decoded);
+   return decoded;
+ }
++// ethnym patch: decode strictly, as Solidity's ABI decoder v2 does. A read
++// outside the data, a length or offset the data can't hold, or a word with
++// dirty bits throws (CALLDATA_DECODE_ERROR), where the unpatched decoder made
++// up zeros, looped over any claimed array length, or read a nonzero bool as
++// false. Upstream: https://github.com/sourcifyeth/clear-signing
++function strictWord(data, offset) {
++  if (!Number.isSafeInteger(offset) || offset < 0 || offset + 32 > data.length) {
++    throw new Error(`ABI word at byte ${offset} is outside the ${data.length} bytes of arguments`);
++  }
++  return data.subarray(offset, offset + 32);
++}
++function strictLength(data, offset) {
++  const value = bytesToUnsignedBigInt(strictWord(data, offset));
++  if (value > BigInt(data.length)) {
++    throw new Error(`ABI offset or length ${value} is more than the ${data.length} bytes of arguments`);
++  }
++  return Number(value);
++}
+ function decodeComponents(inputs, data, baseOffset, prefix, decoded) {
+   let headCursor = baseOffset;
+   for (const input of inputs) {
+     if (isDynamicInput(input)) {
+-      const relOffset = Number(
+-        bytesToUnsignedBigInt(data.slice(headCursor, headCursor + 32))
+-      );
++      const relOffset = strictLength(data, headCursor);
+       decodeValue(input, data, baseOffset + relOffset, prefix, decoded);
+       headCursor += 32;
+     } else {
+@@ -2819,9 +2835,10 @@ function decodeComponents(inputs, data, baseOffset, prefix, decoded) {
+ function decodeValue(input, data, offset, prefix, decoded) {
+   const name = argumentName(prefix, input);
+   if (input.type === "bytes" || input.type === "string") {
+-    const length = Number(
+-      bytesToUnsignedBigInt(data.slice(offset, offset + 32))
+-    );
++    const length = strictLength(data, offset);
++    if (offset + 32 + length > data.length) {
++      throw new Error(`ABI ${input.type} of ${length} bytes at byte ${offset} runs past the ${data.length} bytes of arguments`);
++    }
+     const content = data.slice(offset + 32, offset + 32 + length);
+     const value2 = input.type === "string" ? { type: "string", value: bytesToAscii(content) } : { type: "bytes", bytes: content };
+     if (name) decoded.values.set(name, value2);
+@@ -2832,12 +2849,17 @@ function decodeValue(input, data, offset, prefix, decoded) {
+     let count;
+     let elementsStart;
+     if (arr.size === void 0) {
+-      count = Number(bytesToUnsignedBigInt(data.slice(offset, offset + 32)));
++      count = strictLength(data, offset);
+       elementsStart = offset + 32;
+     } else {
+       count = arr.size;
+       elementsStart = offset;
+     }
++    const element = { name: "", type: arr.elementType, components: input.components };
++    const elementHead = isDynamicInput(element) ? 32 : staticHeadSize(element);
++    if (count * elementHead > data.length - elementsStart) {
++      throw new Error(`ABI array of ${count} elements at byte ${offset} doesn't fit in the ${data.length} bytes of arguments`);
++    }
+     if (name) decoded.arrayLengths.set(name, count);
+     const elemInputs = [];
+     for (let i = 0; i < count; i++) {
+@@ -2854,7 +2876,7 @@ function decodeValue(input, data, offset, prefix, decoded) {
+     decodeComponents(input.components, data, offset, name, decoded);
+     return;
+   }
+-  const value = decodeWord(input.type, data.slice(offset, offset + 32));
++  const value = decodeWord(input.type, strictWord(data, offset));
+   if (name) decoded.values.set(name, value);
+ }
+ function argumentName(prefix, input) {
+@@ -2865,22 +2887,31 @@ function argumentName(prefix, input) {
+   return trimmed.length === 0 ? void 0 : trimmed;
+ }
+ function decodeWord(kind, word) {
++  const dirty = () => new Error(`ABI ${kind} word 0x${Array.from(word, (b) => b.toString(16).padStart(2, "0")).join("")} isn't encoded the standard way`);
++  const unsigned = bytesToUnsignedBigInt(word);
+   if (kind === "address") {
++    if (unsigned >> 160n !== 0n) throw dirty();
+     return { type: "address", bytes: word.slice(12) };
+   }
+   if (kind.startsWith("uint")) {
+-    return { type: "uint", value: bytesToUnsignedBigInt(word) };
++    const bits = kind === "uint" ? 256 : parseInt(kind.slice(4), 10);
++    if (unsigned >> BigInt(bits) !== 0n) throw dirty();
++    return { type: "uint", value: unsigned };
+   }
+   if (kind.startsWith("int")) {
+     const bits = kind === "int" ? 256 : parseInt(kind.slice(3), 10);
+-    return { type: "int", value: bytesToSignedBigInt(word, bits) };
++    const value = BigInt.asIntN(bits, unsigned);
++    if (BigInt.asUintN(256, value) !== unsigned) throw dirty();
++    return { type: "int", value };
+   }
+   if (kind === "bool") {
+-    return { type: "bool", value: word[31] !== 0 };
++    if (unsigned > 1n) throw dirty();
++    return { type: "bool", value: unsigned === 1n };
+   }
+   const bytesNMatch = kind.match(/^bytes(\d+)$/);
+   if (bytesNMatch) {
+     const n = parseInt(bytesNMatch[1], 10);
++    if (word.subarray(n).some((b) => b !== 0)) throw dirty();
+     return { type: "bytes", bytes: word.slice(0, n) };
+   }
+   return { type: "bytes", bytes: word };

@@ -21,6 +21,7 @@ import type { Wallet } from '@/types/wallet'
 import { recordTransaction } from './transactions'
 import { addLog } from './logs'
 import { describeTransaction } from './agent/describe'
+import { withClearSigning } from './clear-signing'
 import type { TokenListToken } from './assets'
 import { type ChainName, chainList, chains } from './chains'
 import { contactAddress } from './contacts'
@@ -740,7 +741,8 @@ export async function prepareRawSend(wallet: Wallet, raw: RawTransactionInput, r
       throw new WalletError('INVALID_INPUT', 'Offline, the JSON needs nonce, gas, maxFeePerGas and maxPriorityFeePerGas')
     }
     const transaction = { chainId: raw.chainId, type: 'eip1559' as const, ...call, ...(given as OfflineFees) }
-    return { wallet, chain, recipient, asset, value: call.value, transaction, description: describeTransaction(transaction), network: null }
+    const description = await withClearSigning((clear) => describeTransaction(transaction, undefined, clear))
+    return { wallet, chain, recipient, asset, value: call.value, transaction, description, network: null }
   }
   const network = await connect(chain, rpcUrl)
   const { client } = network
@@ -755,7 +757,8 @@ export async function prepareRawSend(wallet: Wallet, raw: RawTransactionInput, r
     maxFeePerGas: given.maxFeePerGas ?? fees!.maxFeePerGas,
     maxPriorityFeePerGas: given.maxPriorityFeePerGas ?? fees!.maxPriorityFeePerGas,
   }
-  return { wallet, chain, recipient, asset, value: call.value, transaction, description: describeTransaction(transaction), network, nextNonce: given.nonce === undefined }
+  const description = await withClearSigning((clear) => describeTransaction(transaction, undefined, clear))
+  return { wallet, chain, recipient, asset, value: call.value, transaction, description, network, nextNonce: given.nonce === undefined }
 }
 
 // ── Broadcasting ─────────────────────────────────────────────────────────────

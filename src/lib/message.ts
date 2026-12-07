@@ -19,6 +19,24 @@ export const PUBLIC_MESSAGE = 'Anyone can read the message, on-chain, for good.'
  */
 const UNSAFE = /(?![\t\n])[\p{Cc}\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/u
 
+/** UNSAFE, and new lines and tabs too: what can't be in text shown on one line. */
+const UNSAFE_INLINE = /[\p{Cc}\u200e\u200f\u2028-\u202e\u2066-\u2069\ufeff]/u
+
+/**
+ * Text from outside ethnym (a contract, a clear-signing description, a token's
+ * name), as descriptions show it: each character UNSAFE_INLINE names becomes a
+ * visible escape (\u202e), so the text can't redraw the screen, start a new
+ * line or reorder what is read.
+ */
+export function printable(text: string): string {
+  return text.replace(new RegExp(UNSAFE_INLINE, 'gu'), (c) => `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`)
+}
+
+/** Whether text shows on one line as it is: printable(text) wouldn't change it. */
+export function isPrintable(text: string): boolean {
+  return !UNSAFE_INLINE.test(text)
+}
+
 /** A message's bytes, or undefined for none (empty or blank). Throws INVALID_INPUT when it can't be sent. */
 export function encodeMessage(text: string | undefined): Hex | undefined {
   if (text === undefined || text.trim() === '') return undefined
