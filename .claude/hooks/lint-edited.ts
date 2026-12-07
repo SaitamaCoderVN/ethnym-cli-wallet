@@ -12,7 +12,8 @@ const path = input.tool_input?.file_path
 if (!path || !['.ts', '.tsx', '.js', '.jsx'].includes(extname(path))) process.exit(0)
 
 const file = relative(project, isAbsolute(path) ? path : join(project, path))
-if (file.startsWith('..') || !existsSync(join(project, file))) process.exit(0)
+// Dependencies aren't ours to lint (`bun run lint` skips them); a `bun patch` edits them in place.
+if (file.startsWith('..') || file.split(/[\\/]/).includes('node_modules') || !existsSync(join(project, file))) process.exit(0)
 
 const run = Bun.spawnSync([process.execPath, join(project, 'tools/lint/oxlint.ts'), '--type-aware', file], { cwd: project })
 if (run.exitCode === 0) process.exit(0)
