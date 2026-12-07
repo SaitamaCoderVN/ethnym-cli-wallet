@@ -7,6 +7,8 @@ import { chainNames, chains } from '../lib/chains'
 import { explorerUrl } from '../lib/send'
 import {
   CONFIRM_STYLES,
+  addAttester,
+  removeAttester,
   confirmPrefs,
   setConfirmPrefs,
   loadSettings,
@@ -19,7 +21,7 @@ import {
 import { setGasStation } from '../lib/gas-station'
 import { rpcCommands } from './rpc'
 import { gasStationSummary, gasStationText, settingsOutput, settingsText, showSettings } from './settings-show'
-import { clockTime, count } from '../lib/explain'
+import { clockTime, count, reviewersText } from '../lib/explain'
 import { explained, said } from './explain'
 import { resolveWallet } from '../lib/wallets'
 
@@ -199,5 +201,58 @@ export function registerSettingsCommands(cli: Cli.Cli) {
     }),
   })
 
-  cli.command(settings).command(rpcCommands())
+  cli.command(settings.command(reviewerCommands())).command(rpcCommands())
+}
+
+const reviewersOutput = z.object({ reviewers: settingsOutput.shape.reviewers })
+
+/** `ethnym settings reviewers`: whose reviews of clear-signing descriptions count. */
+function reviewerCommands() {
+  const reviewers = Cli.create('reviewers', {
+    description:
+      "Whose reviews of clear-signing descriptions count. Anyone can add a description of a contract to the registry, so ethnym calls one reviewed only if a reviewer here attested it (ERC-8176). Cyfrin, the registry's auditor, unless you change it",
+  })
+
+  reviewers.command('list', {
+    description: 'List the reviewers whose attestations count',
+    mcp: readOnly,
+    output: reviewersOutput,
+    run: explained(async () => {
+      const { reviewers: list } = await showSettings()
+      return said({ reviewers: list }, {
+        text: reviewersText(list),
+        next: [{ command: 'settings reviewers add <address> <name>', description: 'Trust another reviewer' }],
+      })
+    }),
+  })
+
+  reviewers.command('add', {
+    description: "Trust a reviewer's attestations, by the address that signs them. Only add one you'd trust to check a contract for you: what they review shows as reviewed",
+    args: z.object({
+      address: z.string().describe('The address that signs its ERC-8176 attestations (0x…)'),
+      name: z.string().describe('What to call it in descriptions, like Cyfrin'),
+    }),
+    output: reviewersOutput,
+    run: explained(async ({ args }) => {
+      const added = await addAttester(args.address, args.name)
+      const { reviewers: list } = await showSettings()
+      return said({ reviewers: list }, `Descriptions that ${added.name} (${added.address}) reviewed now show as reviewed. ${reviewersText(list)}`)
+    }),
+  })
+
+  reviewers.command('remove', {
+    description: 'Stop trusting a reviewer. With none left, every description from the registry shows as unreviewed',
+    args: z.object({ reviewer: z.string().describe("The reviewer's name or address") }),
+    output: reviewersOutput,
+    run: explained(async ({ args }) => {
+      const removed = await removeAttester(args.reviewer)
+      const { reviewers: list } = await showSettings()
+      return said({ reviewers: list }, {
+        text: `Reviews by ${removed.name} (${removed.address}) no longer count. ${reviewersText(list)}`,
+        next: [{ command: `settings reviewers add ${removed.address} ${removed.name}`, description: 'Trust it again' }],
+      })
+    }),
+  })
+
+  return reviewers
 }

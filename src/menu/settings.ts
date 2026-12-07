@@ -14,11 +14,13 @@ import { executePayment, PAY_CHAIN_NAMES, PAY_CHAINS, PAY_WAIT_TEXT, type PayCha
 import { report, reportBeforeBlocking } from '../lib/progress'
 import {
   activeRpcFor,
+  addAttester,
   addRpc,
   type ConfirmStyle,
   DEFAULT_CONFIRM,
   setConfirmPrefs,
   loadSettings,
+  removeAttester,
   removeRpc,
   resetRpc,
   setLogs,
@@ -27,6 +29,7 @@ import {
   setOfflineMode,
   setUpdateCheck,
   selectRpc,
+  trustedAttesters,
 } from '../lib/settings-store'
 import { linkSshKey, listSshLinks, pickSshKey, unlinkSshKey } from '../lib/ssh-link'
 import { listSshIdentities } from '../lib/ssh-agent'
@@ -38,7 +41,7 @@ import { loadWallets, normalizeSecret, readKeystoreFile, withWalletErrors } from
 import { VERSION } from '../version'
 import type { Wallet } from '@/types/wallet'
 import type { MenuState } from '.'
-import { agentSigned, outcome, unlockedText } from '../lib/explain'
+import { agentSigned, outcome, reviewersText, unlockedText } from '../lib/explain'
 import { ask, askFile, askSecret, choose, newPassword, p, run, showPrivately, WHILE_WAITING, walletPassword, yes } from './kit'
 
 export async function backupMenu() {
@@ -121,12 +124,14 @@ export async function settingsMenu(state: MenuState) {
           : `enter = ${(settings.confirm?.defaultButton ?? 'deny') === 'sign' ? 'Sign' : 'Deny'}, ${settings.confirm?.style ?? 'dialog'} style`,
     },
     { value: 'gas-station', label: 'Gas station…', hint: await gasStationHint() },
+    { value: 'reviewers', label: 'Clear-signing reviewers…', hint: reviewersHint(await trustedAttesters()) },
     { value: 'mode', label: 'What `ethnym` opens', hint: settings.ui === 'menu' ? 'these menus' : 'the full-screen app' },
     { value: 'update', label: 'Update ethnym…', hint: availableUpdate() ? `${availableUpdate()} is out (this is ${VERSION})` : `this is ${VERSION}` },
     { value: 'update-check', label: `Daily update check: ${settings.updateCheck === false ? 'off' : 'on'}`, hint: 'asks GitHub once a day, in the background' },
   ])
   if (action === 'update') return updateMenu()
   if (action === 'gas-station') return gasStationMenu()
+  if (action === 'reviewers') return reviewersMenu()
   if (action === 'update-check') {
     await setUpdateCheck(settings.updateCheck === false)
     return p.log.success(`The daily update check is ${settings.updateCheck === false ? 'on' : 'off'}`)
@@ -183,6 +188,32 @@ async function gasStationHint(): Promise<string> {
   const station = await loadGasStation()
   if (station) return `${walletLabel(station)} pays for delegated wallets`
   return (await gasStationAddress()) ? 'a wallet no longer saved here' : 'none: each wallet pays its own fees'
+}
+
+function reviewersHint(reviewers: readonly { name: string }[]): string {
+  return reviewers.length ? `whose reviews count: ${reviewers.map((r) => r.name).join(', ')}` : 'none: every description shows as unreviewed'
+}
+
+/** Whose reviews make a clear-signing description "reviewed" (settings-store.ts). */
+async function reviewersMenu() {
+  const reviewers = await trustedAttesters()
+  p.log.message(
+    "Before you sign a contract call, ethnym says what it does from the description in the Ethereum Foundation's clear-signing registry. Anyone can add one, so a description shows as reviewed only if a reviewer here checked it and signed an attestation. Cyfrin, the registry's auditor, unless you change it.",
+  )
+  const pick = await choose<string>('Clear-signing reviewers', [
+    ...reviewers.map((r) => ({ value: r.address, label: r.name, hint: `${r.address}: choose to stop trusting it` })),
+    { value: '', label: 'Trust another reviewer…', hint: "by the address that signs its attestations" },
+  ])
+  if (pick) {
+    const reviewer = reviewers.find((r) => r.address === pick)
+    if (!reviewer || !(await yes(`Stop trusting ${reviewer.name} (${reviewer.address})? Descriptions only it reviewed will show as unreviewed.`, false))) return
+    await removeAttester(reviewer.address)
+    return p.log.success(`Reviews by ${reviewer.name} no longer count. ${reviewersText(await trustedAttesters())}`)
+  }
+  const address = await ask('The address that signs its reviews', { placeholder: '0x…', validate: (v) => (/^0x[0-9a-fA-F]{40}$/.test(v.trim()) ? undefined : 'An address: 0x and 40 hex digits') })
+  const name = await ask('Its name, as descriptions will show it', { placeholder: 'Cyfrin' })
+  const added = await addAttester(address, name)
+  return p.log.success(`Descriptions that ${added.name} (${added.address}) reviewed now show as reviewed. ${reviewersText(await trustedAttesters())}`)
 }
 
 /** The wallet that pays the gas for the others (gas-station.ts). */

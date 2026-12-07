@@ -116,6 +116,7 @@ ethnym send 0.01 alice --message "Thanks for lunch"
 ethnym message alice "gm"                        # 0 ETH with the text: costs only the fee
 ethnym send-nft 0xCollection… 7 alice
 ethnym sign-tx tx.json                           # the web wallet's raw JSON form
+ethnym decode 0xContract… 0xCalldata…            # what a contract call does, and who reviewed that description
 ethnym transactions                              # what this wallet sent: pending ones first, then mined
 ethnym speed-up                                  # send a pending one again, with a higher fee
 ethnym cancel 0x5c50…                            # 0 ETH to yourself in its place
@@ -124,6 +125,8 @@ ethnym contacts add alice alice.eth              # ENS is resolved when added
 ```
 
 Every send is EIP-1559, estimated and checked against the balance (or NFT ownership) before signing, and shown for confirmation at a terminal. Without a terminal it needs `--yes`.
+
+**Clear signing.** A call to a contract that ethnym doesn't read itself is described from its ERC-7730 description in the Ethereum Foundation's [clear-signing registry](https://github.com/ethereum/clear-signing-erc7730-registry), in sign-tx, speed-up, Safe proposals and the agent's dialogs: what it does, its amounts with their tokens, and names from your wallets, contacts and Safes. A copy of the registry ships in the binary (`src/data/clear-signing-registry.json`), so what you're about to sign stays on your machine. Anyone can add a description to the registry, so each says who reviewed it: a description is *reviewed* only if a reviewer you trust signed an attestation for it (ERC-8176) that hasn't been withdrawn on Ethereum. Cyfrin is trusted by default; `ethnym settings reviewers` changes that. Unreviewed descriptions are shown, labeled. A call whose data isn't the standard encoding of its arguments isn't described at all.
 
 **Pending transactions.** A send is kept as pending from the moment it's broadcast until it's mined; then it moves into `ethnym transactions`' history. One that's taking too long can be replaced, with its nonce and a fee at least 10% higher (what nodes ask before they swap one for the other):
 
@@ -332,6 +335,8 @@ src/
   cli.ts           the incur CLI; mounts the command groups in commands/
   commands/        incur commands (args, options, output schemas)
   lib/             wallet logic shared by the CLI and the UI; store.ts is the SQLite database
+  lib/clear-signing.ts   clear signing over @ethereum-sourcify/clear-signing (patched in patches/ to decode strictly)
+  data/            bundled lists: tokens, NFTs, and the clear-signing registry snapshot (scripts/clear-signing-registry.ts <commit> updates it)
   lib/safe/        Safe accounts over RPC: deployments, setup and address prediction, Safe transactions, reading a Safe, on-chain approvals (proposals.ts)
   types/           wallet record types, shared with the web wallet
   menu/            menu mode (@clack/prompts): one question at a time

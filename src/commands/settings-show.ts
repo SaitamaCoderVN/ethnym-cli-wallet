@@ -4,9 +4,9 @@ import { z } from 'incur'
 import { chainNames, chains, defaultRpcUrl } from '../lib/chains'
 import { gasStationAddress, loadGasStation } from '../lib/gas-station'
 import { rpcAccount } from '../lib/rpc-account'
-import { activeRpcFor, defaultChain, loadSettings } from '../lib/settings-store'
+import { activeRpcFor, defaultChain, loadSettings, trustedAttesters } from '../lib/settings-store'
 import { walletLabel } from '@/lib/wallet-meta'
-import { columns } from '../lib/explain'
+import { columns, reviewersText } from '../lib/explain'
 
 export const settingsOutput = z.object({
   chain: z.enum(chainNames).describe('Default chain'),
@@ -28,6 +28,9 @@ export const settingsOutput = z.object({
       }),
     )
     .describe('The RPC each chain uses'),
+  reviewers: z
+    .array(z.object({ address: z.string().describe('The address that signs its reviews (ERC-8176 attestations)'), name: z.string() }))
+    .describe("Whose reviews make a clear-signing description \"reviewed\" (`ethnym settings reviewers`)"),
 })
 
 export async function showSettings() {
@@ -44,6 +47,7 @@ export async function showSettings() {
       const active = activeRpcFor(settings, chains[chain].id)
       return { chain, url: active?.url ?? defaultRpcUrl(chain), custom: active !== null, paid: active === null && signedIn }
     }),
+    reviewers: await trustedAttesters(),
   }
 }
 
@@ -72,7 +76,9 @@ export function settingsText(s: Settings): string {
     `\`ethnym\` with no arguments opens ${s.ui === 'app' ? 'the full-screen app' : 'the menus'}.`,
     `Logs: ${s.logs ? 'on (`ethnym logs`).' : 'off.'} Update check: ${s.updateCheck ? 'once a day.' : 'off.'}`,
     gasStationText(s.gasStation),
+    reviewersText(s.reviewers),
     'The RPC each chain uses:',
     columns(rpcs),
   ].join('\n')
 }
+

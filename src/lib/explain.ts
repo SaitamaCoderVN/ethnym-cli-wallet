@@ -8,6 +8,7 @@ import type { Wallet } from '@/types/wallet'
 import { chains } from './chains'
 import type { DelegationResult, PreparedDelegation } from './delegation'
 import type { PreparedSend, SendResult } from './send'
+import type { Attester } from './settings-store'
 
 /** "3 wallets", "1 wallet". */
 export function count(n: number, one: string, many = `${one}s`): string {
@@ -176,4 +177,10 @@ export function unlockedText(label: string, key: { address: string; expiresAt: n
     key.confirm ? 'Each signature first waits for your click in a desktop dialog.' : `Signatures happen without asking you first. ${confirmHow}`,
     `Its address: ${key.address}`,
   ].join('\n')
+}
+
+/** Whose reviews of clear-signing descriptions count (settings-store.ts), in a sentence. */
+export function reviewersText(reviewers: readonly Attester[]): string {
+  if (!reviewers.length) return 'Clear signing trusts no reviewers: every description from the registry shows as unreviewed.'
+  return `Clear signing trusts reviews by ${andList(reviewers.map((r) => `${r.name} (${r.address})`))}: descriptions they reviewed show as reviewed.`
 }

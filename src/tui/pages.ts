@@ -23,6 +23,7 @@ export type PanelId =
   | 'safe-pending'
   | 'delegation'
   | 'gas-station'
+  | 'reviewers'
 
 export type PanelDef = {
   id: PanelId
@@ -67,6 +68,7 @@ export const pages: [PageDef, ...PageDef[]] = [
       { id: 'unlock', title: 'Unlocking for agents' },
       { id: 'update', title: 'Update' },
       { id: 'gas-station', title: 'Gas station' },
+      { id: 'reviewers', title: 'Clear signing' },
     ],
   },
   // Not in the web wallet yet: last, so the pages before keep their numbers.

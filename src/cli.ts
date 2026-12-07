@@ -1,6 +1,7 @@
 import { Cli, z } from 'incur'
 import { registerAssetCommands } from './commands/assets'
 import { backup } from './commands/backup'
+import { registerDecodeCommands } from './commands/decode'
 import { keystore, shamir } from './commands/backup-tools'
 import { delegation } from './commands/delegation'
 import { registerSendCommands } from './commands/send'
@@ -74,6 +75,7 @@ cli.command('help', {
 cli.command(wallet).command(keystore).command(shamir).command(backup).command(safe).command(delegation)
 registerAssetCommands(cli)
 registerSendCommands(cli)
+registerDecodeCommands(cli)
 registerSettingsCommands(cli)
 registerUnlockCommands(cli)
 registerUpdateCommands(cli)

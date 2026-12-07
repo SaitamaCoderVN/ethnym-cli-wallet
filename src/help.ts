@@ -48,6 +48,7 @@ export const SECTIONS: { title: string; commands: [name: string, summary: string
       ['speed-up', "Resend a transaction that's taking too long, with a higher fee"],
       ['cancel', 'Stop a pending transaction, before it is mined'],
       ['sign-tx', 'Sign and send a raw transaction, given as JSON'],
+      ['decode', 'Say what a contract call would do, and who reviewed that description'],
       ['broadcast', 'Send a transaction that was signed offline'],
     ],
   },
@@ -87,7 +88,7 @@ export const SECTIONS: { title: string; commands: [name: string, summary: string
   {
     title: 'Settings',
     commands: [
-      ['settings', 'Default chain, offline mode, the gas station, logs and update checks'],
+      ['settings', 'Default chain, offline mode, the gas station, logs, update checks and clear-signing reviewers'],
       ['rpc', 'Which RPC each chain uses: your own, or zxstim-rpc, free or with prepaid credits (sign in, pay, check, get the key)'],
       ['logs', 'What was done with ethnym on this device (off by default)'],
       ['update', 'Update ethnym to the latest release'],

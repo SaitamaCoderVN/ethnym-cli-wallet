@@ -20,6 +20,7 @@ import { NetworkPanel, RpcPanel, UnlockPanel } from './panels/Settings'
 import { UpdatePanel } from './panels/Update'
 import { DelegationPanel } from './panels/Delegation'
 import { GasStationPanel } from './panels/GasStation'
+import { ReviewersPanel } from './panels/Reviewers'
 import { WalletsPanel } from './panels/Wallets'
 import { AppStateProvider, PanelContext, useAppState } from './state'
 import { useKeys } from './keys'
@@ -55,6 +56,7 @@ const PANEL_BODIES: Record<PanelId, (def: PanelDef) => ReactNode> = {
   'safe-send': () => <SafeSendPanel />,
   delegation: () => <DelegationPanel />,
   'gas-station': () => <GasStationPanel />,
+  reviewers: () => <ReviewersPanel />,
   'safe-pending': () => <SafeProposalsPanel />,
   incoming: (def) => <Placeholder about={def.about} />,
   'cloud-sync': (def) => <Placeholder about={def.about} />,
