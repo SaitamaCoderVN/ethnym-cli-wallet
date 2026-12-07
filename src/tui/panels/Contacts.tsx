@@ -47,7 +47,7 @@ export function ContactsPanel() {
         }
         await removeContact(contact.id)
         setConfirming(undefined)
-        setStatus({ tone: 'ok', text: `Deleted ${contact.name}` })
+        setStatus({ tone: 'ok', text: `Deleted ${contact.name} (${contact.address}) from the address book.` })
         setCursor((c) => Math.max(0, c - 1))
         app.refresh()
       }
@@ -84,7 +84,7 @@ export function ContactsPanel() {
           tags: (v.tags ?? '').split(','),
           note: v.note,
         }))
-        setStatus({ tone: 'ok', text: `Added ${added.name}: ${added.address}` })
+        setStatus({ tone: 'ok', text: `Added ${added.name} (${added.address}) to the address book. Send takes the name in place of the address.` })
         setMode('list')
         app.refresh()
       } catch (e) {

@@ -54,6 +54,13 @@ async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] =
   }
   await resize(columns)
   const frame = () => stripVTControlCharacters(instance.lastFrame() ?? '')
+  // The frame's text without panel borders or line breaks: sentences wrap.
+  const flat = () =>
+    frame()
+      .split('\n')
+      .map((line) => line.replace(/^\s*[│╭╰]?\s?/, '').replace(/\s*[│╮╯]?\s*$/, ''))
+      .filter(Boolean)
+      .join(' ')
   const press = async (...keys: string[]) => {
     for (const key of keys) {
       instance.stdin.write(key)
@@ -71,6 +78,7 @@ async function renderApp(columns = 100, extra: Parameters<typeof mockChain>[0] =
     ...instance,
     chain,
     frame,
+    flat,
     press,
     waitFor,
     resize,
@@ -148,7 +156,7 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain('Message: "gm"')
       expect(app.frame()).toContain('Anyone can read the message, on-chain, for good.')
       await app.press(ENTER)
-      await app.waitFor('Confirmed')
+      await app.waitFor('It was mined, and succeeded.')
       expect(app.chain.sent).toHaveLength(1)
     } finally {
       await app.done()
@@ -176,7 +184,7 @@ describe('the interactive UI', () => {
       const faster = app.chain.sent[1]!.hash
       expect(app.chain.mempoolHashes()).toEqual([faster])
       app.chain.mine()
-      await app.waitFor(`Confirmed: ${faster}`)
+      await app.waitFor(`Transaction: ${faster}`)
     } finally {
       await app.done()
       setPollingInterval(undefined)
@@ -196,7 +204,7 @@ describe('the interactive UI', () => {
       await app.press('c')
       await app.waitFor('Cancels')
       await app.press(ENTER)
-      await app.waitFor('Cancel sent:')
+      await app.waitFor('Sent 0 ETH from Anvil to itself in place of')
       await app.waitFor('sent 2 times')
       expect(app.chain.sent[1]).toMatchObject({ to: ANVIL[0], value: 0n, nonce: 0 })
     } finally {
@@ -217,7 +225,7 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain('Send 0 ETH')
       expect(app.frame()).toContain('Message: "gm"')
       await app.press(ENTER)
-      await app.waitFor('Confirmed')
+      await app.waitFor('It was mined, and succeeded.')
       expect(app.chain.sent[0]).toMatchObject({ to: VITALIK, value: 0n })
     } finally {
       await app.done()
@@ -244,7 +252,7 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain(`Delegation (EIP-7702): ${ANVIL[0]} runs the code of Calibur`)
       expect(app.frame()).toContain('For Ethereum (chain 1) only, authorization nonce 1')
       await app.press(ENTER)
-      await app.waitFor('Delegated to Calibur')
+      await app.waitFor('to Calibur on Ethereum')
       expect(app.chain.codeOf(ANVIL[0])).toBe('0xef0100000000005c84f8fd50b21cac312528a64437030e')
       await app.press('x')
       await app.waitFor('Delegates to Calibur by Uniswap Labs')
@@ -252,13 +260,13 @@ describe('the interactive UI', () => {
       await app.press(DOWN, ENTER)
       await app.waitFor('Replaces: Calibur by Uniswap Labs')
       await app.press(ENTER)
-      await app.waitFor('Delegated to AmbireAccount7702')
+      await app.waitFor(') to AmbireAccount7702')
       await app.press('x')
       await app.waitFor('Delegates to AmbireAccount7702')
       await app.press('r')
       await app.waitFor('Afterwards the account is a plain account again, with no code.')
       await app.press(ENTER)
-      await app.waitFor('Removed the delegation')
+      await app.waitFor("Removed Anvil's delegation on Ethereum")
       expect(app.chain.codeOf(ANVIL[0])).toBe('0x')
     } finally {
       await app.done()
@@ -275,7 +283,7 @@ describe('the interactive UI', () => {
       await app.press('5', TAB, TAB, TAB, TAB)
       await app.waitFor('Gas station: none')
       await app.press(DOWN, ENTER)
-      await app.waitFor('Second is the gas station')
+      await app.waitFor('is the gas station now')
       // The wallet list reloads after the message shows.
       await app.waitFor('Second (gas station)')
 
@@ -288,8 +296,8 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain(`Sent and paid for by the gas station, Second (${ANVIL[1]})`)
       expect(app.frame()).toContain('authorization nonce 0')
       await app.press(ENTER)
-      await app.waitFor('Delegated to Calibur')
-      expect(app.frame()).toContain('The gas station, Second, paid the fee.')
+      await app.waitFor('to Calibur on Ethereum')
+      expect(app.flat()).toContain(`The gas station, Second (${ANVIL[1]}), sent it and paid the network fee.`)
       expect(app.chain.sent[0]).toMatchObject({ from: ANVIL[1], to: ANVIL[0] })
 
       // Both passwords typed: neither signs without one now.
@@ -303,8 +311,8 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain(`Only ${ANVIL[1]} can send it, until`)
       expect(app.frame()).toContain('Password for the gas station, Second')
       await app.press('pw', ENTER, 'pw', ENTER)
-      await app.waitFor('Confirmed')
-      expect(app.frame()).toContain('The gas station, Second, paid the fee.')
+      await app.waitFor('It was mined, and succeeded.')
+      expect(app.flat()).toContain(`The gas station, Second (${ANVIL[1]}), sent it and paid the network fee.`)
       expect(app.chain.balanceOf(ANVIL[0])).toBe(parseEther('0.4'))
       expect(app.chain.sent[1]).toMatchObject({ from: ANVIL[1], to: ANVIL[0] })
     } finally {
@@ -339,7 +347,7 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain('Send 0.1 ETH')
       expect(app.frame()).toContain('This also deploys the Safe on Ethereum.')
       await app.press(ENTER)
-      await app.waitFor('Confirmed')
+      await app.waitFor('It was mined, and succeeded.')
       expect(app.chain.safe(safe)?.nonce).toBe(1n)
       expect(app.chain.balanceOf(VITALIK)).toBe(parseEther('0.1'))
     } finally {
@@ -361,7 +369,7 @@ describe('the interactive UI', () => {
       expect(app.frame()).toContain('This device has 1 of the 2 signatures it needs')
       expect(app.frame()).toContain('Anvil approves it on-chain, paying up to')
       await app.press(ENTER)
-      await app.waitFor('Proposed. Approved: 1 of 2')
+      await app.waitFor('It has 1 of the 2 approvals it needs.')
       const approval = app.chain.sent.at(-1)!
       expect(app.frame()).toContain(`  ethereum:${approval.hash}`)
       expect(app.chain.safe(safe)?.nonce).toBe(0n)
@@ -450,7 +458,7 @@ describe('the interactive UI', () => {
       await app.press('2', 'a')
       await app.waitFor('New contact')
       await app.press('Vitalik', ENTER, VITALIK, ENTER, ENTER, 'eth, founder', ENTER, ENTER)
-      await app.waitFor(`Added Vitalik: ${VITALIK}`)
+      await app.waitFor(`Added Vitalik (${VITALIK}) to the address book`)
       expect(app.frame()).toContain('#eth #founder')
       await app.press('x')
       await app.waitFor('Press x again')
@@ -477,7 +485,7 @@ describe('the interactive UI', () => {
       await app.press('x')
       await app.waitFor('Delete all 2 entries? Press x again.')
       await app.press('x')
-      await app.waitFor('Deleted 2 entries')
+      await app.waitFor('Deleted 2 log entries.')
       await app.waitFor('Cleared the logs (2 entries)')
       await app.press('t')
       await app.waitFor('Logs are off: nothing new is logged')

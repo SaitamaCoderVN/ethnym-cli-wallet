@@ -95,7 +95,7 @@ export function WalletsPanel() {
         const wallet = app.wallets[cursor]
         if (wallet) {
           await app.select(wallet)
-          setStatus({ tone: 'ok', text: `Selected ${walletLabel(wallet)}` })
+          setStatus({ tone: 'ok', text: `Selected ${walletLabel(wallet)} (${wallet.address}): Send, Balances and the other pages act on it now.` })
         }
         return
       }
@@ -127,13 +127,13 @@ export function WalletsPanel() {
           if (!app.stored || app.session) return setStatus({ tone: 'error', text: 'Select a saved wallet to export' })
           const file = resolve(exportFileName(app.stored))
           await writeFile(file, `${JSON.stringify(app.stored, null, 2)}\n`, { mode: 0o600 })
-          return setStatus({ tone: 'ok', text: `Wrote ${file}` })
+          return setStatus({ tone: 'ok', text: `Wrote ${file}, encrypted with the wallet password. Keep it with your backups: i (import) brings it back, with the password.` })
         }
         case 'E': {
           if (!app.wallets.length) return setStatus({ tone: 'error', text: 'No wallets to export' })
           const file = resolve(EXPORT_ALL_FILE_NAME)
           await writeFile(file, `${JSON.stringify(app.wallets, null, 2)}\n`, { mode: 0o600 })
-          return setStatus({ tone: 'ok', text: `Wrote ${app.wallets.length} wallets to ${file}` })
+          return setStatus({ tone: 'ok', text: `Wrote ${app.wallets.length} wallets to ${file}, each encrypted with its password. Keep it with your backups: i (import) brings them back.` })
         }
         case 'm': {
           const { upgraded } = await migrateWallets()

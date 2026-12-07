@@ -36,8 +36,15 @@ export function GasStationPanel() {
       const moved = moveCursor(input, key, cursor, wallets.length)
       if (moved !== undefined) return setCursor(moved)
       const wallet = wallets[cursor]
-      if (key.return && wallet) return act(async () => (await setGasStation(wallet), `${walletLabel(wallet)} is the gas station`))
-      if (input === 'x' && current) return act(async () => (await setGasStation(null), 'No gas station'))
+      if (key.return && wallet) {
+        return act(
+          async () => (
+            await setGasStation(wallet),
+            `${walletLabel(wallet)} (${wallet.address}) is the gas station now: when a wallet delegated to Calibur or Ambire sends, you can pick it to send the transaction and pay the network fee. It needs ETH on each chain you use it on.`
+          ),
+        )
+      }
+      if (input === 'x' && current) return act(async () => (await setGasStation(null), 'Turned the gas station off: every wallet pays its own network fees.'))
     },
     { isActive: active },
   )

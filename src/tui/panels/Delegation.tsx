@@ -10,6 +10,8 @@ import { Form, type FormValues } from '../components/Form'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { errorText, isTouchIdFailure, type Status, toneColor, track } from '../util'
+import { OutcomeText } from '../components/OutcomeText'
+import { delegationText } from '../../lib/explain'
 import { type Asks, askInsteadOfTouchId, signFields, signingMessage, typedPasswords, whoAsks } from '../signing'
 import { useKeys } from '../keys'
 
@@ -108,13 +110,8 @@ export function DelegationPanel() {
     const { result, prepared } = step
     return (
       <Box flexDirection="column" gap={1}>
-        <Text color="green">
-          {prepared.delegate ? `Delegated to ${prepared.delegate.name}` : 'Removed the delegation'}
-          {result.status === 'success' ? '' : ' (sent, not waited for)'}: {result.hash}
-        </Text>
-        {result.explorerUrl && <Text dimColor>{result.explorerUrl}</Text>}
-        {prepared.gasStation && <Text dimColor>The gas station, {walletLabel(prepared.gasStation)}, paid the fee.</Text>}
-        <Text dimColor>Signed with {result.signedWith === 'agent' ? 'the ethnym agent' : 'the password'}. Any key to go back.</Text>
+        <OutcomeText did={delegationText(prepared, result)} result={result} />
+        <Text dimColor>Any key to go back.</Text>
       </Box>
     )
   }

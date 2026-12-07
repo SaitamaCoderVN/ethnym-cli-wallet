@@ -27,6 +27,8 @@ import { Busy } from '../components/Spinner'
 import { usePanel, useAppState } from '../state'
 import { withProgress } from '../../lib/progress'
 import { errorText, track } from '../util'
+import { OutcomeText } from '../components/OutcomeText'
+import { sentText } from '../../lib/explain'
 import { useKeys } from '../keys'
 
 /** In place of a pending transaction: the send form's "change it". */
@@ -151,27 +153,11 @@ export function SendPanel() {
   const symbol = chains[app.chain].nativeCurrency.symbol
 
   if (step.kind === 'done') {
-    const { result } = step
+    const { result, prepared } = step
     return (
       <Box flexDirection="column" gap={1}>
-        {!result.broadcast ? (
-          <Box flexDirection="column">
-            <Text color="green">Signed, not sent (offline mode). Broadcast it from an online machine:</Text>
-            <Text>ethnym broadcast {result.signedTransaction}</Text>
-          </Box>
-        ) : result.replacedBy ? (
-          <Box flexDirection="column">
-            <Text color="yellow">Mined instead: {result.replacedBy}</Text>
-            <Text dimColor>It had the same nonce, so {result.hash} can't be mined now.</Text>
-          </Box>
-        ) : (
-          <Text color="green">
-            {result.status === 'success' ? 'Confirmed' : 'Sent'}: {result.hash}
-          </Text>
-        )}
-        {result.broadcast && !result.replacedBy && result.explorerUrl && <Text dimColor>{result.explorerUrl}</Text>}
-        {step.prepared.sponsorship && <Text dimColor>The gas station, {walletLabel(step.prepared.sponsorship.gasStation)}, paid the fee.</Text>}
-        <Text dimColor>Signed with {result.signedWith === 'agent' ? 'the ethnym agent' : 'the password'}. Any key for a new send.</Text>
+        <OutcomeText did={sentText(prepared, result)} result={result} replacing={Boolean(prepared.replaces)} />
+        <Text dimColor>Any key for a new send.</Text>
       </Box>
     )
   }

@@ -21,6 +21,8 @@ import { type ConfirmStyle, confirmPrefs, setConfirmPrefs } from '../../lib/sett
 import { touchIdStatus } from '../../lib/touchid'
 import { linkTouchId, listTouchIdLinks, unlinkTouchId } from '../../lib/touchid-link'
 import { BLANK_FOR_TOUCH_ID, errorText, knownPassword, passwordFor, type Status, toneColor, track } from '../util'
+import { WHILE_WAITING } from '../components/OutcomeText'
+import { agentSigned, outcome, unlockedText } from '../../lib/explain'
 import { useKeys } from '../keys'
 
 /** The default chain, and offline mode. */
@@ -101,7 +103,8 @@ export function RpcPanel() {
           return act('Paying…', async () => {
             const result = await executePayment(review.prepared, { password: review.password })
             setReview(undefined)
-            return `Paid ${review.prepared.amount} ${review.prepared.symbol}: ${result.hash}. ${result.note}`
+            const label = walletLabel(review.prepared.payer)
+            return `Paid ${review.prepared.amount} ${review.prepared.symbol} from ${label} on ${chains[review.prepared.chain].name} for zxstim-rpc credits.${agentSigned(result.signedWith, label)}\n${outcome({ ...result, replacedBy: null }, WHILE_WAITING)}\n${result.note}`
           })
         }
         return
@@ -110,9 +113,13 @@ export function RpcPanel() {
       if (moved !== undefined) return setCursor(moved)
       const rpc = rpcs[cursor]
       if (input === 'a') return setMode('add')
-      if (input === 'd') return act('Saving…', async () => (await resetRpc(app.chain), `${app.chain} uses zxstim-rpc again`))
-      if (key.return && rpc) return act('Saving…', async () => (await selectRpc(rpc.id), `${app.chain} now uses ${rpc.name ?? rpc.url}`))
-      if (input === 'x' && rpc) return act('Removing…', async () => (await removeRpc(rpc.id), `Removed ${rpc.name ?? rpc.url}`))
+      const network = chains[app.chain].name
+      if (input === 'd') return act('Saving…', async () => (await resetRpc(app.chain), `${network} uses zxstim-rpc again.`))
+      if (key.return && rpc) return act('Saving…', async () => (await selectRpc(rpc.id), `${network} now uses ${rpc.url} for every request, in place of zxstim-rpc.`))
+      if (input === 'x' && rpc) {
+        const inUse = current?.id === rpc.id
+        return act('Removing…', async () => (await removeRpc(rpc.id), `Removed the RPC ${rpc.url}.${inUse ? ` ${network} uses zxstim-rpc again.` : ''}`))
+      }
       if (input === 'l' || (input === 'p' && account)) {
         if (!wallet) return setStatus({ tone: 'error', text: 'Select a wallet first' })
         if (isPasskeyWallet(wallet)) return setStatus({ tone: 'error', text: 'Passkey wallets only sign in the web wallet' })
@@ -352,18 +359,18 @@ export function UnlockPanel() {
         return act('Saving…', async () => (await setConfirmPrefs({ style }), style === 'touchid' ? 'Saved: Touch ID approves each signature' : 'Saved'))
       }
       if (input === 'p') return act('Showing the dialog on your desktop…', async () => ANSWER_TEXT[await previewConfirmDialog()])
-      if (input === 'l') return act('Locking everything…', async () => (await agentRequest({ type: 'remove-all' }), 'Locked everything'))
+      if (input === 'l') return act('Locking everything…', async () => (await agentRequest({ type: 'remove-all' }), 'Locked everything: signing asks for a password again, or Touch ID or the ssh-agent where a wallet is linked to one. The agent stops, as it holds nothing.'))
       const needsWallet = input === 'u' || input === 'k' || (MAC && input === 't')
       if (!wallet) return needsWallet ? setStatus({ tone: 'error', text: 'Select a saved wallet first' }) : undefined
       if (isPasskeyWallet(wallet) && needsWallet) return setStatus({ tone: 'error', text: 'Passkey wallets only unlock in the web wallet' })
       if (input === 'u') return setMode('unlock')
       if (input === 'k') return setMode('link')
-      if (input === 'K') return act('Removing the SSH link…', async () => ((await unlinkSshKey(wallet)) ? `Unlinked ${walletLabel(wallet)}` : 'It had no SSH link'))
+      if (input === 'K') return act('Removing the SSH link…', async () => ((await unlinkSshKey(wallet)) ? `Removed ${walletLabel(wallet)}'s SSH link. The password still works.` : `${walletLabel(wallet)} had no SSH link.`))
       if (MAC && input === 't') {
         return touch?.available ? setMode('touchid') : setStatus({ tone: 'error', text: touch?.reason ?? "Touch ID isn't available" })
       }
       if (MAC && input === 'T') {
-        return act('Removing the Touch ID link…', async () => ((await unlinkTouchId(wallet)) ? `Removed ${walletLabel(wallet)}'s Touch ID link` : 'It had no Touch ID link'))
+        return act('Removing the Touch ID link…', async () => ((await unlinkTouchId(wallet)) ? `Removed ${walletLabel(wallet)}'s Touch ID link. The password still works.` : `${walletLabel(wallet)} had no Touch ID link.`))
       }
     },
     { isActive: active && mode === 'view' && !busy },
@@ -409,11 +416,11 @@ export function UnlockPanel() {
         const password = !needsPassword(wallet) ? '' : asks ? await passwordFor(wallet, v.password, undefined) : (known ?? '')
         if (mode === 'touchid') {
           const link = await linkTouchId(wallet, password, { allowMacPassword: v.mac === 'yes' })
-          return `Linked ${link.label} to Touch ID: unlocking it now takes a finger`
+          return `Linked ${link.label} to Touch ID: from now on a finger unlocks it on this Mac. The password still works too.`
         }
         if (mode === 'link') {
           const link = await linkSshKey(wallet, password, await pickSshKey(v.key || undefined))
-          return `Linked ${link.label} to ${link.key.comment || link.key.fingerprint}`
+          return `Linked ${link.label} to the SSH key ${link.key.comment || link.key.fingerprint}: while your ssh-agent holds that key, ethnym unlocks ${link.label} without its password. The password still works too.`
         }
         const privateKey = await accountPrivateKey(wallet, password)
         await ensureAgent()
@@ -428,7 +435,10 @@ export function UnlockPanel() {
             confirm: v.confirm === 'yes',
           }),
         )
-        return `Unlocked ${walletLabel(wallet)} for agents`
+        const held = unwrap(await agentRequest({ type: 'status' })).keys?.find((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
+        return held
+          ? unlockedText(walletLabel(wallet), held, 'Unlock it again with "Confirm each signature" on, to approve each one in a desktop dialog.')
+          : `Unlocked ${walletLabel(wallet)} for agents.`
       })
     return (
       <Box flexDirection="column" gap={1}>

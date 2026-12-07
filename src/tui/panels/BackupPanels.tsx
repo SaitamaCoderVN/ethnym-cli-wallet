@@ -8,6 +8,7 @@ import { normalizeSecret, readKeystoreFile, withWalletErrors } from '../../lib/w
 import { Form, type FormValues } from '../components/Form'
 import { usePanel, useAppState } from '../state'
 import { errorText, paint, track } from '../util'
+import { backupHow } from '../../lib/explain'
 import { useKeys } from '../keys'
 
 const TOOLS = [
@@ -74,7 +75,7 @@ export function KeystorePanel() {
       const record = withWalletErrors(() => importWallet(normalizeSecret(v.secret ?? '').secret, v.password ?? '', v.name ?? ''))
       const file = resolve(`${(v.name ?? '').replace(/ /g, '-')}-DO_NOT_DELETE.json`)
       await writeFile(file, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
-      setResult([`Wrote ${file}`, `Address: ${record.address}`])
+      setResult([`Wrote the keystore for ${record.address} to ${file}, encrypted with the password you chose.`, 'Nothing was saved as a wallet: i (import) in Wallets saves it.'])
     } catch (e) {
       setError(errorText(e))
     } finally {
@@ -180,7 +181,9 @@ export function DeviceBackupPanel() {
       )
       setBusy(`Writing ${file}…`)
       await writeFile(file, `${JSON.stringify(backup, null, 2)}\n`, { mode: 0o600 })
-      setResult(`Wrote ${file}${plain ? ' (plain JSON)' : ''}: ${counts.wallets} wallets, ${counts.contacts} contacts, ${counts.transactions} sent transactions, ${counts.safes} Safes`)
+      setResult(
+        `Wrote a backup of this device to ${file}: ${counts.wallets} wallets, ${counts.contacts} contacts, ${counts.transactions} sent transactions and ${counts.safes} Safes. ${backupHow(plain)} Restore it here${plain ? '' : ', or in the web wallet'}.`,
+      )
     } catch (e) {
       setError(errorText(e))
     } finally {

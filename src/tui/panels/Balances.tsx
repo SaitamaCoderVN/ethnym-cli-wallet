@@ -106,7 +106,7 @@ export function BalancesPanel() {
         const remove = tab === 'tokens' ? removeCustomToken : removeCustomNft
         remove(app.chain, item.address).then(
           () => {
-            setStatus({ tone: 'ok', text: `Removed ${item.name}` })
+            setStatus({ tone: 'ok', text: `Removed ${item.name} from Balances. a adds it again, by its contract address.` })
             setCursor(0)
             app.refresh()
           },
@@ -143,7 +143,7 @@ export function BalancesPanel() {
               const added = await track<{ name: string; symbol: string }>(setBusy, 'Reading the contract…', () =>
                 tab === 'tokens' ? addCustomToken(app.chain, v.address ?? '') : addCustomNft(app.chain, v.address ?? ''),
               )
-              setStatus({ tone: 'ok', text: `Added ${added.name} (${added.symbol})` })
+              setStatus({ tone: 'ok', text: `Added ${added.name} (${added.symbol}): it shows in Balances from now on. x removes it.` })
               setAdding(false)
               app.refresh()
             } catch (e) {

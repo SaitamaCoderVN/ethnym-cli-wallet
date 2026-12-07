@@ -29,6 +29,8 @@ import { moveCursor, ScrollList } from '../components/ScrollList'
 import { Busy } from '../components/Spinner'
 import { useAppState, usePanel } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
+import { andList, approvedText, ranText, walletNamer } from '../../lib/explain'
+import { chains } from '../../lib/chains'
 import { useKeys } from '../keys'
 
 const HINT = 'enter open · p paste a link · c copy link · x forget'
@@ -38,7 +40,7 @@ type Mode =
   | { kind: 'paste' }
   | { kind: 'details'; proposal: Proposal; share: ShareLink | null }
   | { kind: 'review'; prepared: PreparedApproval; asks: Wallet[]; title: string; back: Mode }
-  | { kind: 'done'; result: ApprovalResult }
+  | { kind: 'done'; result: ApprovalResult; prepared: PreparedApproval }
 
 /** Saved wallets plus the session wallet: the signers this device has. */
 function deviceWallets(app: ReturnType<typeof useAppState>): Wallet[] {
@@ -125,7 +127,7 @@ export function SafeProposalsPanel() {
         }
         await forgetProposal(item.record.id)
         setConfirming(undefined)
-        setStatus({ tone: 'ok', text: 'Forgot it' })
+        setStatus({ tone: 'ok', text: 'Forgot it on this device. Approvals already made stay on-chain, and its link opens it again.' })
         setCursor((c) => Math.max(0, c - 1))
         setReload((r) => r + 1)
       }
@@ -205,7 +207,7 @@ export function SafeProposalsPanel() {
       try {
         const passwords = Object.fromEntries(asks.map((w) => [w.id, v[`pw:${w.id}`] ?? '']))
         const result = await track(setBusy, prepared.mode === 'approve' ? 'Approving on-chain…' : 'Signing…', () => executeApproval(prepared, { passwords }))
-        setMode({ kind: 'done', result })
+        setMode({ kind: 'done', result, prepared })
         app.refresh()
       } catch (e) {
         setError(errorText(e))
@@ -239,13 +241,14 @@ export function SafeProposalsPanel() {
   }
 
   if (mode.kind === 'done') {
-    const { result } = mode
+    const { result, prepared } = mode
+    const name = walletNamer(app.wallets)
     if (result.mode === 'approve') {
       const left = result.threshold - result.approvedBy.length
       return (
         <Box flexDirection="column" gap={1}>
           <Text color="green">
-            Approved: {result.approvedBy.length} of {result.threshold}
+            {`${approvedText(result.approvals.map((a) => name(a.signer)))} It has ${result.approvedBy.length} of the ${result.threshold} approvals it needs.`}
           </Text>
           <Lines lines={left > 0 ? shareLinesShort(result.share) : ['It has every approval it needs: open it again to run it.']} />
           {statusLine}
@@ -255,10 +258,12 @@ export function SafeProposalsPanel() {
     }
     return (
       <Box flexDirection="column" gap={1}>
-        <Text color={result.status === 'reverted' ? 'red' : 'green'}>
-          {result.status === 'success' ? 'Ran' : result.status === 'reverted' ? 'Reverted' : 'Sent'}: {result.hash}
-        </Text>
-        {result.explorerUrl && <Text dimColor>{result.explorerUrl}</Text>}
+        <Box flexDirection="column">
+          <Text color={result.status === 'reverted' ? 'red' : 'green'}>
+            {`Ran transaction number ${prepared.proposal.tx.nonce} of the Safe ${result.safe} on ${chains[result.chain].name}, with the signatures of ${andList(result.signers.map(name))}. ${name(result.executor)} sent it and paid the fee.`}
+          </Text>
+          <Text>{ranText(result.status, result.hash, result.explorerUrl)}</Text>
+        </Box>
         <Text dimColor>Any key to go back.</Text>
       </Box>
     )

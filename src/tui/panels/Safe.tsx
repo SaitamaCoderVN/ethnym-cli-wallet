@@ -33,6 +33,8 @@ import { moveCursor, ScrollList } from '../components/ScrollList'
 import { Busy } from '../components/Spinner'
 import { useAppState, usePanel } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
+import { WHILE_WAITING } from '../components/OutcomeText'
+import { andList, approvedText, outcome, ranText, walletNamer } from '../../lib/explain'
 import { PUBLIC_MESSAGE } from '../../lib/message'
 import { useKeys } from '../keys'
 
@@ -158,7 +160,7 @@ export function SafesPanel() {
         }
         await removeSafe(safe.id)
         setConfirming(undefined)
-        setStatus({ tone: 'ok', text: `Forgot ${safe.name}` })
+        setStatus({ tone: 'ok', text: `Forgot the Safe ${safe.name} on this device. Nothing changed on-chain: add it again by its address, ${safe.address}, to use it here.` })
         setCursor((c) => Math.max(0, c - 1))
         app.refresh()
       }
@@ -275,7 +277,7 @@ export function SafesPanel() {
           onSubmit={(v) =>
             attempt('Looking for the Safe…', async () => {
               const { safe } = await importSafe({ address: v.address ?? '', name: v.name ?? '', chains: parseChains(v.chains) })
-              setStatus({ tone: 'ok', text: `Added ${safe.name}: ${networksLine(safe)}` })
+              setStatus({ tone: 'ok', text: `Added the Safe ${safe.name} (${safe.address}): ${networksLine(safe)}. Added by address, ethnym can use it only where it is deployed.` })
               setMode({ kind: 'list' })
               app.refresh()
             })
@@ -314,7 +316,8 @@ export function SafesPanel() {
           onSubmit={(v) =>
             attempt('Deploying…', async () => {
               const { result } = await deploySavedSafe(safe, prepared, { password: asks ? v.password : undefined })
-              setStatus({ tone: 'ok', text: `Deployed on ${chains[prepared.chain].name}${result ? `: ${result.hash}` : ''}` })
+              const did = `Deployed the Safe ${safe.name} on ${chains[prepared.chain].name}, at ${safe.address}; ${walletLabel(payer)} paid for it.`
+              setStatus({ tone: 'ok', text: result ? `${did}\n${outcome(result, WHILE_WAITING)}` : did })
               setMode({ kind: 'list' })
               app.refresh()
             })
@@ -378,7 +381,7 @@ async function details(safe: SafeRecord, chain: ChainName, wallets: Wallet[]): P
 type SendStep =
   | { kind: 'form'; values: FormValues }
   | { kind: 'review'; prepared: PreparedSafeSend; asks: Wallet[]; values: FormValues }
-  | { kind: 'done'; result: SafeSendResult }
+  | { kind: 'done'; result: SafeSendResult; prepared: PreparedSafeSend }
 
 const toSafeForm = (s: SendStep): SendStep => (s.kind === 'form' ? s : { kind: 'form', values: s.kind === 'review' ? s.values : { what: 'native' } })
 
@@ -409,12 +412,15 @@ export function SafeSendPanel() {
   const symbol = chains[app.chain].nativeCurrency.symbol
 
   if (step.kind === 'done') {
-    const { result } = step
+    const { result, prepared } = step
+    const name = walletNamer(app.wallets)
+    const where = chains[prepared.chain].name
     if (result.mode === 'proposed') {
+      const approvers = result.approvals.map((a) => name(a.signer))
       return (
         <Box flexDirection="column" gap={1}>
           <Text color="green">
-            Proposed. Approved: {result.approvedBy.length} of {result.threshold}
+            {`Proposed it from the Safe ${prepared.safe.name} on ${where}.${approvers.length ? ` ${approvedText(approvers)}` : ''} It has ${result.approvedBy.length} of the ${result.threshold} approvals it needs.`}
           </Text>
           {result.deployed && <Text>The Safe is now deployed on {chains[app.chain].name}.</Text>}
           <Box flexDirection="column">
@@ -429,11 +435,12 @@ export function SafeSendPanel() {
     }
     return (
       <Box flexDirection="column" gap={1}>
-        <Text color={result.status === 'reverted' ? 'red' : 'green'}>
-          {result.status === 'success' ? 'Confirmed' : result.status === 'reverted' ? 'Reverted' : 'Sent'}: {result.hash}
-        </Text>
-        {result.explorerUrl && <Text dimColor>{result.explorerUrl}</Text>}
-        {result.deployed && <Text>The Safe is now deployed on {chains[app.chain].name}.</Text>}
+        <Box flexDirection="column">
+          <Text color={result.status === 'reverted' ? 'red' : 'green'}>
+            {`Sent from the Safe ${prepared.safe.name} on ${where}, signed by ${andList(result.signers.map(name))}. ${name(result.executor)} sent it and paid the fee.${result.deployed ? ` It deployed the Safe on ${where} too.` : ''}`}
+          </Text>
+          <Text>{ranText(result.status, result.hash, result.explorerUrl)}</Text>
+        </Box>
         <Text dimColor>Any key for a new send.</Text>
       </Box>
     )
@@ -447,7 +454,7 @@ export function SafeSendPanel() {
       try {
         const passwords = Object.fromEntries(asks.map((w) => [w.id, v[`pw:${w.id}`] ?? '']))
         const result = await track(setBusy, prepared.mode === 'execute' ? 'Signing…' : 'Approving on-chain…', () => executeSafeSend(prepared, { passwords }))
-        setStep({ kind: 'done', result })
+        setStep({ kind: 'done', result, prepared })
         app.refresh()
       } catch (e) {
         setError(errorText(e))

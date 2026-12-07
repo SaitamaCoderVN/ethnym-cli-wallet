@@ -15,6 +15,7 @@ import { setLogs } from '../../lib/settings-store'
 import { moveCursor, ScrollList } from '../components/ScrollList'
 import { usePanel, useAppState } from '../state'
 import { errorText, type Status, toneColor, track } from '../util'
+import { sentText } from '../../lib/explain'
 import { quoted } from '../../lib/message'
 import { useKeys } from '../keys'
 
@@ -99,7 +100,7 @@ export function OutgoingPanel() {
       // It's watched from the list: no need to wait here.
       const result = await executeSend(reviewing, { password }, { gasStationPassword: stationPassword, wait: false })
       setReviewing(null)
-      setStatus({ tone: 'ok', text: `${reviewing.replaces?.kind === 'cancel' ? 'Cancel sent' : 'Sped up'}: ${result.hash}` })
+      setStatus({ tone: 'ok', text: `${sentText(reviewing, result)} It is waiting to be mined: the list below shows when it is.` })
       setReload((r) => r + 1)
     }
     return <ReviewSign prepared={reviewing} onSign={sign} onCancel={() => setReviewing(null)} />
@@ -187,7 +188,7 @@ export function LogsPanel() {
       if (input === 't') {
         setConfirming(false)
         await setLogs(!on)
-        setStatus({ tone: 'ok', text: on ? 'Logs are off. What was logged stays until you clear it.' : 'Logs are on' })
+        setStatus({ tone: 'ok', text: on ? 'Logs are off. What was logged stays until you clear it.' : 'Logs are on: from now on, what you do with ethnym on this device is logged here.' })
         return setReload((r) => r + 1)
       }
       if (input === 'x' && entries.length) {
@@ -195,10 +196,10 @@ export function LogsPanel() {
           setConfirming(true)
           return setStatus({ tone: 'info', text: `Delete all ${entries.length} entries? Press x again.` })
         }
-        const count = await clearLogs()
+        const deleted = await clearLogs()
         setConfirming(false)
         setCursor(0)
-        setStatus({ tone: 'ok', text: `Deleted ${count} ${count === 1 ? 'entry' : 'entries'}` })
+        setStatus({ tone: 'ok', text: `Deleted ${deleted === 1 ? '1 log entry' : `${deleted} log entries`}.` })
         setReload((r) => r + 1)
       }
     },
