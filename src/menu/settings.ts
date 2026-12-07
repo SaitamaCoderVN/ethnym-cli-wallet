@@ -38,7 +38,8 @@ import { loadWallets, normalizeSecret, readKeystoreFile, withWalletErrors } from
 import { VERSION } from '../version'
 import type { Wallet } from '@/types/wallet'
 import type { MenuState } from '.'
-import { ask, askFile, askSecret, choose, newPassword, p, run, showPrivately, walletPassword, yes } from './kit'
+import { agentSigned, outcome, unlockedText } from '../lib/explain'
+import { ask, askFile, askSecret, choose, newPassword, p, run, showPrivately, WHILE_WAITING, walletPassword, yes } from './kit'
 
 export async function backupMenu() {
   const action = await choose('Backup', [
@@ -197,7 +198,11 @@ async function gasStationMenu() {
   ])
   const wallet = wallets.find((w) => w.id === pick) ?? null
   await setGasStation(wallet)
-  return p.log.success(wallet ? `${walletLabel(wallet)} is the gas station: ${wallet.address}` : 'No gas station')
+  return p.log.success(
+    wallet
+      ? `${walletLabel(wallet)} (${wallet.address}) is the gas station now: when a wallet delegated to Calibur or Ambire sends, you can pick it to send the transaction and pay the network fee. It needs ETH on each chain you use it on.`
+      : 'Turned the gas station off: every wallet pays its own network fees.',
+  )
 }
 
 async function rpcMenu(state: MenuState) {
@@ -276,7 +281,7 @@ async function rpcMenu(state: MenuState) {
   }
   if (pick === 'reset') {
     await resetRpc(state.chain)
-    return p.log.success(`${state.chain} uses zxstim-rpc again`)
+    return p.log.success(`${chains[state.chain].name} uses zxstim-rpc again.`)
   }
   const entry = saved.find((r) => r.id === pick)!
   const what = await choose(entry.name ?? entry.url, [
@@ -285,7 +290,12 @@ async function rpcMenu(state: MenuState) {
   ])
   if (what === 'use') await selectRpc(entry.id)
   else await removeRpc(entry.id)
-  p.log.success(what === 'use' ? `${state.chain} now uses ${entry.url}` : 'Removed')
+  const network = chains[state.chain].name
+  p.log.success(
+    what === 'use'
+      ? `${network} now uses ${entry.url} for every request, in place of zxstim-rpc.`
+      : `Removed the RPC ${entry.url}.${current?.id === entry.id ? ` ${network} uses zxstim-rpc again.` : ''}`,
+  )
 }
 
 /** Buys credits: a chain, a token, a fixed amount, then the payment after a look at what it does. */
@@ -304,8 +314,15 @@ async function payMenu(state: MenuState, wallet: Wallet) {
   p.note(prepared.lines.join('\n'), 'Payment')
   if (!(await yes('Sign and send?', false))) return
   const password = await walletPassword(wallet)
-  await run('Paying…', () => executePayment(prepared, { password }), (r) =>
-    r.credits ? `Paid: ${r.hash}. ${describeCredits(r.credits)}${r.credited === false ? ' (not counted yet: check again in a minute)' : ''}` : `Paid: ${r.hash}`,
+  const r = await run('Paying…', () => executePayment(prepared, { password }), () => 'Paid')
+  const label = walletLabel(wallet)
+  const balance = r.credits
+    ? r.credited
+      ? `The account now has ${describeCredits(r.credits)}, this payment included.`
+      : `The account has ${describeCredits(r.credits)}, without this payment yet. ${r.note}`
+    : r.note
+  p.log.success(
+    `Paid ${prepared.amount} ${prepared.symbol} from ${label} on ${chains[prepared.chain].name} for zxstim-rpc credits.${agentSigned(r.signedWith, label)}\n${outcome({ ...r, replacedBy: null }, WHILE_WAITING)}\n${balance}`,
   )
 }
 
@@ -370,8 +387,10 @@ async function unlockMenu(state: MenuState) {
     if (!usable.length) throw new WalletError('SSH_KEY_NOT_FOUND', 'No Ed25519 or RSA key in the ssh-agent', { hint: 'ECDSA and security keys sign differently every time.' })
     const fingerprint = await choose('Which key?', usable.map((k) => ({ value: k.fingerprint, label: k.comment || k.type, hint: `${k.type} ${k.fingerprint}` })))
     const password = await walletPassword(wallet, { always: true })
-    await run('Linking…', async () => linkSshKey(wallet, password, await pickSshKey(fingerprint)), (l) => `Linked to ${l.key.comment || l.key.fingerprint}`)
-    return
+    const link = await run('Linking…', async () => linkSshKey(wallet, password, await pickSshKey(fingerprint)), () => 'Linked')
+    return p.log.success(
+      `Linked ${walletLabel(wallet)} to the SSH key ${link.key.comment || link.key.fingerprint}: while your ssh-agent holds that key, ethnym unlocks ${walletLabel(wallet)} without its password. The password still works too.`,
+    )
   }
   const lifetime = await choose<number | null>('For how long?', [
     { value: 3600, label: '1 hour' },
@@ -381,12 +400,19 @@ async function unlockMenu(state: MenuState) {
   ])
   const confirm = await yes('Confirm each signature in a desktop dialog?', true)
   const password = await walletPassword(wallet)
-  await run(`Unlocking ${walletLabel(wallet)}…`, async () => {
+  const key = await run(`Unlocking ${walletLabel(wallet)}…`, async () => {
     const privateKey = await accountPrivateKey(wallet, password)
     await ensureAgent()
     report('Handing the key to the ethnym agent…')
     unwrap(await agentRequest({ type: 'add', address: wallet.address as `0x${string}`, label: walletLabel(wallet), privateKey, lifetimeSeconds: lifetime, confirm }))
-  }, () => `Unlocked ${walletLabel(wallet)} for agents`)
+    const held = unwrap(await agentRequest({ type: 'status' }))
+    return held.keys?.find((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
+  }, () => 'Unlocked')
+  p.log.success(
+    key
+      ? unlockedText(walletLabel(wallet), key, 'Unlock it again and choose to confirm, to approve each one in a desktop dialog.')
+      : `Unlocked ${walletLabel(wallet)} for agents.`,
+  )
 }
 
 function backupSummary(c: BackupCounts): string {

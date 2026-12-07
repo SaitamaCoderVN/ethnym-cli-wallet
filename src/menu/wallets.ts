@@ -95,7 +95,7 @@ export async function walletsMenu(state: MenuState) {
       )
       state.openSession(null)
       const picked = await selectWallet(id)
-      return p.log.success(`Using ${picked.label}: ${picked.address}`)
+      return p.log.success(`Selected ${picked.label} (${picked.address}): Balances, Send and the other menus act on it now.`)
     }
     case 'create':
       return create()
@@ -120,7 +120,7 @@ export async function walletsMenu(state: MenuState) {
       const index = (walletAccountIndex(wallet) ?? 0) + (choice === 'next' ? 1 : -1)
       const moved = shamirWalletAccount(wallet as Parameters<typeof shamirWalletAccount>[0], index)
       state.openSession(moved)
-      return p.log.success(`${walletLabel(moved)}: ${moved.address}`)
+      return p.log.success(`Now on ${walletLabel(moved)}, at ${moved.address}. Like the shares it came from, it is open for this session only.`)
     }
     case 'close':
       state.openSession(null)
@@ -134,7 +134,7 @@ export async function walletsMenu(state: MenuState) {
       if (!record) throw new WalletError('NO_WALLET_SELECTED', 'Select a saved wallet to export')
       const file = resolve(all ? EXPORT_ALL_FILE_NAME : exportFileName(state.stored!))
       await writeFile(file, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600 })
-      return p.log.success(`Wrote ${file}. It's encrypted with the wallet password.`)
+      return p.log.success(`Wrote ${file}, encrypted with ${all ? "each wallet's" : 'the wallet'} password. Keep it with your backups: Wallets → Import brings it back, with the password.`)
     }
     case 'reveal': {
       const wallet = active!
@@ -146,8 +146,8 @@ export async function walletsMenu(state: MenuState) {
       const wallet = state.stored!
       if (!(await yes(`Delete ${walletLabel(wallet)} (${wallet.address})? Without a backup it can't be restored.`, false))) return
       const password = isPasskeyWallet(wallet) ? '' : await walletPassword(wallet, { always: true })
-      await run('Deleting…', () => deleteWallet(wallet, password), () => `Deleted ${walletLabel(wallet)}`)
-      return
+      await run('Deleting…', () => deleteWallet(wallet, password), () => 'Deleted')
+      return p.log.success(`Deleted ${walletLabel(wallet)} (${wallet.address}) from this device. Its secret phrase or private key, or an export, brings it back.`)
     }
     case 'migrate': {
       const { upgraded } = await migrateWallets()

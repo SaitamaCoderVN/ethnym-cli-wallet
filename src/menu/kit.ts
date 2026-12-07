@@ -1,6 +1,7 @@
 import * as p from '@clack/prompts'
 import { walletLabel } from '@/lib/wallet-meta'
 import type { Wallet } from '@/types/wallet'
+import { type Outcome, outcome } from '../lib/explain'
 import { withProgress } from '../lib/progress'
 import { signsWithout } from '../lib/signer'
 import { qrForTerminal } from '../lib/qr-text'
@@ -164,6 +165,16 @@ export async function showPrivately(title: string, lines: string[]): Promise<voi
   } finally {
     process.stdout.write('\u001B[?1049l')
   }
+}
+
+/** What to do while a transaction sent from the menus waits to be mined. */
+export const WHILE_WAITING = 'Activity → Pending shows when it is, and speeds it up or cancels it.'
+
+/** A transaction's result in sentences: what it did, then what became of it (a warning when it failed or another took its place). */
+export function showOutcome(did: string, r: Outcome, options?: { replacing?: boolean }): void {
+  const text = `${did}\n${outcome(r, WHILE_WAITING, options)}`
+  if (r.replacedBy || r.status === 'reverted') p.log.warn(text)
+  else p.log.success(text)
 }
 
 export function showQr(text: string): void {

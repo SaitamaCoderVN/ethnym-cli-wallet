@@ -5,7 +5,8 @@ import { delegationState, executeDelegation, type PreparedDelegation, prepareDel
 import { WalletError } from '../lib/errors'
 import { loadGasStation } from '../lib/gas-station'
 import type { MenuState } from './index'
-import { choose, p, run, signWithPasswords, yes } from './kit'
+import { delegationText } from '../lib/explain'
+import { choose, p, run, showOutcome, signWithPasswords, yes } from './kit'
 
 /** The selected wallet's delegation on the current chain (EIP-7702): what it is, and changing or removing it. */
 export async function delegationMenu(state: MenuState): Promise<void> {
@@ -48,5 +49,5 @@ async function signAndSend(prepared: PreparedDelegation): Promise<void> {
   const result = await signWithPasswords(wallet, prepared.gasStation, (password, gasStationPassword) =>
     run('Signing…', () => executeDelegation(prepared, { password }, { gasStationPassword }), (r) => (r.status === 'success' ? 'Confirmed' : 'Sent')),
   )
-  p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
+  showOutcome(delegationText(prepared, result), result)
 }

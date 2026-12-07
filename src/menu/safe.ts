@@ -41,7 +41,8 @@ import { loadSafes, removeSafe } from '../lib/safe/safes'
 import type { Asset } from '../lib/send'
 import { signsWithoutPassword } from '../lib/signer'
 import type { MenuState } from '.'
-import { ask, choose, chooseMany, p, run, walletPassword, yes } from './kit'
+import { andList, ranText, walletNamer } from '../lib/explain'
+import { ask, choose, chooseMany, p, run, showOutcome, walletPassword, yes } from './kit'
 import { PUBLIC_MESSAGE } from '../lib/message'
 
 // Safe accounts in menu mode: the same steps as `ethnym safe`, one question at a time.
@@ -98,6 +99,16 @@ async function pickNetworks(message: string, initial: ChainName): Promise<ChainN
     if (picked.length) return picked
     p.log.warn('Pick at least one network.')
   }
+}
+
+/** An address with the name of the wallet here that has it. */
+const nameIn = (state: MenuState) => walletNamer(allWallets(state))
+
+/** A Safe transaction that ran: what it did, then whether it was mined (a warning when it failed). */
+function showRan(did: string, r: { status: 'success' | 'reverted' | null; hash: string; explorerUrl: string | null }) {
+  const text = `${did}\n${ranText(r.status, r.hash, r.explorerUrl)}`
+  if (r.status === 'reverted') p.log.warn(text)
+  else p.log.success(text)
 }
 
 function allWallets(state: MenuState): Wallet[] {
@@ -180,7 +191,7 @@ async function deployOn(state: MenuState, safe: SafeRecord, chain: ChainName, pa
   if (!(await yes('Sign and send it?', false))) return safe
   const password = (await signsWithoutPassword(payer)) ? undefined : await walletPassword(payer)
   const { safe: updated, result } = await run('Deploying…', () => deploySavedSafe(safe, prepared, { password }), () => `Deployed on ${chains[chain].name}`)
-  if (result) p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
+  if (result) showOutcome(`Deployed the Safe ${safe.name} on ${chains[chain].name}, at ${safe.address}; ${walletLabel(payer)} paid for it.`, result)
   return updated
 }
 
@@ -239,7 +250,11 @@ async function sendFromSafe(state: MenuState, safes: SafeRecord[]) {
     r.mode === 'proposed' ? 'Approved' : r.status === 'success' ? 'Confirmed' : r.status === 'reverted' ? 'Reverted' : 'Sent',
   )
   if (result.mode === 'proposed') await offerShare(result.approvedBy.length, result.threshold, result.share)
-  else p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
+  else {
+    const name = nameIn(state)
+    const deployedToo = result.deployed ? ` It deployed the Safe on ${chains[chain].name} too.` : ''
+    showRan(`Sent from the Safe ${safe.name} on ${chains[chain].name}, signed by ${andList(result.signers.map(name))}. ${name(result.executor)} sent it and paid the fee.${deployedToo}`, result)
+  }
 }
 
 async function passwordsFor(wallets: Iterable<Wallet>): Promise<Record<string, string>> {
@@ -323,10 +338,10 @@ async function proposalActions(state: MenuState, proposal: Proposal, share: Shar
   const target = action === 'reject' ? await run('Preparing the rejection…', () => rejectionFor(proposal), () => 'Ready') : proposal
   const executor = state.active && !isPasskeyWallet(state.active) ? state.active : undefined
   const prepared = await run('Working out the fees…', () => prepareApproval({ proposal: target, wallets, executor }), () => 'Ready to review')
-  await runApproval(prepared, action === 'reject' ? `Reject nonce ${proposal.tx.nonce} of the Safe` : 'Review')
+  await runApproval(state, prepared, action === 'reject' ? `Reject nonce ${proposal.tx.nonce} of the Safe` : 'Review')
 }
 
-async function runApproval(prepared: PreparedApproval, title: string) {
+async function runApproval(state: MenuState, prepared: PreparedApproval, title: string) {
   p.note([...prepared.proposal.description, ...approvalReviewLines(prepared)].join('\n'), title)
   if (!(await yes(prepared.mode === 'approve' ? 'Approve it on-chain?' : 'Sign and run it?', false))) return
   const wallets = prepared.mode === 'approve' ? prepared.approvals.map((a) => a.wallet) : [...prepared.execution!.signers, prepared.execution!.executor]
@@ -335,7 +350,10 @@ async function runApproval(prepared: PreparedApproval, title: string) {
     r.mode === 'approve' ? 'Approved' : r.status === 'success' ? 'Confirmed' : 'Sent',
   )
   if (result.mode === 'approve') await offerShare(result.approvedBy.length, result.threshold, result.share)
-  else p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
+  else {
+    const name = nameIn(state)
+    showRan(`Ran transaction number ${prepared.proposal.tx.nonce} of the Safe ${name(result.safe)} on ${chains[result.chain].name}, with the signatures of ${andList(result.signers.map(name))}. ${name(result.executor)} sent it and paid the fee.`, result)
+  }
 }
 
 async function importMenu(state: MenuState) {
@@ -343,7 +361,9 @@ async function importMenu(state: MenuState) {
   const name = await ask('Name for it')
   const networks = await pickNetworks('Networks to look on', state.chain)
   const { safe } = await run(`Looking for the Safe on ${networks.length} network${networks.length === 1 ? '' : 's'}…`, () => importSafe({ address, name, chains: networks }))
-  p.log.success(`Added ${safe.name}: ${safe.address}, on ${Object.keys(safe.networks).map((c) => chains[c as ChainName].name).join(', ')}`)
+  p.log.success(
+    `Added the Safe ${safe.name} (${safe.address}), found deployed on ${andList(Object.keys(safe.networks).map((c) => chains[c as ChainName].name))}. Added by address, ethnym can use it only where it is deployed.`,
+  )
 }
 
 async function removeMenu(_state: MenuState, safes: SafeRecord[]) {
@@ -364,5 +384,5 @@ async function removeMenu(_state: MenuState, safes: SafeRecord[]) {
   }
   if (!(await yes(`Forget ${safe.name} (${safe.address}) on this device? Nothing changes on-chain.`, false))) return
   await removeSafe(safe.id)
-  p.log.success(`Forgot ${safe.name}`)
+  p.log.success(`Forgot the Safe ${safe.name} on this device. Nothing changed on-chain: add it again by its address, ${safe.address}, to use it here.`)
 }

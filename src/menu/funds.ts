@@ -26,7 +26,8 @@ import {
 import { loadSettings, setLogs } from '../lib/settings-store'
 import { loadGasStation } from '../lib/gas-station'
 import type { MenuState } from '.'
-import { ask, choose, p, run, Shown, showQr, signWithPasswords, yes } from './kit'
+import { ask, choose, p, run, Shown, showOutcome, showQr, signWithPasswords, yes } from './kit'
+import { count, sentText } from '../lib/explain'
 import type { ChainName } from '../lib/chains'
 import { PUBLIC_MESSAGE, quoted } from '../lib/message'
 
@@ -222,9 +223,7 @@ async function reviewAndSend(state: MenuState, prepared: PreparedSend): Promise<
     if (sent && error instanceof Shown && (error.original as { code?: string })?.code === 'TX_TIMEOUT') return replaceMenu(state, sent.hash, sent.chain, sent.nonce)
     throw error
   }
-  if (!result.broadcast) p.note(`ethnym broadcast ${result.signedTransaction}`, 'Broadcast it from an online machine')
-  else if (result.replacedBy) p.log.warn(`${result.replacedBy} took its place (the same nonce), so ${result.hash} can't be mined now.`)
-  else p.log.success([result.hash, result.explorerUrl].filter(Boolean).join('\n'))
+  showOutcome(sentText(prepared, result), result, { replacing: Boolean(prepared.replaces) })
 }
 
 /** The wallet's pending transactions: pick one to speed up, cancel or replace. */
@@ -293,7 +292,7 @@ async function logsMenu() {
     )
     if (await yes('Turn it on?', false)) {
       await setLogs(true)
-      p.log.success('Logs are on')
+      p.log.success('Logs are on: from now on, what you do with ethnym on this device is logged here, under Activity → Logs.')
     }
     return
   }
@@ -310,8 +309,8 @@ async function logsMenu() {
     p.log.success('Logs are off. What was logged is kept until you clear it.')
   }
   if (next === 'clear' && (await yes('Delete every log entry?', false))) {
-    const count = await clearLogs()
-    p.log.success(`Deleted ${count} ${count === 1 ? 'entry' : 'entries'}`)
+    const deleted = await clearLogs()
+    p.log.success(`Deleted ${count(deleted, 'log entry', 'log entries')}. ${(await loadSettings()).logs ? 'Logging goes on from here.' : 'Logs stay off.'}`)
   }
 }
 
@@ -367,11 +366,11 @@ export async function contactsMenu() {
     const tags = await ask('Tags, comma-separated', { optional: true })
     const note = await ask('Note', { optional: true })
     const added = await run(`Adding ${name}…`, () => addContact({ name, address, chain: chain ? Number(chain) : null, tags: tags.split(','), note }))
-    return p.log.success(`Added ${added.name}: ${added.address}`)
+    return p.log.success(`Added ${added.name} (${added.address}) to the address book. It is offered when you pick who to send to.`)
   }
   const contacts = await loadContacts()
   if (!contacts.length) return p.log.info('No contacts yet.')
   const id = await choose('Delete which contact?', contacts.map((c) => ({ value: c.id, label: c.name, hint: c.address })))
   const removed = await removeContact(id)
-  p.log.success(`Deleted ${removed.name}`)
+  p.log.success(`Deleted ${removed.name} (${removed.address}) from the address book.`)
 }
