@@ -5,7 +5,8 @@ import { type DelegationResult, delegationState, executeDelegation, findDelegate
 import { WalletError } from '../lib/errors'
 import { canPrompt, confirm } from '../lib/prompt'
 import { resolveWallet } from '../lib/wallets'
-import { agentSigned, explained, named, outcome, said } from './explain'
+import { delegationText, named, outcome } from '../lib/explain'
+import { explained, said, WHILE_WAITING } from './explain'
 import { chainFrom, chainOption, ownerAddress, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
 import { chains } from '../lib/chains'
 
@@ -69,14 +70,7 @@ async function change(contract: string | null, options: ChangeOptions) {
     previous: prepared.current.kind === 'delegated' ? prepared.current.contract : null,
     gasStation: prepared.gasStation?.address ?? null,
   }
-  const label = walletLabel(wallet)
-  const where = chains[chain].name
-  const before = data.previous ? ` It delegated to ${data.previous} before.` : ''
-  const did = delegate
-    ? `Delegated ${label} (${wallet.address}) to ${delegate.name} on ${where} (EIP-7702): the account keeps its key and address, and runs ${delegate.name}'s code when called. ${delegate.summary}${before}`
-    : `Removed ${label}'s delegation on ${where}: it is a plain account again, with its key and address unchanged.${before}`
-  const station = data.gasStation ? ` The gas station ${data.gasStation} sent it and paid the fee.` : ''
-  return said(data, `${did}${station}${agentSigned(result.signedWith, label)}\n${outcome(data)}`)
+  return said(data, `${delegationText(prepared, result)}\n${outcome(data, WHILE_WAITING)}`)
 }
 
 delegation.command('contracts', {

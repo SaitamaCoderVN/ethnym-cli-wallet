@@ -13,7 +13,8 @@ import { report } from '../lib/progress'
 import { canPrompt, promptSecret } from '../lib/prompt'
 import { describeScheme, parseScheme, toSlip39 } from '../lib/shamir-scheme'
 import { normalizeSecret, readKeystoreFile, withWalletErrors } from '../lib/wallets'
-import { columns, explained, said } from './explain'
+import { columns } from '../lib/explain'
+import { explained, said } from './explain'
 import { passwordFileOption } from './shared'
 
 // ── Keystore tool ────────────────────────────────────────────────────────────

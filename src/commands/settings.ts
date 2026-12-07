@@ -19,7 +19,8 @@ import {
 import { setGasStation } from '../lib/gas-station'
 import { rpcCommands } from './rpc'
 import { gasStationSummary, gasStationText, settingsOutput, settingsText, showSettings } from './settings-show'
-import { clockTime, count, explained, said } from './explain'
+import { clockTime, count } from '../lib/explain'
+import { explained, said } from './explain'
 import { resolveWallet } from '../lib/wallets'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const

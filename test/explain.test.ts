@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Cli } from 'incur'
 import cli from '../src/cli'
-import { andList, clockTime, columns, count, fromNow, isExplained, shellWord } from '../src/commands/explain'
+import { isExplained, shellWord } from '../src/commands/explain'
+import { andList, approvedText, backupHow, clockTime, columns, count, fromNow, outcome, ranText, unlockedText } from '../src/lib/explain'
 import { parseJson, useTempHome } from './helpers'
 
 useTempHome()
@@ -90,5 +91,39 @@ describe('words for people', () => {
 
   test('columns line up, without trailing spaces', () => {
     expect(columns([['a', 'bb', ''], ['ccc', 'd', 'e']])).toBe('  a    bb\n  ccc  d   e')
+  })
+
+  test('a transaction that waits says where to watch it, in the words of the mode showing it', () => {
+    const waiting = { hash: '0xabc', status: null, replacedBy: null, explorerUrl: 'https://etherscan.io/tx/0xabc' }
+    expect(outcome(waiting, 'the Activity page shows when it is.')).toBe(
+      'It is waiting to be mined: the Activity page shows when it is.\nTransaction: 0xabc\nOn the explorer: https://etherscan.io/tx/0xabc',
+    )
+    expect(outcome(waiting, 'unused', { replacing: true })).toStartWith('It is waiting to be mined. Only one of it and the transaction it replaces can be.')
+    expect(outcome({ ...waiting, replacedBy: '0xdef' }, 'unused')).toStartWith("It wasn't mined: 0xdef, sent with the same nonce, was mined instead.")
+    expect(outcome({ ...waiting, status: 'reverted' }, 'unused')).toStartWith('It was mined but failed (reverted): it changed nothing, and the network fee was paid anyway.')
+    expect(outcome({ ...waiting, broadcast: false, signedTransaction: '0x02f8' }, 'unused')).toBe(
+      'It is signed but not sent (offline mode). To send it, run this where there is a network:\n  ethnym broadcast 0x02f8',
+    )
+  })
+
+  test('unlocked: until when, what it allows, and how to confirm each signature in this mode', () => {
+    const key = { address: '0x1111111111111111111111111111111111111111', expiresAt: null, confirm: false }
+    expect(unlockedText('Main', key, 'Unlock with --confirm.')).toBe(
+      [
+        'Main is unlocked until you lock it, or this computer restarts.',
+        'Meanwhile ethnym signs with it without asking for its password: here, in scripts, and for agents and MCP clients on this computer.',
+        'Signatures happen without asking you first. Unlock with --confirm.',
+        'Its address: 0x1111111111111111111111111111111111111111',
+      ].join('\n'),
+    )
+    expect(unlockedText('Main', { ...key, confirm: true }, 'unused')).toContain('Each signature first waits for your click in a desktop dialog.')
+  })
+
+  test('Safe transactions and backups', () => {
+    expect(ranText('reverted', '0xabc', null)).toBe('It was mined but failed (reverted): nothing moved.\nTransaction: 0xabc')
+    expect(approvedText(['Main'])).toBe('Main approved it on-chain, paying for that approval.')
+    expect(approvedText(['Main', 'Backup'])).toBe('Main and Backup approved it on-chain, paying for those approvals.')
+    expect(backupHow(true)).toStartWith('It is plain JSON')
+    expect(backupHow(false)).toStartWith('It is encrypted with the backup password')
   })
 })

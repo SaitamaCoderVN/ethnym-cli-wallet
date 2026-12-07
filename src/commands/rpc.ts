@@ -9,7 +9,8 @@ import { activeRpcFor, addRpc, loadSettings, removeRpc, resetRpc, selectRpc } fr
 import { resolveWallet } from '../lib/wallets'
 import { settingsOutput, showSettings } from './settings-show'
 import { chainFrom, chainOption, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
-import { agentSigned, clockTime, columns, count, explained, fromNow, named, outcome, said } from './explain'
+import { agentSigned, clockTime, columns, count, fromNow, named, outcome } from '../lib/explain'
+import { explained, said, WHILE_WAITING } from './explain'
 import { walletLabel } from '@/lib/wallet-meta'
 import { chains } from '../lib/chains'
 
@@ -259,7 +260,7 @@ export function rpcCommands() {
             : data.note
       return said(
         data,
-        `Paid ${data.amount} ${data.token} from ${label} on ${chains[data.chain].name} for zxstim-rpc credits${approvals}.${agentSigned(data.signedWith, label)}\n${outcome({ ...data, replacedBy: null })}\n${balance}`,
+        `Paid ${data.amount} ${data.token} from ${label} on ${chains[data.chain].name} for zxstim-rpc credits${approvals}.${agentSigned(data.signedWith, label)}\n${outcome({ ...data, replacedBy: null }, WHILE_WAITING)}\n${balance}`,
       )
     }),
   })

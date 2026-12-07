@@ -26,7 +26,8 @@ import {
 } from '../lib/send'
 import { MESSAGE_MAX_BYTES, PUBLIC_MESSAGE } from '../lib/message'
 import { resolveWallet } from '../lib/wallets'
-import { agentSigned, clockTime, columns, count, explained, fromNow, type Next, named, outcome, said, shellWord } from './explain'
+import { agentSigned, clockTime, columns, count, fromNow, named, outcome, sentText } from '../lib/explain'
+import { explained, type Next, said, shellWord, WHILE_WAITING } from './explain'
 import { chainFrom, chainOption, messageOption, ownerAddress, passwordFileOption, rpcOption, speedOption, waitOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const
@@ -135,19 +136,7 @@ async function send(asset: Asset | 'message', to: string, amount: string | undef
     gasStation: prepared.sponsorship?.gasStation.address ?? null,
     replaces: prepared.replaces?.hash ?? null,
   }
-  const label = walletLabel(wallet)
-  const what =
-    asset === 'message'
-      ? `the message ${JSON.stringify(data.message)}`
-      : `${sent.kind === 'erc721' ? `the NFT with token id ${shown.amount}` : `${shown.amount} ${shown.symbol}`}${data.message ? ` with the message ${JSON.stringify(data.message)}` : ''}`
-  const recipient = named(data.to, prepared.recipient.ensName ?? prepared.recipient.walletLabel)
-  const verb = result.broadcast ? 'Sent' : 'Signed'
-  const station = data.gasStation ? ` The gas station ${data.gasStation} sent it and paid the network fee.` : ''
-  const instead = data.replaces ? ` It takes the place of ${data.replaces}, which can no longer be mined if this one is.` : ''
-  return said(
-    data,
-    `${verb} ${what} from ${label} to ${recipient} on ${chains[chain].name}.${station}${instead}${agentSigned(result.signedWith, label)}\n${outcome(data)}`,
-  )
+  return said(data, `${sentText(prepared, result)}\n${outcome(data, WHILE_WAITING, { replacing: Boolean(data.replaces) })}`)
 }
 
 const replaceOptions = z.object({
@@ -224,14 +213,7 @@ async function replace(kind: 'speed-up' | 'cancel', hash: string | undefined, op
     maxFee: formatGwei(prepared.transaction.maxFeePerGas ?? 0n),
     priorityFee: formatGwei(prepared.transaction.maxPriorityFeePerGas ?? 0n),
   }
-  const label = walletLabel(prepared.wallet)
-  const fee = `up to ${data.maxFee} gwei per gas, with a ${data.priorityFee} gwei tip`
-  const did =
-    kind === 'speed-up'
-      ? `Sent ${data.replaces} from ${label} again, with its nonce (${data.nonce}) and a higher fee: ${fee}.`
-      : `Sent 0 ${chains[prepared.chain].nativeCurrency.symbol} from ${label} to itself in place of ${data.replaces}, with its nonce (${data.nonce}) and a higher fee (${fee}), so the original can't be mined.`
-  const late = data.replacedBy === data.replaces ? `\nToo late: the original was mined first, so it went through as it was.` : ''
-  return said(data, `${did}${agentSigned(result.signedWith, label)}${late}\n${outcome(data, { replacing: true })}`)
+  return said(data, `${sentText(prepared, result)}\n${outcome(data, WHILE_WAITING, { replacing: true })}`)
 }
 
 const chainNameOf = (id: number) => chainList.find((c) => c.id === id)?.name ?? `chain ${id}`
@@ -386,7 +368,7 @@ export function registerSendCommands(cli: Cli.Cli) {
       const label = walletLabel(wallet)
       return said(
         data,
-        `${result.broadcast ? 'Signed and sent' : 'Signed'} the transaction from ${label} to ${named(data.to, data.ensName)} on ${chains[prepared.chain].name}.${agentSigned(result.signedWith, label)} Like the web wallet, ethnym keeps raw transactions out of \`ethnym transactions\`: keep the hash.\n${outcome(data)}`,
+        `${result.broadcast ? 'Signed and sent' : 'Signed'} the transaction from ${label} to ${named(data.to, data.ensName)} on ${chains[prepared.chain].name}.${agentSigned(result.signedWith, label)} Like the web wallet, ethnym keeps raw transactions out of \`ethnym transactions\`: keep the hash.\n${outcome(data, WHILE_WAITING)}`,
       )
     }),
   })
@@ -405,7 +387,7 @@ export function registerSendCommands(cli: Cli.Cli) {
     run: explained(async ({ args, options }) => {
       const sent = await broadcast(args.signedTransaction.trim() as Hex, { rpcUrl: options.rpc, wait: options.wait })
       const chain = chainList.find((c) => c.id === sent.chainId)?.name ?? `chain ${sent.chainId}`
-      return said(sent, `Broadcast the transaction from ${sent.from} on ${chain}.\n${outcome({ ...sent, broadcast: true, replacedBy: null })}`)
+      return said(sent, `Broadcast the transaction from ${sent.from} on ${chain}.\n${outcome({ ...sent, broadcast: true, replacedBy: null }, WHILE_WAITING)}`)
     }),
   })
 

@@ -32,7 +32,8 @@ import {
   summarize,
   walletAccounts,
 } from '../lib/wallets'
-import { columns, count, explained, said, shellWord } from './explain'
+import { columns, count } from '../lib/explain'
+import { explained, said, shellWord } from './explain'
 import { chainFrom, chainOption, confirmOrYes, passwordFileOption, rpcOption, walletArg, walletSummarySchema } from './shared'
 
 export const wallet = Cli.create('wallet', {

@@ -13,7 +13,8 @@ import { getBalance } from '../lib/balance'
 import { chainList, chainNames, chains } from '../lib/chains'
 import { canPrompt } from '../lib/prompt'
 import { qrForTerminal } from '../lib/qr-text'
-import { columns, count, explained, named, said } from './explain'
+import { columns, count, named } from '../lib/explain'
+import { explained, said } from './explain'
 import { chainFrom, chainOption, ownerAddress, rpcOption } from './shared'
 
 const readOnly = { annotations: { readOnlyHint: true } } as const

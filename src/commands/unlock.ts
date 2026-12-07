@@ -12,7 +12,8 @@ import { listSshIdentities } from '../lib/ssh-agent'
 import { touchIdStatus } from '../lib/touchid'
 import { linkTouchId, listTouchIdLinks, unlinkTouchId } from '../lib/touchid-link'
 import { resolveWallet } from '../lib/wallets'
-import { andList, clockTime, columns, count, explained, fromNow, said, shellWord } from './explain'
+import { andList, clockTime, columns, count, fromNow, unlockedText } from '../lib/explain'
+import { explained, said, shellWord } from './explain'
 import { passwordFileOption, walletArg } from './shared'
 
 const agentKeySchema = z.object({
@@ -76,16 +77,8 @@ export function registerUnlockCommands(cli: Cli.Cli) {
       const status = unwrap(await agentRequest({ type: 'status' }), stopped)
       const key = status.keys?.find((k) => k.address.toLowerCase() === wallet.address.toLowerCase())
       if (!key) throw new WalletError('AGENT_UNAVAILABLE', 'The agent dropped the key')
-      const until = key.expiresAt === null ? 'until you lock it, or this computer restarts' : `until ${clockTime(key.expiresAt)} (${fromNow(key.expiresAt)})`
       return said(keyOut(key), {
-        text: [
-          `${label} is unlocked ${until}.`,
-          'Meanwhile ethnym signs with it without asking for its password: here, in scripts, and for agents and MCP clients on this computer.',
-          key.confirm
-            ? 'Each signature first waits for your click in a desktop dialog.'
-            : 'Signatures happen without asking you first. Unlock with --confirm to approve each one in a desktop dialog.',
-          `Its address: ${key.address}`,
-        ].join('\n'),
+        text: unlockedText(label, key, 'Unlock with --confirm to approve each one in a desktop dialog.'),
         next: [
           { command: `lock ${shellWord(label)}`, description: 'lock it now' },
           { command: 'agent status', description: 'see what is unlocked, and until when' },

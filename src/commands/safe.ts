@@ -43,7 +43,8 @@ import { loadWallets, resolveWallet } from '../lib/wallets'
 import { readyToSign } from '../lib/signer'
 import type { Wallet } from '@/types/wallet'
 import { PUBLIC_MESSAGE } from '../lib/message'
-import { andList, columns, count, explained, explorerLine, type Next, named, type Said, said, shellWord } from './explain'
+import { andList, columns, count, explorerLine, named, ranText } from '../lib/explain'
+import { explained, type Next, type Said, said, shellWord } from './explain'
 import { chainFrom, confirmOrYes, messageOption, passwordFileOption, speedOption, waitOption } from './shared'
 
 /** Names for addresses: a wallet's label, or a Safe's name, when it is saved here. */
@@ -55,12 +56,6 @@ async function namer(): Promise<(address: string) => string> {
 
 /** A network's name, from its key as saved: "base" is Base. */
 const chainTitle = (key: string) => Object.entries(chains).find(([k]) => k === key)?.[1].name ?? key
-
-/** A mined Safe transaction's fate, for a person. */
-function ranText(status: 'success' | 'reverted' | null, hash: string | null, explorerUrl: string | null): string {
-  const state = status === 'success' ? 'It was mined, and succeeded.' : status === 'reverted' ? 'It was mined but failed (reverted): nothing moved.' : 'It is waiting to be mined.'
-  return `${state}${hash ? `\nTransaction: ${hash}` : ''}${explorerLine(explorerUrl)}`
-}
 
 /** What the other signers need, or that it can run now. */
 function stillNeeded(approved: number, threshold: number, share: ShareLink | null): string {

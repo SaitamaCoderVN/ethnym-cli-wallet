@@ -6,7 +6,7 @@ import { gasStationAddress, loadGasStation } from '../lib/gas-station'
 import { rpcAccount } from '../lib/rpc-account'
 import { activeRpcFor, defaultChain, loadSettings } from '../lib/settings-store'
 import { walletLabel } from '@/lib/wallet-meta'
-import { columns } from './explain'
+import { columns } from '../lib/explain'
 
 export const settingsOutput = z.object({
   chain: z.enum(chainNames).describe('Default chain'),

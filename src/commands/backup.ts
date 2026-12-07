@@ -4,7 +4,8 @@ import { Cli, z } from 'incur'
 import { backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../lib/backup'
 import { WalletError } from '../lib/errors'
 import { readNewPassword, readPassword } from '../lib/password'
-import { andList, count, explained, said } from './explain'
+import { andList, backupHow, count } from '../lib/explain'
+import { explained, said } from './explain'
 import { confirmOrYes, passwordFileOption } from './shared'
 
 /** What a backup holds, in words: "2 wallets, 3 contacts and 46 sent transactions". */
@@ -67,9 +68,7 @@ backup.command('export', {
     const path = isDir ? join(options.out, backupFileName(new Date(), { plain: !!options.plain })) : options.out
     await writeFile(path, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 })
     const held = Object.entries(written).filter(([, n]) => n > 0).map(([key, n]) => noun(key, n))
-    const how = options.plain
-      ? 'It is plain JSON: wallet keys stay encrypted with their own passwords, but anyone with the file sees your addresses, contacts, transactions and Safes.'
-      : 'It is encrypted with the backup password: without the password the file is useless, so keep them apart, and away from this device.'
+    const how = backupHow(!!options.plain)
     return said(
       { file: path, encrypted: !options.plain, counts: written },
       `Wrote a backup of this device to ${path}: ${held.length ? andList(held) : 'nothing yet'}. ${how} \`ethnym backup restore\`${options.plain ? '' : ' or the web wallet'} restores it.`,
