@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { loadLogs, logsOn } from '../src/lib/logs'
 import { loadContacts } from '../src/lib/contacts'
 import { Database } from 'bun:sqlite'
-import { closeDatabase, database, MIGRATIONS, type Migration, readDoc, setMigrations, transact, updateStore, writeDoc } from '../src/lib/store'
+import { closeDatabase, database, ensureHome, MIGRATIONS, type Migration, readDoc, setMigrations, transact, updateStore, writeDoc } from '../src/lib/store'
 import { loadTransactions, sentTransactions } from '../src/lib/transactions'
 import { insertWallets, walletCount } from '../src/lib/wallet-table'
 import { importSecretWallet, listWallets, loadState, loadWallets, resolveWallet, selectWallet } from '../src/lib/wallets'
@@ -218,4 +218,13 @@ describe('upgrading the database', () => {
     }
     expect(snapshots().map((f) => f.split('-')[1] ?? '').toSorted()).toEqual([now + 2, now + 3, now + 4].map((v) => `v${v}`).toSorted())
   })
+})
+
+test("an ETHNYM_HOME that isn't a folder is a STORAGE_ERROR, with a hint", async () => {
+  const file = join(home.path(), '..', 'not-a-folder')
+  writeFileSync(file, 'x')
+  process.env.ETHNYM_HOME = file
+  await expect(ensureHome()).rejects.toMatchObject({ code: 'STORAGE_ERROR', message: stringContaining("isn't a folder"), hint: stringContaining('ETHNYM_HOME') })
+  process.env.ETHNYM_HOME = join(file, 'inside')
+  await expect(ensureHome()).rejects.toMatchObject({ code: 'STORAGE_ERROR', hint: stringContaining('ETHNYM_HOME') })
 })

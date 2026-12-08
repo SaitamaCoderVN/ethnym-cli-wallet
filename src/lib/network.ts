@@ -15,11 +15,19 @@ const TRANSIENT_CODES = new Set([-32603, -32005, -32002])
  * KEY_REJECTED from zxstim-rpc's paid route; else an RPC_ERROR, in the node's
  * own words when it refused the request ("nonce too low"), which asking again
  * won't change, and retryable when the RPC couldn't be reached or was busy.
+ * A result that doesn't decode is an RPC_ERROR too.
  */
 export async function rpc<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn()
   } catch (error) {
+    // viem decodes some results with a bare BigInt() (eth_getBalance's), which throws these on a malformed one.
+    if (error instanceof SyntaxError || error instanceof TypeError) {
+      throw new WalletError('RPC_ERROR', `The RPC sent a malformed result: ${error.message}`, {
+        retryable: false,
+        hint: 'Use another RPC: add one with `ethnym rpc add`, or pass --rpc.',
+      })
+    }
     if (!(error instanceof BaseError)) throw error
     const failed = error.walk((e) => typeof (e as { status?: unknown }).status === 'number') as (BaseError & { status: number; url?: string }) | null
     if (failed?.status === 402) {

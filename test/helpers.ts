@@ -59,10 +59,11 @@ export async function walletError(promise: Promise<unknown>): Promise<WalletErro
 type RpcRequest = { id: number; method: string }
 
 /** A local JSON-RPC server that answers eth_chainId and eth_getBalance. */
-export function mockRpc({ chainId, wei }: { chainId: number; wei: bigint }) {
+/** A JSON-RPC server for one chain. `balanceResult` is sent as eth_getBalance's result as-is, in place of `wei`: a malformed one, say. */
+export function mockRpc({ chainId, wei = 0n, balanceResult }: { chainId: number; wei?: bigint; balanceResult?: unknown }) {
   const reply = ({ id, method }: RpcRequest) => {
     if (method === 'eth_chainId') return { jsonrpc: '2.0', id, result: toHex(chainId) }
-    if (method === 'eth_getBalance') return { jsonrpc: '2.0', id, result: toHex(wei) }
+    if (method === 'eth_getBalance') return { jsonrpc: '2.0', id, result: balanceResult === undefined ? toHex(wei) : balanceResult }
     return { jsonrpc: '2.0', id, error: { code: -32601, message: `method ${method} not mocked` } }
   }
   const server = Bun.serve({
