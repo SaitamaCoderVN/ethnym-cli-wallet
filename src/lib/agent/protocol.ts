@@ -133,5 +133,10 @@ export function parseDuration(input: string): number | null {
     throw new WalletError('INVALID_INPUT', `"${input}" isn't a duration: write it like 30m, 1h or 1h30m`)
   }
   const unit = { s: 1, m: 60, h: 3600, d: 86400 } as const
-  return parts.reduce((sum, [, n, u]) => sum + Number(n) * unit[u as keyof typeof unit], 0)
+  const seconds = parts.reduce((sum, [, n, u]) => sum + Number(n) * unit[u as keyof typeof unit], 0)
+  // Only "0" and "forever" mean until `ethnym lock`: "0s" adding up to that would be the least safe reading.
+  if (seconds === 0) {
+    throw new WalletError('INVALID_INPUT', `"${input}" is no time at all: use 0 or forever to stay unlocked until \`ethnym lock\``)
+  }
+  return seconds
 }

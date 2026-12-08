@@ -9,6 +9,7 @@ import { serveAgent } from '../src/lib/agent/server'
 import { walletSigner } from '../src/lib/signer'
 import { importSecretWallet, resolveWallet } from '../src/lib/wallets'
 import { ANVIL, ANVIL_KEY_1, ANVIL_PHRASE, useTempHome, VITALIK } from './helpers'
+import { stringContaining } from './matchers'
 
 useTempHome()
 
@@ -118,6 +119,20 @@ describe.skipIf(process.platform === 'win32')('ethnym agent', () => {
     }
   })
 
+  test('refuses a lifetime of zero or less instead of holding the key until locked', async () => {
+    const dir = socketDir()
+    await serveAgent({ socketPath: dir.path })
+    const ask = (request: Parameters<typeof agentRequest>[0]) => agentRequest(request, { socketPath: dir.path })
+    try {
+      for (const lifetimeSeconds of [0, -5, 1.5]) {
+        expect(await ask({ type: 'add', address: ANVIL[1], label: 'Key', privateKey: ANVIL_KEY_1, lifetimeSeconds, confirm: false })).toMatchObject({ ok: false, code: 'INVALID_INPUT' })
+      }
+      expect(unwrap(await ask({ type: 'status' })).keys).toEqual([])
+    } finally {
+      dir.done()
+    }
+  })
+
   test('forgets a key when its time is up', async () => {
     const dir = socketDir()
     await serveAgent({ socketPath: dir.path })
@@ -173,6 +188,10 @@ test('parses durations', () => {
   expect(parseDuration('1h30m')).toBe(5400)
   expect(parseDuration('45s')).toBe(45)
   expect(parseDuration('0')).toBeNull()
+  expect(parseDuration('forever')).toBeNull()
+  for (const zero of ['0s', '0m', '0h0m', '0d']) {
+    expect(() => parseDuration(zero)).toThrow(expect.objectContaining({ code: 'INVALID_INPUT', message: stringContaining('no time at all') }))
+  }
   expect(() => parseDuration('soon')).toThrow(/duration/)
 })
 

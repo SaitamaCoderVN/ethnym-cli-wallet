@@ -67,6 +67,11 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
       case 'status':
         return { ok: true, pid: process.pid, keys: [...keys.values()].map((k) => ({ address: k.address, label: k.label, expiresAt: k.expiresAt, confirm: k.confirm })) }
       case 'add': {
+        // null is "until locked"; a 0 must never read as that.
+        const lifetime = request.lifetimeSeconds
+        if (lifetime !== null && !(Number.isInteger(lifetime) && lifetime > 0)) {
+          return { ok: false, code: 'INVALID_INPUT', message: `A lifetime is a whole number of seconds above 0, or null for "until locked", not ${lifetime}` }
+        }
         const key = hexToBytes(request.privateKey)
         const address = getAddress(request.address)
         if (privateKeyToAccount(bytesToHex(key)).address !== address) {
@@ -77,21 +82,21 @@ export async function serveAgent(options: AgentOptions = {}): Promise<Server> {
         const held: HeldKey = {
           address,
           label: request.label,
-          expiresAt: request.lifetimeSeconds ? Date.now() + request.lifetimeSeconds * 1000 : null,
+          expiresAt: lifetime !== null ? Date.now() + lifetime * 1000 : null,
           confirm: request.confirm,
           key,
         }
-        if (request.lifetimeSeconds) {
+        if (lifetime !== null) {
           held.timer = setTimeout(() => {
             void logLock(held, 'The unlock expired: locked')
             forget(address)
-          }, request.lifetimeSeconds * 1000)
+          }, lifetime * 1000)
         }
         keys.set(address.toLowerCase(), held)
         clearTimeout(firstKeyTimer)
         await addLog({
           action: 'agent.unlock',
-          text: `Unlocked ${held.label} for agents, ${request.lifetimeSeconds ? `for ${lifetimeText(request.lifetimeSeconds)}` : 'until locked'}${held.confirm ? ', asking at the desktop before each signature' : ''}: ${address}`,
+          text: `Unlocked ${held.label} for agents, ${lifetime !== null ? `for ${lifetimeText(lifetime)}` : 'until locked'}${held.confirm ? ', asking at the desktop before each signature' : ''}: ${address}`,
           wallets: [address],
           via: 'agent',
         })
