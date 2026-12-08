@@ -11,6 +11,7 @@ import {
   availableUpdate,
   checkForUpdate,
   currentInstall,
+  ghVersionAtLeast,
   installUpdate,
   isNewer,
   latestRelease,
@@ -158,7 +159,13 @@ describe.skipIf(!unix)('installing', () => {
     const target = installedBinary()
     const check = await checkForUpdate()
     const done = await installUpdate(check.latest!, { target })
-    expect(done).toEqual({ from: VERSION, to: '9.9.9', path: target, provenance: 'not-checked' })
+    expect(done).toEqual({
+      from: VERSION,
+      to: '9.9.9',
+      path: target,
+      provenance: 'not-checked',
+      unchecked: 'Provenance not checked: install the GitHub CLI (gh) and log in to check it.',
+    })
     expect(readFileSync(target, 'utf8')).toBe(release.binary)
     expect(statSync(target).mode & 0o777).toBe(0o755)
     expect(checked).toHaveLength(1)
@@ -195,6 +202,21 @@ describe.skipIf(!unix)('installing', () => {
     expect(readFileSync(target, 'utf8')).toBe(script('echo 0.0.1'))
     setProvenanceCheck(async () => 'verified')
     expect((await installUpdate(check.latest!, { target, strict: true })).provenance).toBe('verified')
+  })
+
+  test('provenance: a gh too old to check it says so, and strict refuses', async () => {
+    const target = installedBinary()
+    const check = await checkForUpdate()
+    setProvenanceCheck(async () => ({ ghTooOld: '2.64.0' }))
+    await expect(installUpdate(check.latest!, { target, strict: true })).rejects.toMatchObject({
+      code: 'UPDATE_FAILED',
+      message: stringContaining('needs GitHub CLI 2.102.0 or newer to check the build provenance, and this gh is 2.64.0'),
+    })
+    expect(readFileSync(target, 'utf8')).toBe(script('echo 0.0.1'))
+    expect(await installUpdate(check.latest!, { target })).toMatchObject({
+      provenance: 'not-checked',
+      unchecked: 'Provenance not checked: gh 2.64.0 is too old to check it (ethnym needs 2.102.0 or newer). Update gh to check it.',
+    })
   })
 
   test("a build that doesn't start, or says another version, changes nothing", async () => {
@@ -237,4 +259,13 @@ describe('ethnym update', () => {
     release.tag = `v${VERSION}`
     expect((await runCli(['update'])).data).toMatchObject({ updateAvailable: false, note: `ethnym ${VERSION} is the latest release` })
   })
+})
+
+test('reads the gh version', () => {
+  expect(ghVersionAtLeast('gh version 2.64.0 (2024-12-18)\nhttps://github.com/cli/cli/releases/tag/v2.64.0\n')).toEqual({ ok: false, version: '2.64.0' })
+  expect(ghVersionAtLeast('gh version 2.102.0 (2026-09-30)')).toEqual({ ok: true, version: '2.102.0' })
+  expect(ghVersionAtLeast('gh version 2.110.1 (2027-01-01)')).toEqual({ ok: true, version: '2.110.1' })
+  expect(ghVersionAtLeast('gh version 3.0.0 (2027-06-01)')).toEqual({ ok: true, version: '3.0.0' })
+  expect(ghVersionAtLeast('gh version 2.101.9')).toEqual({ ok: false, version: '2.101.9' })
+  expect(ghVersionAtLeast('nonsense')).toEqual({ ok: false, version: null })
 })

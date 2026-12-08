@@ -15,6 +15,7 @@
 #      and checks the checksum.
 #   3. With the GitHub CLI (gh) logged in, checks the binary's build provenance:
 #      that this repository's release workflow built it, from a release tag.
+#      That needs gh 2.102.0 or newer; with an older one it says to update gh.
 #      ETHNYM_VERIFY=strict refuses to install without that check.
 #   4. Installs it to ~/.ethnym/bin (or $ETHNYM_INSTALL_DIR), without sudo.
 #   5. Puts that folder on PATH: appends a marked block to your shell's startup
@@ -29,6 +30,9 @@ set -eu
 
 REPO="zxstimlabs/ethnym-cli-wallet"
 WORKFLOW="$REPO/.github/workflows/release.yml"
+# The oldest gh whose attestation verify matches --signer-workflow and --source-ref
+# exactly (2.97.0 and 2.102.0 fixed both). src/lib/update.ts's MIN_GH_VERSION is the same.
+MIN_GH="2.102.0"
 
 say() { printf '%s\n' "$*"; }
 fail() {
@@ -98,6 +102,11 @@ platform() {
   say "ethnym-$os-$arch"
 }
 
+# Whether gh version $1 is at least $MIN_GH.
+gh_new_enough() {
+  [ -n "$1" ] && printf '%s\n%s\n' "$MIN_GH" "$1" | sort -t. -k1,1n -k2,2n -k3,3n -c > /dev/null 2>&1
+}
+
 main() {
   tag=${1:-latest}
   case "$tag" in
@@ -126,7 +135,14 @@ main() {
   say "Checksum OK."
 
   if command -v gh > /dev/null 2>&1 && gh auth status > /dev/null 2>&1; then
-    if gh attestation verify "$tmp/$asset" --repo "$REPO" --signer-workflow "$WORKFLOW" --source-ref "refs/tags/$tag" \
+    gh_version=$(gh --version 2> /dev/null | sed -n 's/^gh version \([0-9][0-9.]*\).*/\1/p' | head -n 1)
+    # An older gh fails on a genuine release (unknown flag, or a looser match): that must not read as tampering.
+    if ! gh_new_enough "$gh_version"; then
+      if [ "${ETHNYM_VERIFY:-}" = strict ]; then
+        fail "ETHNYM_VERIFY=strict needs GitHub CLI $MIN_GH or newer to check the build provenance, and this gh is ${gh_version:-of an unknown version}"
+      fi
+      say "Provenance not checked: gh ${gh_version:-of an unknown version} is too old to check it (needs $MIN_GH or newer). Update gh to check it."
+    elif gh attestation verify "$tmp/$asset" --repo "$REPO" --signer-workflow "$WORKFLOW" --source-ref "refs/tags/$tag" \
       --deny-self-hosted-runners > /dev/null 2>&1; then
       say "Provenance OK: built by $WORKFLOW from $tag."
     else

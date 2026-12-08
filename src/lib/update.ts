@@ -46,8 +46,11 @@ export function setReleaseSource(url: string | null): void {
   releases = url ?? RELEASES
 }
 
-/** Resolves 'verified', or 'unavailable' without a logged-in GitHub CLI. Throws when the check fails. */
-export type ProvenanceCheck = (file: string, tag: string) => Promise<'verified' | 'unavailable'>
+/**
+ * Resolves 'verified'; 'unavailable' without a logged-in GitHub CLI; or
+ * `ghTooOld`, the version of a gh older than MIN_GH_VERSION. Throws when the check fails.
+ */
+export type ProvenanceCheck = (file: string, tag: string) => Promise<'verified' | 'unavailable' | { ghTooOld: string }>
 
 let provenanceCheck: ProvenanceCheck = ghAttestation
 
@@ -220,7 +223,14 @@ export async function applyUpdate(check: UpdateCheck): Promise<Installed & { age
 
 // ── Installing ───────────────────────────────────────────────────────────────
 
-export type Installed = { from: string; to: string; path: string; provenance: Provenance }
+export type Installed = {
+  from: string
+  to: string
+  path: string
+  provenance: Provenance
+  /** Why provenance wasn't checked, and what to do about it: null when it was. */
+  unchecked: string | null
+}
 
 /**
  * Downloads the release's build for this machine and replaces `target` with
@@ -261,10 +271,10 @@ export async function installUpdate(
     throw cantReplace(dirname(target), error)
   }
   try {
-    const provenance = await checkProvenance(temp, release.tag, strict)
+    const { provenance, unchecked } = await checkProvenance(temp, release.tag, strict)
     await checkItRuns(temp, release.version)
     await swapIn(temp, target)
-    return { from: VERSION, to: release.version, path: target, provenance }
+    return { from: VERSION, to: release.version, path: target, provenance, unchecked }
   } finally {
     await rm(temp, { force: true })
   }
@@ -275,20 +285,54 @@ const download = (release: Release, name: string, missing: string) => async (got
   return readBody(got, name)
 }
 
-async function checkProvenance(file: string, tag: string, strict: boolean): Promise<Provenance> {
-  if ((await provenanceCheck(file, tag)) === 'verified') return 'verified'
+async function checkProvenance(file: string, tag: string, strict: boolean): Promise<{ provenance: Provenance; unchecked: string | null }> {
+  const result = await provenanceCheck(file, tag)
+  if (result === 'verified') return { provenance: 'verified', unchecked: null }
+  if (typeof result === 'object') {
+    if (strict) {
+      throw new WalletError('UPDATE_FAILED', `ETHNYM_VERIFY=strict needs GitHub CLI ${MIN_GH_VERSION} or newer to check the build provenance, and this gh is ${result.ghTooOld}`, {
+        hint: 'Update gh (https://cli.github.com), or update without ETHNYM_VERIFY=strict. Nothing was changed.',
+      })
+    }
+    return {
+      provenance: 'not-checked',
+      unchecked: `Provenance not checked: gh ${result.ghTooOld} is too old to check it (ethnym needs ${MIN_GH_VERSION} or newer). Update gh to check it.`,
+    }
+  }
   if (strict) {
     throw new WalletError('UPDATE_FAILED', 'ETHNYM_VERIFY=strict needs the GitHub CLI (gh), logged in, to check the build provenance', {
       hint: 'Install gh and run `gh auth login`, or update without ETHNYM_VERIFY=strict. Nothing was changed.',
     })
   }
-  return 'not-checked'
+  return { provenance: 'not-checked', unchecked: 'Provenance not checked: install the GitHub CLI (gh) and log in to check it.' }
+}
+
+/**
+ * The oldest gh whose `attestation verify` matches --signer-workflow and
+ * --source-ref exactly: --source-ref came in 2.68.0, and 2.97.0 and 2.102.0
+ * fixed how both are matched. install/cli.sh's MIN_GH is the same.
+ */
+export const MIN_GH_VERSION = '2.102.0'
+
+/** Whether `gh --version`'s output names a version at least `min`, and which. */
+export function ghVersionAtLeast(output: string, min = MIN_GH_VERSION): { ok: boolean; version: string | null } {
+  const version = /gh version (\d+\.\d+\.\d+)/.exec(output)?.[1] ?? null
+  if (!version) return { ok: false, version: null }
+  const need = min.split('.').map(Number)
+  const diff = version
+    .split('.')
+    .map((n, i) => Number(n) - (need[i] ?? 0))
+    .find((d) => d !== 0)
+  return { ok: (diff ?? 0) >= 0, version }
 }
 
 /** `gh attestation verify`, as install/cli.sh runs it: built by the release workflow, from this tag, on GitHub's runners. */
-async function ghAttestation(file: string, tag: string): Promise<'verified' | 'unavailable'> {
+async function ghAttestation(file: string, tag: string): Promise<'verified' | 'unavailable' | { ghTooOld: string }> {
   const gh = Bun.which('gh')
   if (!gh || (await Bun.spawn([gh, 'auth', 'status'], { stdout: 'ignore', stderr: 'ignore' }).exited) !== 0) return 'unavailable'
+  // An older gh fails on a genuine release (unknown flag, or a looser match): that must not read as tampering.
+  const { ok, version } = ghVersionAtLeast(await new Response(Bun.spawn([gh, '--version'], { stdout: 'pipe', stderr: 'ignore' }).stdout).text())
+  if (!ok) return { ghTooOld: version ?? 'of an unknown version' }
   report('Checking its build provenance with the GitHub CLI…')
   const verify = Bun.spawn(
     [gh, 'attestation', 'verify', file, '--repo', REPO, '--signer-workflow', WORKFLOW, '--source-ref', `refs/tags/${tag}`, '--deny-self-hosted-runners'],

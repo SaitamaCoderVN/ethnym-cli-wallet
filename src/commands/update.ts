@@ -53,9 +53,7 @@ export function registerUpdateCommands(cli: Cli.Cli) {
         provenance: done.provenance,
         note: done.agentRunning
           ? `The ethnym agent is still running ${done.from}: it runs ${done.to} once it stops (\`ethnym lock --all\`) and you unlock again.`
-          : done.provenance === 'verified'
-            ? null
-            : 'Provenance not checked: install the GitHub CLI (gh) and log in to check it.',
+          : done.unchecked,
       }
       const checks = done.provenance === 'verified' ? "matched the release's SHA256SUMS, gh verified its build provenance," : "matched the release's SHA256SUMS"
       return said<UpdateOutput>(

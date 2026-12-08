@@ -152,13 +152,33 @@ describe.skipIf(process.platform === 'win32')('install/cli.sh', () => {
     expect(existsSync(installed())).toBe(false)
   })
 
+  test('a gh too old to check provenance says so, and strict refuses', () => {
+    // gh 2.64.0 doesn't know --source-ref: what it says must not read as a tampered release.
+    writeFileSync(
+      join(bin, 'gh'),
+      `#!/bin/sh\n[ "$1" = --version ] && echo "gh version 2.64.0 (2024-12-18)" && exit 0\n[ "$1" = auth ] && exit 0\necho "unknown flag: --source-ref" >&2\nexit 1\n`,
+    )
+    chmodSync(join(bin, 'gh'), 0o755)
+    const old = install()
+    expect(old.code).toBe(0)
+    expect(old.out).toContain('Provenance not checked: gh 2.64.0 is too old to check it (needs 2.102.0 or newer). Update gh to check it.')
+    expect(old.err).not.toContain("didn't check out")
+    expect(existsSync(installed())).toBe(true)
+
+    rmSync(installed())
+    const strict = install([], { ETHNYM_VERIFY: 'strict' })
+    expect(strict.code).not.toBe(0)
+    expect(strict.err).toContain('ETHNYM_VERIFY=strict needs GitHub CLI 2.102.0 or newer to check the build provenance, and this gh is 2.64.0')
+    expect(existsSync(installed())).toBe(false)
+  })
+
   test('strict mode needs gh, and a failed provenance check installs nothing', () => {
     const strict = install([], { ETHNYM_VERIFY: 'strict' })
     expect(strict.code).not.toBe(0)
     expect(strict.err).toContain('ETHNYM_VERIFY=strict needs the GitHub CLI')
 
     // gh logged in, but the attestation doesn't verify.
-    writeFileSync(join(bin, 'gh'), `#!/bin/sh\n[ "$1" = auth ] && exit 0\necho "$@" > "${dir}/gh-args"\nexit 1\n`)
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\n[ "$1" = --version ] && echo "gh version 2.102.0 (2026-09-30)" && exit 0\n[ "$1" = auth ] && exit 0\necho "$@" > "${dir}/gh-args"\nexit 1\n`)
     chmodSync(join(bin, 'gh'), 0o755)
     const refused = install()
     expect(refused.code).not.toBe(0)
@@ -170,7 +190,7 @@ describe.skipIf(process.platform === 'win32')('install/cli.sh', () => {
     expect(args).toContain('--deny-self-hosted-runners')
 
     // And one that does.
-    writeFileSync(join(bin, 'gh'), '#!/bin/sh\nexit 0\n')
+    writeFileSync(join(bin, 'gh'), '#!/bin/sh\n[ "$1" = --version ] && echo "gh version 2.102.0 (2026-09-30)"\nexit 0\n')
     const verified = install([], { ETHNYM_VERIFY: 'strict' })
     expect(verified.code).toBe(0)
     expect(verified.out).toContain('Provenance OK')
