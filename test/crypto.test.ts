@@ -40,6 +40,13 @@ describe("fromBase64", () => {
     for (let i = 0; i < 256; i++) all[i] = i;
     expect(fromBase64(toBase64(all))).toEqual(all);
   });
+
+  test("encodes a few MB without overflowing the call stack", () => {
+    const bytes = new Uint8Array(3 << 20).map((_, i) => (i * 31) % 256);
+    const b64 = toBase64(bytes);
+    expect(b64).toBe(Buffer.from(bytes).toString("base64"));
+    expect(fromBase64(b64)).toEqual(bytes);
+  });
 });
 
 // ── KDF_ITERATIONS ───────────────────────────────────────────────────────────
@@ -98,6 +105,11 @@ describe("encrypt + decrypt", () => {
     const encrypted = await encrypt(payload, "pass");
     const decrypted = await decrypt(encrypted, "pass");
     expect(decrypted).toBe(payload);
+  });
+
+  test("round-trips a few MB", async () => {
+    const payload = "x".repeat(3 << 20);
+    expect(await decrypt(await encrypt(payload, "pass"), "pass")).toBe(payload);
   });
 
   test("produces base64-encoded output fields", async () => {

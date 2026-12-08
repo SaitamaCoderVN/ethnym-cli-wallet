@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { z } from 'incur'
 import { join } from 'node:path'
 import { encrypt } from '@/lib/crypto'
-import { loadLogs } from '../src/lib/logs'
+import { addLog, loadLogs } from '../src/lib/logs'
 import { backupFileName, createBackup, createPlainBackup, isPlainBackup, openBackup, openPlainBackup, restoreBackup } from '../src/lib/backup'
 import { addContact, loadContacts } from '../src/lib/contacts'
 import { qrRows } from '../src/lib/qr-text'
@@ -42,6 +42,14 @@ test('a backup restores wallets, contacts and activity on another device', async
   // Restoring again adds nothing; the device's own selection stays.
   expect((await restoreBackup(await openBackup(backup, 'backup pw'))).wallets).toEqual({ added: 0, skipped: 1 })
   expect((await loadState()).activeWallet?.address).toBe(ANVIL[1])
+})
+
+test('an encrypted backup of a few MB of logs exports and opens', async () => {
+  await setLogs(true)
+  for (let i = 0; i < 4000; i++) await addLog({ action: 'contact.add', text: 'x'.repeat(240) })
+  const { backup, counts } = await createBackup('backup pw')
+  expect(counts.logs).toBeGreaterThanOrEqual(4000)
+  expect((await openBackup(backup, 'backup pw')).logs?.length).toBe(counts.logs)
 })
 
 test('reads web wallet backups, including the old "um-wallet-backup" name', async () => {

@@ -1,7 +1,14 @@
 export const KDF_ITERATIONS = 600_000;
 
+/** Bytes per String.fromCharCode call: spreading a whole buffer as arguments overflows the call stack past ~600 KB. */
+const BASE64_CHUNK = 0x8000;
+
 export function toBase64(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes));
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += BASE64_CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + BASE64_CHUNK));
+  }
+  return btoa(binary);
 }
 
 export function fromBase64(b64: string): Uint8Array<ArrayBuffer> {
